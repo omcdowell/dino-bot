@@ -20,6 +20,7 @@
  *                                           // .bot.json "workers" (skills/workers/worker-default.mjs)
  *     "compactorRunner": "pi",              // Claude Code bots' summaries: "in-session" | "pi"; absent = automatic
  *     "herdr": { "session": "paseo-bots" }, // own herdr instance; null = the user's default server
+ *     "workerNotify": true,                 // one DM to a bot about a worker stuck without reporting (server/worker-notify.ts)
  *     "rooms": { "fullTools": false },      // group chats: false = read-only lookups (A), true = main chat tools (B)
  *     "extensions": ["/path/to/private-addon/index.ts"],
  *     "addons": { "<add-on>": { "url": "http://…", "consumer": "…", "label": "…" } } // add-on config
@@ -74,6 +75,8 @@ export type BotsSettings = {
   compactorRunner: CompactorRunner | null;
   /** Herdr named session for workers. null: the user's own default herdr server (opt-in). */
   herdr: { session: string | null };
+  /** One system DM to a bot about a worker stuck without reporting (server/worker-notify.ts). Default on. */
+  workerNotify: boolean;
   /**
    * Group chats (27 Oct: "A for groupchats with a toggle in settings to go to B"). fullTools false (A):
    * room sessions talk and look things up, read-only. true (B): the same tools as a bot's main chat. pi-optchat reads
@@ -94,6 +97,7 @@ export const DEFAULT_SETTINGS: BotsSettings = {
   workerEngine: null,
   compactorRunner: null,
   herdr: { session: DEFAULT_HERDR_SESSION },
+  workerNotify: true,
   rooms: { fullTools: false },
   extensions: [],
   addons: {},
@@ -146,6 +150,7 @@ export function parseSettings(raw: unknown, baseDir = process.cwd()): BotsSettin
     workerEngine: obj.workerEngine === "cc" || obj.workerEngine === "pi" ? obj.workerEngine : null,
     compactorRunner: parseRunner(obj.compactorRunner),
     herdr: { session },
+    workerNotify: obj.workerNotify !== false,
     rooms: { fullTools: rooms.fullTools === true },
     extensions,
     addons: obj.addons && typeof obj.addons === "object" && !Array.isArray(obj.addons) ? { ...(obj.addons as Record<string, unknown>) } : {},

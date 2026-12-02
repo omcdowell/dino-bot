@@ -15,9 +15,6 @@ import {
   scrollChatAwayFromBottom,
   waitForScrollableChat,
 } from "../support/helpers/agent-bottom-anchor";
-import { delayCreatedAgentInitialTailResponse } from "../support/helpers/agent-timeline-gate";
-import { selectModel } from "../support/helpers/app";
-import { clickNewChat } from "../support/helpers/launcher";
 import { expectComposerVisible, startRunningMockAgent } from "../support/helpers/composer";
 import {
   openAgentRoute,
@@ -179,54 +176,6 @@ test.describe("Agent stream UI", () => {
     }
   });
 
-  test("keeps the viewport fixed when delayed authoritative history arrives after scroll-away", async ({
-    page,
-    withWorkspace,
-  }) => {
-    test.setTimeout(180_000);
-    const timelineGate = await delayCreatedAgentInitialTailResponse(page);
-    const workspace = await withWorkspace({
-      prefix: "stream-scroll-away-delayed-history-",
-    });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await page.getByText("Model defaults are still loading").waitFor({
-      state: "hidden",
-      timeout: 30_000,
-    });
-    await expectComposerVisible(page);
-    await selectModel(page, "Five minute stream");
-
-    const prompt = "Stream for delayed authoritative history scroll-away test.";
-    const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
-    await composer.fill(prompt);
-    await page.getByRole("button", { name: "Send message" }).click();
-    await page.getByText(prompt, { exact: true }).first().waitFor({
-      state: "visible",
-      timeout: 30_000,
-    });
-    await timelineGate.waitForCreatedAgent();
-    await timelineGate.waitForDelayedResponse();
-    await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible({
-      timeout: 30_000,
-    });
-    // Reasoning rows collapse when the mock starts its next assistant response. Wait past
-    // that transition so their temporary height cannot satisfy the scroll-away setup.
-    await awaitAssistantMessage(page, "Now I have a clearer picture.");
-    await waitForScrollableChat(page, {
-      minScrollableDistance: SCROLL_AWAY_MIN_SCROLLABLE_DISTANCE,
-      timeout: 45_000,
-    });
-    const baseline = await scrollChatAwayFromBottom(page, {
-      deltaY: -900,
-      minDistanceFromBottom: 300,
-    });
-
-    timelineGate.release();
-    await timelineGate.waitForForwardedResponse();
-    await expectScrollStaysFixed(page, baseline);
-  });
-
   test("keeps tool calls clickable beside the scroll-to-bottom button", async ({ page }) => {
     test.setTimeout(60_000);
     const agent = await seedMockAgentWorkspace({
@@ -274,24 +223,5 @@ test.describe("Agent stream UI", () => {
     } finally {
       await agent.cleanup();
     }
-  });
-
-  test("shows elapsed timer on first app-created running turn", async ({ page, withWorkspace }) => {
-    test.setTimeout(90_000);
-    const workspace = await withWorkspace({ prefix: "stream-first-app-turn-timer-" });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await page.getByText("Model defaults are still loading").waitFor({
-      state: "hidden",
-      timeout: 30_000,
-    });
-    const prompt = "Stream briefly for first app-created turn timer test.";
-    const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
-    await composer.fill(prompt);
-    await page.getByRole("button", { name: "Send message" }).click();
-    await page.getByText(prompt, { exact: true }).first().waitFor({ state: "visible" });
-    await awaitAssistantMessage(page);
-    await expectInlineWorkingIndicator(page);
-    await page.getByTestId("turn-working-elapsed").waitFor({ state: "visible", timeout: 5_000 });
   });
 });

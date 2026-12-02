@@ -1,79 +1,81 @@
 import { expect, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { gotoHome } from "./app";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { openCommandCenter } from "./command-center";
+import { connectDaemonClient } from "./daemon-client-loader";
 import { expectAppRoute } from "./route-assertions";
 
-export async function openNewAgentComposer(page: Page): Promise<void> {
-  await gotoHome(page);
-}
-
 /**
- * Wait for the sidebar to show at least one project row. Use this after a spec
- * seeds a workspace/project; zero-project flows need their own assertion.
+ * Switch to a workspace inside the running app, the way a user does in the fork: search for it
+ * in the command center and pick its row. The sidebar has no workspace list any more
+ * (1bbbca1a7), and `page.goto` would reload the app, which navigation specs must not do.
+ * The command center matches on the workspace's name, so read that from the test daemon first
+ * unless the caller already knows it (a workspace on another host).
  */
-export async function waitForSidebarHydration(page: Page, timeout = 60_000): Promise<void> {
-  await page
-    .locator('[data-testid^="sidebar-project-row-"]')
-    .first()
-    .waitFor({ state: "visible", timeout });
-}
-
-export async function waitForNoProjectsInSidebar(page: Page, timeout = 60_000): Promise<void> {
-  await page.getByTestId("sidebar-project-empty-state").waitFor({ state: "visible", timeout });
-}
-
-function workspaceRowLocator(page: Page, serverId: string, workspaceId: string) {
-  return page.getByTestId(`sidebar-workspace-row-${serverId}:${workspaceId}`).first();
-}
-
-export async function expectSidebarWorkspaceSelected(input: {
+export async function switchWorkspace(input: {
   page: Page;
   serverId: string;
   workspaceId: string;
-  selected?: boolean;
+  name?: string;
 }): Promise<void> {
-  const row = workspaceRowLocator(input.page, input.serverId, input.workspaceId);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  const expected = input.selected === false ? "false" : "true";
-
-  const hasDataSelected = await row.getAttribute("data-selected");
-  if (hasDataSelected !== null) {
-    await expect(row).toHaveAttribute("data-selected", expected, {
-      timeout: 30_000,
-    });
-    return;
-  }
-
-  await expect(row).toHaveAttribute("aria-selected", expected, {
-    timeout: 30_000,
-  });
-}
-
-export async function switchWorkspaceViaSidebar(input: {
-  page: Page;
-  serverId: string;
-  workspaceId: string;
-}): Promise<void> {
-  const row = workspaceRowLocator(input.page, input.serverId, input.workspaceId);
-  await expect(row).toBeVisible({ timeout: 30_000 });
-  await row.click();
+  const name = input.name ?? (await fetchWorkspaceName(input.workspaceId));
+  const panel = await openCommandCenter(input.page);
+  await panel.getByTestId("command-center-input").fill(name);
+  await panel
+    .getByTestId(`command-center-workspace-${input.serverId}:${input.workspaceId}`)
+    .click();
 
   const targetWorkspaceRoute = buildHostWorkspaceRoute(input.serverId, input.workspaceId);
   await expectAppRoute(input.page, targetWorkspaceRoute, { timeout: 30_000 });
 }
 
-/**
- * Wait for a workspace's sidebar row to appear, confirming the workspace
- * descriptor has been hydrated into the session store.
- */
-export async function waitForWorkspaceInSidebar(
-  page: Page,
-  input: { serverId: string; workspaceId: string },
-): Promise<void> {
-  await workspaceRowLocator(page, input.serverId, input.workspaceId).waitFor({
-    state: "visible",
-    timeout: 60_000,
+async function fetchWorkspaceName(workspaceId: string): Promise<string> {
+  const client = await connectDaemonClient<
+    Pick<DaemonClient, "close" | "connect" | "fetchWorkspaces">
+  >({
+    clientIdPrefix: "switch-workspace",
   });
+  try {
+    const payload = await client.fetchWorkspaces();
+    const workspace = payload.entries.find((entry) => entry.id === workspaceId);
+    if (!workspace) throw new Error(`Workspace not found: ${workspaceId}`);
+    return workspace.name;
+  } finally {
+    await client.close();
+  }
+}
+
+/**
+ * Archive the open workspace through the Command Center's "Archive workspace" action (the git
+ * actions' archive). The sidebar's archive menu and its archive shortcut were deleted with the
+ * workspace list (1bbbca1a7).
+ */
+export async function archiveWorkspaceFromCommandCenter(page: Page): Promise<void> {
+  const panel = await openCommandCenter(page);
+  await panel.getByTestId("command-center-input").fill("Archive workspace");
+  await panel.getByRole("button", { name: "Archive workspace" }).click();
+}
+
+/** Wait until the daemon no longer lists the workspace as active. */
+export async function expectWorkspaceArchived(workspaceId: string): Promise<void> {
+  const client = await connectDaemonClient<
+    Pick<DaemonClient, "close" | "connect" | "fetchWorkspaces">
+  >({
+    clientIdPrefix: "expect-archived",
+  });
+  try {
+    await expect
+      .poll(
+        async () =>
+          (await client.fetchWorkspaces()).entries.some((entry) => entry.id === workspaceId),
+        {
+          timeout: 30_000,
+        },
+      )
+      .toBe(false);
+  } finally {
+    await client.close();
+  }
 }
 
 export async function expectWorkspaceHeader(
@@ -178,12 +180,4 @@ export function workspaceDeckEntryLocator(page: Page, serverId: string, workspac
 
 export async function expectWorkspaceDeckEntryCount(page: Page, count: number): Promise<void> {
   await expect(page.locator('[data-testid^="workspace-deck-entry-"]')).toHaveCount(count);
-}
-
-export async function seedWorkspaceActivity(page: Page, marker: string): Promise<void> {
-  const input = page.getByRole("textbox", { name: "Message agent..." });
-  await expect(input).toBeEditable({ timeout: 30_000 });
-  await input.fill(marker);
-  await input.press("Enter");
-  await expect(page).toHaveURL(/\/workspace\//, { timeout: 30_000 });
 }

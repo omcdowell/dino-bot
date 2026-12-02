@@ -878,3 +878,23 @@ test("info from a system sender (worker:stall-watch): delivered with the system-
   // plain workers may not send info (usage error before any rule)
   assert.equal((await run(["bitzer", "--from", "worker:wp9", "--kind", "info", "--text", "hi"], w.deps())).exit, 2);
 });
+
+test("worker report --status blocked: recorded on the message (default done), shown in the delivered text; only on reports", async () => {
+  const w = world();
+  let r = await run(["bitzer", "--from", "worker:wp-esc", "--kind", "report", "--status", "blocked", "--text", "BLOCKED: need a sign-in"], w.deps());
+  assert.equal(r.exit, 0, w.errs.join("\n"));
+  assert.equal(w.outs.at(-1).reportStatus, "blocked");
+  const outbox = join(w.root, "state", "bot-dm", "workers", "wp-esc", "outbox.jsonl");
+  const lines = readFileSync(outbox, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(lines.find((l) => l.type === "message").report_status, "blocked");
+  const inbox = w.ledger("bitzer", "inbox");
+  assert.ok(inbox[0].type === "message" && (inbox[0] as { report_status?: string }).report_status === "blocked");
+  assert.match(w.sent[0].text.split("\n")[1]!, /blocked: it is waiting for you/);
+  // default: done
+  r = await run(["bitzer", "--from", "worker:wp-esc2", "--kind", "report", "--text", "all done"], w.deps());
+  assert.equal(r.exit, 0);
+  assert.equal((w.ledger("bitzer", "inbox")[1] as { report_status?: string }).report_status, "done");
+  // not on other kinds; only done|blocked
+  assert.equal((await w.as(FC, ["bitzer", "--status", "blocked", "--text", "x"])).exit, 2);
+  assert.equal((await run(["bitzer", "--from", "worker:wp-esc", "--kind", "report", "--status", "stuck", "--text", "x"], w.deps())).exit, 2);
+});

@@ -42,6 +42,16 @@ export function useIsCompactFormFactor(): boolean {
   return rt.breakpoint === "xs" || rt.breakpoint === "sm";
 }
 
+/**
+ * Whether a compact layout has the left drawer (the sidebar's nav rows and footer over the content).
+ * Only compact web does: a narrow browser or desktop window, where the drawer is the navigation.
+ * Phones never do. A chat there goes Back to the home, whose menu carries the same entries, so the
+ * drawer cannot be selected, dragged in or mounted (see `docs/mobile-panels.md`).
+ */
+export function supportsCompactSidebar(): boolean {
+  return isWeb;
+}
+
 // SplitContainer relies on dnd-kit and DOM-backed accessibility helpers.
 // Keep that capability distinct from desktop-width layout so touch tablets
 // can use the desktop shell without entering web-only code paths.

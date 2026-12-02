@@ -432,3 +432,44 @@ test("agents all with one CC and two pi bots: one tab closed, three reloads; dry
   assert.equal(n.result().forced, true);
   assert.ok(n.calls().includes("herdr tab close wH8:t1"));
 });
+
+// UP2 finding 2: a bot left in `error` (a failed turn, already over) blocked every daemon restart for the whole
+// timeout. Only a turn that runs counts: Paseo `running`, herdr `working` or `blocked`.
+test("mid-turn is only running / working / blocked: error, initializing, closed bots and unknown TUIs do not block", async () => {
+  const h = harness();
+  h.set("ls.json", [bot("Matilda", "error"), bot("Fat", "error", "optchat-cc/claude-opus-5-5"), bot("New", "initializing"), bot("Gone", "closed"), bot("Viva", "error", "pi/x")]);
+  h.set("herdr.json", { result: { agents: [{ name: "cc-fat", agent_status: "unknown" }, { name: "cc-yoda", agent_status: "done" }] } });
+  assert.equal(await run(["daemon", "--gap", "1"], h.deps), 0);
+  assert.deepEqual(h.acted(), ["systemctl --user restart paseo.service"]);
+  assert.deepEqual(h.sleeps.slice(0, 1), [1000], "two checks, no waiting on the errored bots");
+  const b = harness();
+  b.set("herdr.json", { result: { agents: [{ name: "cc-yoda", agent_status: "blocked" }] } });
+  assert.equal(await run(["daemon", "--dry-run"], b.deps), 0);
+  assert.deepEqual(b.result().busyNow, ["cc-yoda(blocked)"], "a TUI waiting on a prompt is mid-turn");
+});
+
+// UP2 finding 1: `dinobot update` waits on this same check before its restart (lib/update.mjs).
+test("wait-idle: waits like daemon (bots and other running agents), says who is busy, restarts nothing", async () => {
+  const h = harness();
+  h.set("ls.1.json", [bot("Flint", "running"), ...IDLE.slice(1)]);
+  h.set("ls.2.json", [bot("Flint"), bot("Viva", "running", "pi/anthropic/claude-sonnet-5-5")]);
+  assert.equal(await run(["wait-idle", "--gap", "2"], h.deps), 0);
+  assert.deepEqual(h.acted(), []);
+  assert.deepEqual(h.calls().filter((c) => c.startsWith("systemctl")), [], "no unit needed: it restarts nothing");
+  assert.deepEqual(h.err, ["bot-restart: waiting until no bot is mid-turn; busy now: Flint(running)", "bot-restart: waiting until no bot is mid-turn; busy now: Viva(running)"]);
+  const r = h.result();
+  assert.equal(r.ok, true);
+  assert.match(r.action, /nothing restarted/);
+  assert.equal(h.log()[0].ok, true);
+
+  const t = harness();
+  t.set("ls.json", [bot("Flint", "running")]);
+  assert.equal(await run(["wait-idle", "--timeout", "30", "--gap", "10"], t.deps), 5);
+  assert.match(t.result().error, /still busy: Flint\(running\); nothing done/);
+  assert.equal(t.err.length, 1, "the busy line once, not every poll");
+
+  const s = harness({ session: "PASEO_AGENT_ID is set" });
+  assert.equal(await run(["wait-idle"], s.deps), 3);
+  assert.equal(await run(["wait-idle", "--now"], harness().deps), 2);
+  assert.equal(await run(["wait-idle", "flint"], harness().deps), 2);
+});

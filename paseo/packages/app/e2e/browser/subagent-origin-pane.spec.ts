@@ -1,6 +1,7 @@
 import { writeFile } from "node:fs/promises";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -8,12 +9,28 @@ import { openSubagentsTrack, seedParentWithSubagent } from "../support/helpers/s
 
 const SETTINGS_KEY = "@paseo:app-settings";
 
-async function openParentInRightPane(page: Page, parentId: string, workspaceId: string) {
+interface LeftAgentSeed {
+  client: Parameters<typeof createMockIdleAgent>[0];
+  cwd: string;
+  workspaceId: string;
+}
+
+/**
+ * Open the parent beside a seeded sibling agent, then move the parent to a right split and
+ * focus the sibling, so the left pane has focus. The pane's new-tab menu and its draft tabs
+ * were deleted, so the left pane keeps a real agent tab instead.
+ */
+async function openParentInRightPane(page: Page, parentId: string, seed: LeftAgentSeed) {
+  const sibling = await createMockIdleAgent(seed.client, {
+    cwd: seed.cwd,
+    workspaceId: seed.workspaceId,
+    title: "Left sibling",
+  });
   await page.setViewportSize({ width: 1400, height: 900 });
-  await openAgentRoute(page, { workspaceId, agentId: parentId });
+  await openAgentRoute(page, { workspaceId: seed.workspaceId, agentId: sibling.id });
+  await expect(page.getByTestId(`workspace-tab-agent_${sibling.id}`)).toBeVisible();
+  await openAgentRoute(page, { workspaceId: seed.workspaceId, agentId: parentId });
   await expect(page.getByTestId(`workspace-tab-agent_${parentId}`)).toBeVisible();
-  await page.getByTestId("workspace-pane-main").getByTestId("workspace-new-tab-button").click();
-  await page.getByTestId("workspace-new-tab-menu-agent").click();
   await page.getByTestId(`workspace-tab-agent_${parentId}`).click();
   await runWorkspaceActionFromCommandCenter(page, "Split pane right");
   await page
@@ -29,7 +46,7 @@ async function openParentInRightPane(page: Page, parentId: string, workspaceId: 
   await expect(left).toBeVisible();
   await expect(right).toBeVisible();
   await expect(right).not.toHaveAttribute("data-testid", "workspace-pane-main");
-  await left.locator('[data-testid^="workspace-tab-draft_"]').click();
+  await left.getByTestId(`workspace-tab-agent_${sibling.id}`).click();
   return { left, right };
 }
 
@@ -48,7 +65,11 @@ test("a subagent opened from a right-pane parent stays with its parent when left
       parentTitle: "Right parent",
       childTitle: "Child agent",
     });
-    const { left, right } = await openParentInRightPane(page, pair.parent.id, pair.workspaceId);
+    const { left, right } = await openParentInRightPane(page, pair.parent.id, {
+      client: workspace.client,
+      cwd: workspace.repoPath,
+      workspaceId: pair.workspaceId,
+    });
     await openSubagentsTrack(page);
     await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
 
@@ -71,7 +92,11 @@ test("the side preference opens a right-pane parent's subagent in the side pane"
       parentTitle: "Right parent",
       childTitle: "Child agent",
     });
-    const { left, right } = await openParentInRightPane(page, pair.parent.id, pair.workspaceId);
+    const { left, right } = await openParentInRightPane(page, pair.parent.id, {
+      client: workspace.client,
+      cwd: workspace.repoPath,
+      workspaceId: pair.workspaceId,
+    });
     await openSubagentsTrack(page);
     await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
 
@@ -98,7 +123,11 @@ test("opening an already-tabbed subagent reveals its left tab without a duplicat
       parentTitle: "Right parent",
       childTitle: "Child agent",
     });
-    const { left, right } = await openParentInRightPane(page, pair.parent.id, pair.workspaceId);
+    const { left, right } = await openParentInRightPane(page, pair.parent.id, {
+      client: workspace.client,
+      cwd: workspace.repoPath,
+      workspaceId: pair.workspaceId,
+    });
     await openSubagentsTrack(page);
     await page.getByTestId(`subagents-track-row-${pair.child.id}`).click();
     await expect(right.getByTestId(`workspace-tab-agent_${pair.child.id}`)).toBeVisible();
@@ -132,11 +161,11 @@ test("a preferred chat file link still opens beside its right-pane agent", async
   });
   try {
     await writeFile(path.join(workspace.cwd, "linked.ts"), "one\ntwo\nthree\n", "utf8");
-    const { left, right } = await openParentInRightPane(
-      page,
-      workspace.agentId,
-      workspace.workspaceId,
-    );
+    const { left, right } = await openParentInRightPane(page, workspace.agentId, {
+      client: workspace.client,
+      cwd: workspace.cwd,
+      workspaceId: workspace.workspaceId,
+    });
     const fileLink = right.getByText(target, { exact: true });
     await expect(fileLink).toBeVisible({ timeout: 15_000 });
     await fileLink.click();

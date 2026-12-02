@@ -2,9 +2,6 @@ import { mkdir, writeFile } from "node:fs/promises";
 import path from "node:path";
 import type { Page } from "@playwright/test";
 import { test, expect } from "../support/fixtures";
-import { gotoWorkspace } from "../support/helpers/launcher";
-import { seedWorkspace } from "../support/helpers/seed-client";
-import { ensureExplorerSidebar } from "../support/helpers/workspace-tabs";
 
 /**
  * The Network page's "Run tests" / "Copy report" buttons are `size="sm"`. On wide layouts their
@@ -83,32 +80,29 @@ function expectButtons(sizes: Awaited<ReturnType<typeof measure>>, icon: number)
   }
 }
 
-test("desktop Explorer Network tab uses sm button icons", async ({ page }) => {
+// Explorer's "+" launcher, which opened the Network tab directly, was deleted (1bbbca1a7); the
+// Explorer tab now opens only from the connection-fault banner. The /network route renders the
+// same Network page, so the wide-layout sizing is checked there.
+test("desktop Network page uses sm button icons", async ({ page }) => {
   await page.setViewportSize({ width: 1280, height: 800 });
-  const workspace = await seedWorkspace({ repoPrefix: "network-buttons-" });
-  try {
-    await gotoWorkspace(page, workspace.workspaceId);
-    const explorer = await ensureExplorerSidebar(page);
-    await explorer.getByRole("button", { name: "New tab", exact: true }).click();
-    await page.getByRole("menuitem", { name: /^Network/ }).click();
-    await expect(explorer.getByTestId("network-status")).toBeVisible({ timeout: 30_000 });
-    const sizes = await measure(page);
-    await record(page, "desktop-explorer-network", sizes);
-    expectButtons(sizes, SM_ICON);
-    for (const size of Object.values(sizes)) {
-      expect(
-        await page.evaluate((c) => {
-          const probe = document.createElement("div");
-          probe.style.color = c ?? "";
-          document.body.append(probe);
-          const resolved = getComputedStyle(probe).color;
-          probe.remove();
-          return resolved;
-        }, size.iconColor),
-      ).toBe(size.textColor);
-    }
-  } finally {
-    await workspace.cleanup();
+  await page.goto("/network");
+  await expect(page.getByTestId("network-status").filter({ visible: true })).toBeVisible({
+    timeout: 30_000,
+  });
+  const sizes = await measure(page);
+  await record(page, "desktop-network", sizes);
+  expectButtons(sizes, SM_ICON);
+  for (const size of Object.values(sizes)) {
+    expect(
+      await page.evaluate((c) => {
+        const probe = document.createElement("div");
+        probe.style.color = c ?? "";
+        document.body.append(probe);
+        const resolved = getComputedStyle(probe).color;
+        probe.remove();
+        return resolved;
+      }, size.iconColor),
+    ).toBe(size.textColor);
   }
 });
 

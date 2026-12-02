@@ -5,6 +5,7 @@
  */
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
+import { exitAfterFlush } from "../server/cli-exit.ts";
 import { BOT_ID_RE, GROUP_ID_RE } from "../shared/rooms/schema.ts";
 import type { BotPostResult } from "../server/rooms/service.ts";
 
@@ -160,5 +161,5 @@ export async function main(): Promise<never> {
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
   });
-  process.exit(result.exit);
+  return exitAfterFlush(result.exit);
 }

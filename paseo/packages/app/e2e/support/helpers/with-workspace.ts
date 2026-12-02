@@ -1,14 +1,9 @@
 import { execSync } from "node:child_process";
 import path from "node:path";
 import type { Page } from "@playwright/test";
-import { waitForTabBar } from "./launcher";
-import { selectWorkspaceInSidebar } from "./sidebar";
+import { gotoWorkspace } from "./launcher";
 import { createTempGitRepo, resolveTempRoot } from "./workspace";
-import {
-  connectWorkspaceSetupClient,
-  openHomeWithProject,
-  type WorkspaceSetupDaemonClient,
-} from "./workspace-setup";
+import { connectWorkspaceSetupClient, type WorkspaceSetupDaemonClient } from "./workspace-setup";
 
 export interface CreatedWorkspace {
   workspaceId: string;
@@ -81,9 +76,7 @@ export function createWithWorkspace(page: Page): WithWorkspaceHandle {
       workspaceId,
       repoPath: workspacePath,
       navigateTo: async () => {
-        await openHomeWithProject(page, repo.path);
-        await selectWorkspaceInSidebar(page, workspaceId);
-        await waitForTabBar(page);
+        await gotoWorkspace(page, workspaceId);
       },
     };
   };

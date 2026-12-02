@@ -7,6 +7,10 @@ import {
 } from "@/runtime/replica-cache/row-store-sqlite";
 import { afterEach, describe, expect, it } from "vitest";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
+import {
+  digestAssistantText,
+  type AssistantTextDigest,
+} from "@getpaseo/protocol/assistant-text-digest";
 import type { CachedTimeline } from "@/runtime/replica-cache";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
 import { useCreateFlowStore, type PendingCreateAttempt } from "@/stores/create-flow-store";
@@ -755,5 +759,149 @@ describe("sealed history paging and the in-memory bound", () => {
     timeline = selectAgentTimelineState(useSessionStore.getState().sessions[SERVER_ID], AGENT_ID);
     if (timeline.status !== "synced") throw new Error("expected synced");
     expect(timeline.range).toMatchObject({ startSeq: 201 });
+  });
+});
+
+describe("turn-end assistant text check", () => {
+  const REPLY = "Hello world";
+  const digestOf = (text: string): AssistantTextDigest => ({
+    messageId: "m1",
+    ...digestAssistantText(text),
+    seqStart: 2,
+    epoch: "epoch-1",
+  });
+
+  function createCheckedOwner(): { owner: ViewedTimelineOwner; tailFetches: () => number } {
+    let tailFetches = 0;
+    const owner = createViewedTimelineOwner({
+      serverId: SERVER_ID,
+      replica: createTimelineReplica({
+        serverId: SERVER_ID,
+        storage: { readTimeline: async () => undefined, commitTimeline: () => undefined },
+        prepareAgent: async () => undefined,
+      }),
+      replaceDemandedAgentIds: () => undefined,
+      drainQueuedAgentMessage: () => undefined,
+      ports: {
+        observe: () => ({ ready: Promise.resolve(), release: async () => undefined }),
+        readCursor: () => ({ epoch: "epoch-1", endSeq: 3 }),
+        fetchPage: async () => ({ hasNewer: false, endCursor: null }),
+        fetchLatestTail: async () => {
+          tailFetches += 1;
+          return { hasNewer: false, endCursor: null };
+        },
+        reportError: () => undefined,
+        schedule: () => () => undefined,
+      },
+    });
+    owner.setConnected(true);
+    return { owner, tailFetches: () => tailFetches };
+  }
+
+  function holdReply(agentId: string): void {
+    useSessionStore.getState().applyAgentTimelineResponseState(SERVER_ID, agentId, {
+      items: [
+        {
+          kind: "assistant_message",
+          id: "reply",
+          messageId: "m1",
+          text: REPLY,
+          timestamp: new Date("2026-11-30T10:00:00.000Z"),
+          timelineCursor: { epoch: "epoch-1", seq: 3 },
+          textRows: [
+            { seq: 2, offset: 0 },
+            { seq: 3, offset: 6 },
+          ],
+        },
+      ],
+      head: [],
+      range: { epoch: "epoch-1", startSeq: 1, endSeq: 3 },
+      older: "none",
+      newer: false,
+      synchronized: true,
+      acknowledgedClientMessageIds: [],
+    });
+  }
+
+  async function showAndSettle(owner: ViewedTimelineOwner, agentId: string): Promise<void> {
+    owner.replaceVisibleAgentIds("test", [agentId]);
+    await expect.poll(() => owner.getAgentTimelineStatus(agentId)).toBe("ready");
+  }
+
+  it("refetches the visible chat when its held reply differs from the daemon's", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    holdReply(AGENT_ID);
+    const { owner, tailFetches } = createCheckedOwner();
+    await showAndSettle(owner, AGENT_ID);
+
+    owner.checkAssistantText(AGENT_ID, digestOf(REPLY));
+    expect(tailFetches()).toBe(0);
+    owner.checkAssistantText(AGENT_ID, digestOf(`${REPLY}!`));
+    expect(tailFetches()).toBe(1);
+    owner.dispose();
+  });
+
+  it("checks the deltas still queued when the turn ends", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    holdReply(AGENT_ID);
+    const { owner, tailFetches } = createCheckedOwner();
+    await showAndSettle(owner, AGENT_ID);
+
+    owner.enqueueStreamEvent(AGENT_ID, {
+      event: {
+        type: "timeline",
+        provider: "pi",
+        turnId: "T1",
+        item: { type: "assistant_message", text: "!", messageId: "m1" },
+      } as AgentStreamEventPayload,
+      seq: 4,
+      epoch: "epoch-1",
+      timestamp: new Date("2026-11-30T10:00:01.000Z"),
+    });
+    owner.checkAssistantText(AGENT_ID, digestOf(`${REPLY}!`));
+    expect(tailFetches()).toBe(0);
+    owner.dispose();
+  });
+
+  it("compares only the reply from the digest's first row", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    holdReply(AGENT_ID);
+    const { owner, tailFetches } = createCheckedOwner();
+    await showAndSettle(owner, AGENT_ID);
+
+    owner.checkAssistantText(AGENT_ID, { ...digestOf("world"), seqStart: 3 });
+    expect(tailFetches()).toBe(0);
+    owner.dispose();
+  });
+
+  it("checks a reply that finished while another chat was shown when its chat is next shown", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    holdReply(AGENT_ID);
+    const { owner, tailFetches } = createCheckedOwner();
+    await showAndSettle(owner, "agent-other");
+
+    owner.checkAssistantText(AGENT_ID, digestOf(`${REPLY}!`));
+    expect(tailFetches()).toBe(0);
+
+    await showAndSettle(owner, AGENT_ID);
+    await expect.poll(tailFetches).toBe(1);
+
+    // Checked once: showing the chat again does not refetch.
+    await showAndSettle(owner, "agent-other");
+    await showAndSettle(owner, AGENT_ID);
+    expect(tailFetches()).toBe(1);
+    owner.dispose();
+  });
+
+  it("does not refetch a hidden chat whose finished reply matches when it is shown", async () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    holdReply(AGENT_ID);
+    const { owner, tailFetches } = createCheckedOwner();
+    await showAndSettle(owner, "agent-other");
+
+    owner.checkAssistantText(AGENT_ID, digestOf(REPLY));
+    await showAndSettle(owner, AGENT_ID);
+    expect(tailFetches()).toBe(0);
+    owner.dispose();
   });
 });

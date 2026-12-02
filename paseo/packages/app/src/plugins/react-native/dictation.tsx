@@ -59,6 +59,10 @@ export function usePluginDictation(options: PluginDictationOptions): PluginDicta
 
   const dictation = useDictation({
     client,
+    serverId,
+    // The plugin's composer. Text dictated before a remount (route switch, plugin reload) lands
+    // in the next mount with the same key.
+    target: `plugin:${serverId}:${options.key ?? "default"}`,
     onTranscript,
     onError,
     canStart,

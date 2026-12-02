@@ -258,6 +258,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
         sessionId: "s1",
         stt: new FakeSttProvider(session),
         autoCommitSeconds: 1,
+        autoCommitMaxSeconds: 1,
       });
 
       await manager.handleStart("d-segmented", "audio/pcm;rate=24000;bits=16");
@@ -307,6 +308,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       sessionId: "s1",
       stt: new FakeSttProvider(session),
       autoCommitSeconds: 1,
+      autoCommitMaxSeconds: 1,
     });
 
     await manager.handleStart("d-delayed-auto-commit", "audio/pcm;rate=24000;bits=16");
@@ -342,6 +344,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       sessionId: "s1",
       stt: new FakeSttProvider(session),
       autoCommitSeconds: 1,
+      autoCommitMaxSeconds: 1,
     });
 
     await manager.handleStart("d-tail-during-commit", "audio/pcm;rate=24000;bits=16");
@@ -383,6 +386,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       sessionId: "s1",
       stt: new FakeSttProvider(session),
       autoCommitSeconds: 1,
+      autoCommitMaxSeconds: 1,
     });
 
     await manager.handleStart("d-cleared-partial", "audio/pcm;rate=24000;bits=16");
@@ -497,6 +501,7 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
         stt: new FakeSttProvider(session),
         finalTimeoutMs: 5000,
         autoCommitSeconds: 1,
+        autoCommitMaxSeconds: 1,
       });
 
       await manager.handleStart("d-clear-tail", "audio/pcm;rate=24000;bits=16");
@@ -532,6 +537,145 @@ describe("DictationStreamManager (provider-agnostic provider)", () => {
       process.env.PASEO_DICTATION_DEBUG = previousDebug;
       vi.useRealTimers();
     }
+  });
+});
+
+describe("DictationStreamManager (pause-aligned auto-commit)", () => {
+  const FORMAT = "audio/pcm;rate=24000;bits=16";
+  const ms = (n: number) => (24000 * n) / 1000;
+
+  async function setup(options: { autoCommitMaxSeconds?: number } = {}) {
+    const session = new FakeRealtimeSession();
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: () => undefined,
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 1,
+      commitQuietMs: 150,
+      ...options,
+    });
+    await manager.handleStart("d", FORMAT);
+    let seq = 0;
+    const send = (sample: number, durationMs: number) =>
+      manager.handleChunk({
+        dictationId: "d",
+        seq: seq++,
+        audioBase64: buildPcmBase64(sample, ms(durationMs)),
+        format: FORMAT,
+      });
+    return { session, send };
+  }
+
+  it("does not cut speech at the soft limit while the speaker keeps talking", async () => {
+    const { session, send } = await setup({ autoCommitMaxSeconds: 3 });
+    for (let i = 0; i < 15; i += 1) await send(4000, 100);
+    expect(session.commitCalls).toBe(0);
+  });
+
+  it("commits at the first pause past the soft limit", async () => {
+    const { session, send } = await setup({ autoCommitMaxSeconds: 3 });
+    for (let i = 0; i < 12; i += 1) await send(4000, 100);
+    await send(100, 100);
+    expect(session.commitCalls).toBe(0);
+    await send(100, 100);
+    expect(session.commitCalls).toBe(1);
+  });
+
+  it("treats audio far below the segment peak as a pause even above the silence floor", async () => {
+    const { session, send } = await setup({ autoCommitMaxSeconds: 3 });
+    for (let i = 0; i < 12; i += 1) await send(8000, 100);
+    await send(600, 200);
+    expect(session.commitCalls).toBe(1);
+  });
+
+  it("ignores pauses before the soft limit", async () => {
+    const { session, send } = await setup({ autoCommitMaxSeconds: 3 });
+    await send(4000, 400);
+    await send(0, 300);
+    await send(4000, 400);
+    expect(session.commitCalls).toBe(0);
+  });
+
+  it("cuts at the hard limit when there is no pause", async () => {
+    const { session, send } = await setup({ autoCommitMaxSeconds: 2 });
+    for (let i = 0; i < 19; i += 1) await send(4000, 100);
+    expect(session.commitCalls).toBe(0);
+    await send(4000, 100);
+    expect(session.commitCalls).toBe(1);
+  });
+
+  it("defaults the hard limit to twice the soft limit", async () => {
+    const { session, send } = await setup();
+    for (let i = 0; i < 19; i += 1) await send(4000, 100);
+    expect(session.commitCalls).toBe(0);
+    await send(4000, 100);
+    expect(session.commitCalls).toBe(1);
+  });
+});
+
+describe("DictationStreamManager (session cuts its own blocks)", () => {
+  const FORMAT = "audio/pcm;rate=24000;bits=16";
+  const ms = (n: number) => (24000 * n) / 1000;
+
+  class BlockSession extends FakeRealtimeSession {
+    readonly managesSegments = true;
+    emitAutoCommitted(segmentId: string): void {
+      this.emit("committed", { segmentId, previousSegmentId: null, auto: true });
+    }
+  }
+
+  async function setup() {
+    const session = new BlockSession();
+    const emitted: Array<{ type: string; payload: { text?: string } }> = [];
+    const manager = new DictationStreamManager({
+      logger: pino({ level: "silent" }),
+      emit: (msg) => emitted.push(msg as never),
+      sessionId: "s1",
+      stt: new FakeSttProvider(session),
+      autoCommitSeconds: 1,
+      commitQuietMs: 150,
+    });
+    await manager.handleStart("d", FORMAT);
+    let seq = 0;
+    const send = (sample: number, durationMs: number) =>
+      manager.handleChunk({
+        dictationId: "d",
+        seq: seq++,
+        audioBase64: buildPcmBase64(sample, ms(durationMs)),
+        format: FORMAT,
+      });
+    return { session, manager, emitted, send, lastSeq: () => seq - 1 };
+  }
+
+  it("never auto-commits or clears: no pause cut, no hard cut, no silence clear", async () => {
+    const { session, send } = await setup();
+    for (let i = 0; i < 30; i += 1) await send(4000, 100);
+    await send(0, 500);
+    for (let i = 0; i < 30; i += 1) await send(0, 100);
+    expect(session.commitCalls).toBe(0);
+    expect(session.clearCalls).toBe(0);
+  });
+
+  it("assembles the session's own blocks in order and waits for the last one at finish", async () => {
+    const { session, manager, emitted, send, lastSeq } = await setup();
+    await send(4000, 500);
+    session.emitAutoCommitted("b1");
+    session.emitTranscript("b2", "two partial", false);
+    await send(4000, 500);
+    session.emitAutoCommitted("b2");
+    await manager.handleFinish("d", lastSeq());
+    expect(session.commitCalls).toBe(1);
+    // a background block final arriving after finish must not end the wait for the last block
+    session.emitTranscript("b1", "one.", true);
+    session.emitCommitted("b3");
+    session.emitTranscript("b2", "two.", true);
+    await tick();
+    expect(emitted.some((m) => m.type === "dictation_stream_final")).toBe(false);
+    session.emitTranscript("b3", "three.", true);
+    await tick();
+    const final = emitted.find((m) => m.type === "dictation_stream_final");
+    expect(final?.payload.text).toBe("one. two. three.");
   });
 });
 

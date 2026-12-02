@@ -32,6 +32,9 @@ One task per worker. The brief says:
   files changed, commits, test commands with pass/fail counts, open questions. For a bug the
   user reported: how the bug was reproduced, and the same screen (or command output) after the fix.
 - **How to report**: `bot-dm <your bot> --from worker:<name> --kind report --text "<one-line status; report path>"`.
+- **When stuck**: "If you are stuck (decision, permission, sign-in, an error you cannot fix),
+  send `bot-dm <your bot> --from worker:<name> --kind report --status blocked --text "BLOCKED: <what you need>"`,
+  then wait. Never ask a question only in your own chat." (launch.sh's first prompt says this too.)
 
 Layout: one herdr **workspace per project**, one **tab per task**. `launch.sh` does this.
 
@@ -66,8 +69,8 @@ sh <this skill dir>/launch.sh [--engine pi|cc] <name> <brief-file> <minutes> [cw
   folder). It does not see your skills, the user's global skills or this one (workers do not
   start workers). `WORKER_SKILLS=<skill folder>[:<another>]` adds more (each becomes
   `--skill <path>`); an entry `none` drops the shortlist (`WORKER_SKILLS=none`: no skills).
-- Context cap (pi): when `~/.agents/pi-extensions/worker-compact-cap.ts` exists (or the file in
-  `WORKER_COMPACT_EXT`), the worker's pi loads it and compacts its context past the cap
+- Context cap (pi): the worker's pi loads `worker-compact-cap.ts` (next to launch.sh; another
+  file with `WORKER_COMPACT_EXT`, none with `WORKER_COMPACT_EXT=`) and compacts its context past the cap
   (200k tokens). For one large task, put `PI_WORKER_COMPACT_AT=300000` in front of the launch
   command; launch.sh sets it in the worker's pane.
 
@@ -103,7 +106,7 @@ herdr workspace create --cwd <cwd> --label <project> --no-focus   # once per pro
 herdr tab create --workspace <workspace_id> --cwd <cwd> --label <name> --no-focus   # each further task: .result.root_pane.pane_id
 herdr pane run <pane_id> "export PI_CODING_AGENT_DIR='$PI_CODING_AGENT_DIR'"   # only when it is set
 herdr agent start <name> --kind pi --pane <pane_id> --timeout 60000 -- --model "<worker model>" --no-skills --skill <skills dir>/diagnose --skill <skills dir>/tdd --skill <skills dir>/screenshot-app --skill <skills dir>/herdr --session-id <session-id> --name <name>
-herdr agent prompt <name> "Read and carry out <brief> (about <minutes> min). When done, report with: bot-dm <bot> --from worker:<name> --kind report --text \"...\"" --wait --until working --until blocked --timeout 60000
+herdr agent prompt <name> "Read and carry out <brief> (about <minutes> min). When done, report with: bot-dm <bot> --from worker:<name> --kind report --text \"...\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm <bot> --from worker:<name> --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat." --wait --until working --until blocked --timeout 60000
 bot-worker add <name>          # in YOUR shell, right after the first prompt
 ```
 
@@ -119,6 +122,17 @@ The worker ends with `bot-dm <your bot> --from worker:<name> --kind report --tex
 arrives as a DM in your chat. `bot-worker add` makes your sidebar row show "waiting for
 workers" until the worker reports, goes idle or its pane closes. `bot-worker list` shows each
 worker's state: running, blocked, stalled (with the error) or unknown.
+
+A report sent with `--status blocked` ("BLOCKED: <what it needs>") means the worker is stuck and
+waiting for you: it stays blocked (`waiting: "report"` in `bot-worker list`), not finished, until
+you answer it (`herdr agent prompt <name> "…"`) and it reports again, or you `bot-worker done` it.
+
+If a worker gets stuck without saying so, the plugin tells you: one system DM from
+`worker:stall-watch` (kind info, no reply needed) per launch and case, when a worker that has not
+reported is blocked on a prompt for a minute (with the last lines of its pane), stopped without
+reporting (with its last message), stopped on an error (401: it needs signing in again; 429: the
+reset time if known), or is gone (with the resume command). Read the pane, then answer, resume or
+close it. Hosts can turn this off with `"workerNotify": false` in the bots root's `.settings.json`.
 
 ## 4. Steer
 
@@ -188,8 +202,8 @@ quietly; then check again.
 
   The session id is project-scoped: run it in the same folder, or pi starts a new, empty session.
 - **Rate limit, overload (429/503/529) or network errors**: pi and Claude Code retry by themselves. If the worker
-  went idle on an error without reporting (`bot-worker list` shows it as stalled; a stall-watch
-  add-on, if the host has one, also DMs you), wait a few minutes, then prompt it to continue. Do not start a second worker on the same task.
+  went idle on an error without reporting (`bot-worker list` shows it as stalled, and the plugin
+  DMs you once from `worker:stall-watch`), wait a few minutes, then prompt it to continue. Do not start a second worker on the same task.
   Both engines are checked through their session file: pi's (herdr reports it) and Claude Code's transcript
   (launch.sh records it with `bot-worker add --session`). A Claude Code worker still retrying shows as running.
   Only a worker added without a session file (an older launch, or `bot-worker add` by hand) is checked from the

@@ -176,10 +176,11 @@ export function selectParakeetModel(options: {
 
 /**
  * Longest audio decoded on the GPU. Parakeet's encoder memory grows with input
- * length; on a 6 GB card 300 s fits and 360 s runs out of memory, which aborts
- * the process. Longer audio is decoded on the CPU fallback recognizer.
+ * length; on a 6 GB card (fp32) 219 s peaked at 5.1 GB and 239 s ran out of
+ * memory, which aborts the process (DT3 bench). Longer audio is decoded on the
+ * CPU fallback recognizer.
  */
-export const DEFAULT_MAX_CUDA_AUDIO_SECONDS = 240;
+export const DEFAULT_MAX_CUDA_AUDIO_SECONDS = 180;
 
 export interface SherpaOfflineRecognizerConfig {
   model: SherpaOfflineRecognizerModel;
@@ -221,7 +222,7 @@ export class SherpaOfflineRecognizerEngine {
     model: SherpaOfflineRecognizerModel,
     provider: SherpaExecutionProvider,
   ) => SherpaOfflineRecognizerNative;
-  private readonly maxCudaAudioSeconds: number;
+  public readonly maxCudaAudioSeconds: number;
   private readonly audioSecondsByStream = new WeakMap<object, number>();
   private cpuFallback: SherpaOfflineRecognizerNative | null = null;
 

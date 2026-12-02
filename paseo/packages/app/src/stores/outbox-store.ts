@@ -34,8 +34,19 @@ export type OutboxState =
   | "unknown"
   | "cancelling";
 
+/**
+ * A message for a plugin's server instead of an agent (the bots group composer): delivered by
+ * calling `method` with `input` plus `clientMessageId`, so the plugin can dedupe a retry.
+ */
+export interface OutboxPluginTarget {
+  pluginId: string;
+  method: string;
+  input: Record<string, unknown>;
+}
+
 export interface OutboxRecord {
   serverId: string;
+  /** The agent, or for a plugin message its composer: `plugin:<pluginId>:<key>` (see pluginOutboxTarget). */
   agentId: string;
   clientMessageId: string;
   text: string;
@@ -61,6 +72,15 @@ export interface OutboxRecord {
   uploadedImages?: Record<string, ImageUploadRef>;
   /** Taken: where the daemon has the agent's row for this message (found by its id). */
   row?: OutboxRowPosition;
+  /** Set for a plugin message; agent fields (images, attachments, behaviour) are unused. */
+  plugin?: OutboxPluginTarget;
+  /** Plugin message taken: what the plugin's method answered. */
+  output?: unknown;
+}
+
+/** The outbox key (agentId slot) of a plugin composer; never collides with an agent id. */
+export function pluginOutboxTarget(pluginId: string, key: string): string {
+  return `plugin:${pluginId}:${key}`;
 }
 
 /** A row in the daemon's agent timeline: its timeline epoch and seq. */
@@ -116,6 +136,14 @@ const PersistedOutboxSchema = z.object({
           )
           .optional(),
         row: z.object({ epoch: z.string(), seq: z.number() }).optional(),
+        plugin: z
+          .object({
+            pluginId: z.string(),
+            method: z.string(),
+            input: z.record(z.string(), z.unknown()),
+          })
+          .optional(),
+        output: z.unknown().optional(),
       })
       .passthrough(),
   ),

@@ -10,6 +10,7 @@ import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { getServerId } from "../support/helpers/server-id";
+import { connectPlainJson } from "../support/helpers/plain-json-socket";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
 import {
@@ -85,7 +86,7 @@ async function advertisePluginCapabilities(
   features: Record<string, boolean | undefined>,
 ): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
-    const server = browser.connectToServer();
+    const server = connectPlainJson(browser);
     browser.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       if (typeof message !== "string") {

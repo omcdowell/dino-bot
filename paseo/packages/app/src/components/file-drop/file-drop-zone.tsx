@@ -8,7 +8,9 @@ import { isWeb } from "@/constants/platform";
 import { FileDropContext, type FileDropContextValue } from "./context";
 import { FileDropBackdrop } from "./file-drop-backdrop";
 import { useDropListeners } from "./use-drop-listeners";
-import type { FileDropSink } from "./types";
+import { NativeDropTarget } from "./native-drop-target";
+import { deliverDrop } from "./deliver-drop";
+import type { DroppedNativeFileItem, FileDropSink } from "./types";
 
 interface FileDropZoneProps {
   children: ReactNode;
@@ -54,13 +56,35 @@ export function FileDropZone({ children, disabled = false, style }: FileDropZone
 
   const targetStyle = useMemo(() => [styles.target, style], [style]);
 
-  // On native there is no web drag-and-drop, so skip the listeners and the backdrop — but still
-  // render the styled layout View (callers use FileDropZone as their container) and provide
-  // context so useFileDrop no-ops safely.
+  // iOS: the native drop target reports the drag and the dropped files (copied into the app's
+  // temporary folder); the same backdrop highlights the zone and the same sink attaches them.
+  // Android has no drop target yet: a plain container, and useFileDrop no-ops.
+  const handleNativeDragActive = useCallback(
+    (active: boolean) => {
+      isDragging.value = active;
+    },
+    [isDragging],
+  );
+  const handleNativeDrop = useCallback(
+    (items: DroppedNativeFileItem[]) => {
+      isDragging.value = false;
+      deliverDrop({ items, sink: getSink(), blocked: disabled || suppressed.value });
+    },
+    [disabled, getSink, isDragging, suppressed],
+  );
+
   if (!isWeb) {
     return (
       <FileDropContext.Provider value={ctx}>
-        <View style={targetStyle}>{children}</View>
+        <NativeDropTarget
+          style={targetStyle}
+          enabled={!disabled}
+          onDragActiveChange={handleNativeDragActive}
+          onDropItems={handleNativeDrop}
+        >
+          {children}
+          <FileDropBackdrop />
+        </NativeDropTarget>
       </FileDropContext.Provider>
     );
   }

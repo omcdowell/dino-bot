@@ -84,7 +84,7 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
     }
   });
 
-  test("toggle-both-sidebars closes and restores the agent list and the explorer", async ({
+  test("toggle-both-sidebars closes and restores the sidebar and the explorer", async ({
     page,
   }) => {
     const workspace = await seedWorkspace({ repoPrefix: "explorer-surface-both-" });
@@ -94,25 +94,25 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
       await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceTabsVisible(page);
 
-      const agentList = visible(page, "sidebar-sessions");
+      const sidebar = visible(page, "sidebar-search");
       const toggle = visible(page, "workspace-explorer-toggle").first();
 
       await test.step("open the explorer so both sides are showing", async () => {
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
         await expect(explorerSidebar(page).getByTestId("workspace-tab-files")).toBeVisible();
-        await expect(agentList).toHaveCount(1);
+        await expect(sidebar).toHaveCount(1);
       });
 
       await test.step("the shortcut collapses both", async () => {
         await page.keyboard.press(`${modifier}+.`);
         await expect(explorerSidebar(page)).toHaveCount(0, { timeout: 15_000 });
-        await expect(agentList).toHaveCount(0);
+        await expect(sidebar).toHaveCount(0);
       });
 
       await test.step("the shortcut restores both", async () => {
         await page.keyboard.press(`${modifier}+.`);
-        await expect(agentList).toHaveCount(1, { timeout: 15_000 });
+        await expect(sidebar).toHaveCount(1, { timeout: 15_000 });
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
         await expect(explorerSidebar(page).getByTestId("workspace-tab-files")).toBeVisible();
       });

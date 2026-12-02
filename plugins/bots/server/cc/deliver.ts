@@ -14,7 +14,8 @@ import { join } from "node:path";
 
 /** What the engine needs from the bot's TUI (server/cc/launch.ts herdrDelivery). */
 export interface CcDelivery {
-  /** herdr's state of the TUI: idle, done, working, blocked, unknown; `gone` when no such agent. */
+  /** herdr's state of the TUI: idle, done, working, blocked, unknown; `gone` when no such agent; `restarting` while
+   * launch.ts starts it again on newer bot code (the engine waits, as for any state but idle and done). */
   state(): Promise<string>;
   /** Types the text and Enter (`herdr agent prompt`, no --wait). `code` is herdr's error code (agent_blocked …). */
   prompt(text: string): Promise<{ ok: true } | { ok: false; code: string; message?: string }>;
@@ -70,12 +71,41 @@ export const isBotTraffic = (text: string) => /^\s*\[(dm|room) /.test(text);
 /** A prompt without the view a new session's first prompt carries in front of it. */
 export const afterView = (t: string) => (t.startsWith("<chat>") && t.includes("</chat>") ? t.slice(t.indexOf("</chat>") + 7).trim() : t);
 
-/** A typed text, as the mods report it, is the item's: the same after normalising (a view may stand before it). */
+/**
+ * pasted_content tags, open or close, with or without an id, with the line breaks around them. Claude Code 2.1.332+
+ * (with nonessential traffic off, as bots run it) wraps a typed text over 800 characters or with more than 2 newlines
+ * (the paste threshold) as `\n\n<pasted_content id="xxxx">\n…\n</pasted_content id="xxxx">\n`, in the hook's text
+ * and the transcript. The id is per session (every message gets the same one), so it is never matched on.
+ */
+const PASTED_TAG = /\n*[ \t]*<\/?pasted_content(?:\s+id\s*=\s*"[^"\n]*")?\s*>[ \t]*\n?/g;
+
+/** The text without Claude Code's pasted_content wrapping (any id, nested, whitespace variants); else as it was. */
+export const unwrapPasted = (t: string) => (t.includes("pasted_content") ? t.replace(PASTED_TAG, "\n") : t);
+
+/** A prompt as the person or bot sent it: CR/LF normalised, no view in front, no pasted_content wrapping, trimmed. */
+export const plainPrompt = (t: string) => afterView(unwrapPasted(normalise(t)).trim()).trim();
+
+/**
+ * The delivery id in a prompt's header line: a DM's (`[dm <id> from …]`) or a room message's (`[room … msg <id>]`);
+ * null for anything else (the owner's own text, a room block). What the engine typed and the hook reports share it,
+ * whatever Claude Code did to the body.
+ */
+export function deliveryId(text: string): string | null {
+  const first = plainPrompt(text).split("\n", 1)[0]!;
+  const m = /^\[dm ([A-Za-z0-9_-]{4,}) [^\]\n]*\]/.exec(first) ?? /^\[room [^\]\n]* msg ([A-Za-z0-9_-]{4,})(?: [^\]\n]*)?\]/.exec(first);
+  return m ? m[1]! : null;
+}
+
+/**
+ * A typed text, as the mods report it, is the item's: the same delivery id when the item has one; else the same text
+ * once normalised, unwrapped and without a view in front.
+ */
 export function sameText(typed: string, itemText: string): boolean {
-  const a = normalise(typed).trim();
-  const b = normalise(itemText).trim();
+  const b = plainPrompt(itemText);
   if (!b) return false;
-  return a === b || (a.startsWith("<chat>") && a.endsWith(b));
+  const id = deliveryId(itemText);
+  if (id) return deliveryId(typed) === id;
+  return plainPrompt(typed) === b;
 }
 
 /**
@@ -84,8 +114,9 @@ export function sameText(typed: string, itemText: string): boolean {
  * `queued_command` attachment: typed just as a turn started). Reads the last 4 MB at most.
  */
 export function transcriptHas(file: string, text: string, since: number): "user" | "queued" | null {
-  const want = normalise(text).trim();
+  const want = plainPrompt(text);
   if (!want) return null;
+  const has = (t: string) => plainPrompt(t).includes(want);
   let raw = "";
   try {
     const size = statSync(file).size;
@@ -112,13 +143,13 @@ export function transcriptHas(file: string, text: string, since: number): "user"
     const at = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : NaN;
     if (Number.isFinite(at) && at < since - 2000) continue;
     if (m.type === "attachment" && m.attachment?.type === "queued_command") {
-      if (typeof m.attachment.prompt === "string" && normalise(m.attachment.prompt).includes(want)) return "queued";
+      if (typeof m.attachment.prompt === "string" && has(m.attachment.prompt)) return "queued";
       continue;
     }
     if (m.type !== "user" && m.message?.role !== "user") continue;
     const c = m.message?.content;
     const texts = typeof c === "string" ? [c] : Array.isArray(c) ? c.flatMap((b) => (b && typeof b.text === "string" ? [b.text] : [])) : [];
-    if (texts.some((t) => normalise(t).includes(want))) return "user";
+    if (texts.some(has)) return "user";
   }
   return null;
 }

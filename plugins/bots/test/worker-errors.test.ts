@@ -114,6 +114,10 @@ test("pane fallback: only error-shaped lines near the bottom count", () => {
   assert.equal(paneStopError(screen([retrying])), null);
   assert.equal(paneStopError(screen(["● API Error: Repeated 529 Overloaded errors. The API is at capacity", retrying])), null);
   assert.match(paneStopError(screen([retrying, "● API Error: Request rejected (429) · Number of request tokens has exceeded your per-minute rate limit"]))!.message, /429/);
+  // Claude Code signed out (live pane, 2.1.332): its sign-in failure is an error stop
+  assert.equal(paneStopError(screen(["● Login expired · Please run /login", "Not logged in · run /login"]))?.message, "Not logged in · run /login");
+  assert.equal(paneStopError(screen(["● Invalid API key · Please run /login"]))?.source, "pane");
+  assert.equal(paneStopError(screen(["the docs say: run /login when you first start"])), null);
   // an error far above the bottom (scrolled away, the agent carried on) does not count
   const filler = Array.from({ length: PANE_LINES + 5 }, (_, i) => `line ${i}`);
   assert.equal(paneStopError(["Error: Request timed out", ...filler].join("\n")), null);
@@ -384,4 +388,26 @@ test("WorkersService: a stalled worker is listed as stalled for its bot; it is n
   );
   assert.equal(outstandingCount(workers), 1);
   assert.equal(stalledCount(workers), 1);
+});
+
+test("resolveWorker: first-turn race: an error 200 ms before the launch record, after the recorded start, is stalled", async () => {
+  // launch.sh takes the start time before `herdr agent start` and records it with `bot-worker add --since`;
+  // the first turn can fail (401, wrong model, no credit) before `bot-worker add` runs.
+  const start = T0 - 5_000;
+  const recordAt = T0;
+  const error: StallError = { message: "401 Login expired · Please run /login", at: iso(recordAt - 200), source: "session" };
+  const agents = [herdr("first-turn", "w85:p1", "idle")];
+  const ctx = { now: recordAt + 20 * 60_000, doneAt: null, reportAt: null, agents, readError: async () => error };
+  const raced = await resolveWorker(launch("first-turn", recordAt, { id: "L1", since: iso(start) }), ctx);
+  assert.equal(raced.state, "stalled");
+  assert.equal(raced.error!.message, error.message);
+  assert.equal(raced.launchId, "L1");
+  // the same error without --since (an older launch.sh): from "before the launch", finished as before
+  assert.equal((await resolveWorker(launch("first-turn", recordAt), ctx)).reason, "idle");
+  // an error from before the recorded start belongs to an earlier task in that pane
+  const old = { ...error, at: iso(start - 1) };
+  assert.equal((await resolveWorker(launch("first-turn", recordAt, { since: iso(start) }), { ...ctx, readError: async () => old })).reason, "idle");
+  // a report written before the record (fast worker) still counts as this launch's report
+  const reported = await resolveWorker(launch("first-turn", recordAt, { since: iso(start) }), { ...ctx, reportAt: recordAt - 100, readError: async () => null });
+  assert.equal(reported.reason, "reported");
 });

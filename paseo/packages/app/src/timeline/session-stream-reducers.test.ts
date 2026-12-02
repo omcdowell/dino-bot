@@ -633,7 +633,10 @@ describe("processTimelineResponse", () => {
     });
 
     expect(result.tail).toEqual([]);
-    expect(result.head).toEqual([{ ...liveAssistant, text: "Live" }, submitted]);
+    expect(result.head).toEqual([
+      { ...liveAssistant, text: "Live", textRows: [{ seq: 1, offset: 0 }] },
+      submitted,
+    ]);
   });
 
   it("preserves newer live head items when canonical replacement ends in a tool call", () => {
@@ -1899,6 +1902,86 @@ describe("processTimelineResponse", () => {
     );
     expect(assistants).toHaveLength(1);
     expect(assistants[0]).toMatchObject({ text: "Hello", messageId: "answer-1" });
+  });
+
+  it("splices a projected entry that starts mid-reply at its row's offset", () => {
+    // The store window begins at seq 3, so the daemon's entry holds only the reply from there.
+    const live = processAgentStreamEvents({
+      events: [
+        makeStreamReducerEvent(makeAssistantTimelineEvent("Hello ", "answer-1"), 2),
+        makeStreamReducerEvent(makeAssistantTimelineEvent("wor", "answer-1"), 3),
+      ],
+      currentTail: [],
+      currentHead: [],
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+    });
+
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: live.tail,
+      currentHead: live.head,
+      currentCursor: live.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 4 },
+        entries: [
+          {
+            ...makeTimelineEntry(3, "world", "assistant_message", 4),
+            sourceSeqRanges: [{ startSeq: 3, endSeq: 4 }],
+            item: { type: "assistant_message", text: "world", messageId: "answer-1" },
+          },
+        ],
+      },
+    });
+
+    expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["Hello world"]);
+  });
+
+  it("keeps the held reply when a projected entry starts inside a row it cannot place", () => {
+    // Seqs 2-3 merged in one catch-up, so the app has no offset for seq 3 on its own.
+    const held = processTimelineResponse({
+      ...baseTimelineInput,
+      currentCursor: { epoch: "epoch-1", startSeq: 1, endSeq: 1 },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 2 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(2, "Hello wor", "assistant_message", 3),
+            sourceSeqRanges: [{ startSeq: 2, endSeq: 3 }],
+            item: { type: "assistant_message", text: "Hello wor", messageId: "answer-1" },
+          },
+        ],
+      },
+    });
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: held.tail,
+      currentHead: held.head,
+      currentCursor: held.cursor ?? undefined,
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "after",
+        epoch: "epoch-1",
+        startCursor: { seq: 3 },
+        endCursor: { seq: 3 },
+        entries: [
+          {
+            ...makeTimelineEntry(3, "wor", "assistant_message", 3),
+            sourceSeqRanges: [{ startSeq: 3, endSeq: 3 }],
+            item: { type: "assistant_message", text: "wor", messageId: "answer-1" },
+          },
+        ],
+      },
+    });
+
+    expect(getAssistantTexts([...result.tail, ...result.head])).toEqual(["Hello wor"]);
   });
 
   it("replaces the whole live assistant message when reconciling projected history", () => {

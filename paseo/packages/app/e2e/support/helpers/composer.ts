@@ -2,11 +2,8 @@ import { expect, type Page } from "@playwright/test";
 import { buildHostWorkspaceRoute } from "@/utils/host-routes";
 import { createTempGitRepo } from "./workspace";
 import { connectSeedClient, type SeedDaemonClient } from "./seed-client";
-import { gotoAppShell } from "./app";
 import { connectWorkspaceSetupClient } from "./workspace-setup";
-import { selectWorkspaceInSidebar } from "./sidebar";
 import { getServerId } from "./server-id";
-import { waitForTabBar } from "./launcher";
 import { waitForSettledPosition } from "./sheet-layout";
 import { installDaemonWebSocketGate } from "./daemon-websocket-gate";
 
@@ -242,6 +239,33 @@ export interface MockAgentSetup {
 }
 
 /** Create a temp repo, start a mock agent, navigate to it, and wait for it to be running. */
+/**
+ * Open a composer in a workspace. The fork's app has no new-agent draft (1bbbca1a7), so specs
+ * about the composer itself start from an idle mock agent the daemon created in the workspace.
+ * The workspace's own cleanup removes the agent with its project.
+ */
+export async function openIdleAgentComposer(
+  page: Page,
+  workspace: { workspaceId: string; repoPath: string },
+): Promise<void> {
+  const client = await connectSeedClient();
+  try {
+    const agent = await client.createAgent({
+      provider: "mock",
+      cwd: workspace.repoPath,
+      workspaceId: workspace.workspaceId,
+      modeId: "load-test",
+      model: "ten-second-stream",
+    });
+    await page.goto(
+      `${buildHostWorkspaceRoute(getServerId(), workspace.workspaceId)}?open=${encodeURIComponent(`agent:${agent.id}`)}`,
+    );
+    await expectComposerVisible(page);
+  } finally {
+    await client.close();
+  }
+}
+
 export async function startRunningMockAgent(
   page: Page,
   opts: {
@@ -306,9 +330,7 @@ export async function openGithubWorkspace(
     throw new Error(createdWorkspace.error ?? `Failed to create workspace ${repoPath}`);
   }
   const workspace = createdWorkspace.workspace;
-  await gotoAppShell(page);
-  await selectWorkspaceInSidebar(page, workspace.id);
-  await waitForTabBar(page);
+  await openIdleAgentComposer(page, { workspaceId: workspace.id, repoPath });
   return {
     cleanup: async () => {
       await client.removeProject(workspace.projectId).catch(() => undefined);

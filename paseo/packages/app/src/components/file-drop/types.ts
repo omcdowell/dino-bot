@@ -1,4 +1,3 @@
-import type { ImageAttachment } from "@/composer/types";
 import type { WorkspaceFileDragPayload } from "@/attachments/workspace-file-drag";
 
 export interface DroppedFileItem {
@@ -9,15 +8,22 @@ export interface DroppedPathItem {
   kind: "desktop-path";
   path: string;
 }
-export type DroppedItem = DroppedFileItem | DroppedPathItem;
+/** A file dropped on iOS: a copy in the app's temporary folder, made by the native drop target. */
+export interface DroppedNativeFileItem {
+  kind: "native-file";
+  uri: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+}
+export type DroppedItem = DroppedFileItem | DroppedPathItem | DroppedNativeFileItem;
 
 /**
- * What a consumer (e.g. a composer) registers to receive files dropped onto the
- * surrounding FileDropZone. Raster images arrive already persisted via `onFiles`;
- * everything else arrives raw via `onGenericFiles`.
+ * What a consumer (e.g. a composer) registers to receive drops on the surrounding FileDropZone.
+ * Every dropped file, image or not, arrives raw through `onDroppedItems`; the consumer attaches
+ * them the way it attaches picked files, so the zone holds no upload or persist path of its own.
  */
 export interface FileDropSink {
-  onFiles: (images: ImageAttachment[]) => void;
-  onGenericFiles?: (items: DroppedItem[]) => void;
+  onDroppedItems: (items: DroppedItem[]) => void;
   onWorkspaceFile?: (payload: WorkspaceFileDragPayload) => void;
 }

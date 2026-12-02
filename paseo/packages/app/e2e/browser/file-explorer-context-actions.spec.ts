@@ -7,12 +7,13 @@ import { openChangesPanel } from "../support/helpers/workspace-tabs";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
+import { connectPlainJson } from "../support/helpers/plain-json-socket";
 
 let workspace: SeededWorkspace;
 
 async function failNextDeleteRequest(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
-    const serverSocket = browserSocket.connectToServer();
+    const serverSocket = connectPlainJson(browserSocket);
     browserSocket.onMessage((message) => {
       if (typeof message === "string") {
         const envelope = JSON.parse(message) as {
@@ -45,7 +46,7 @@ async function failNextDeleteRequest(page: Page): Promise<void> {
 
 async function hideContextActionCapabilities(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
-    const serverSocket = browserSocket.connectToServer();
+    const serverSocket = connectPlainJson(browserSocket);
     browserSocket.onMessage((message) => serverSocket.send(message));
     serverSocket.onMessage((message) => {
       if (typeof message !== "string") {
@@ -81,7 +82,7 @@ async function disconnectNextContextAction(page: Page): Promise<{ wait: () => Pr
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (browserSocket) => {
-    const serverSocket = browserSocket.connectToServer();
+    const serverSocket = connectPlainJson(browserSocket);
     browserSocket.onMessage((message) => {
       if (typeof message === "string") {
         const envelope = JSON.parse(message) as { message?: { type?: string } };

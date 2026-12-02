@@ -425,6 +425,7 @@ export interface PaseoDaemonConfig {
   pluginRegistryUrl?: string;
   staticDir: string;
   mcpDebug: boolean;
+  /** Offers the dev-only providers (mock, mock-slow). */
   isDev?: boolean;
   agentClients: Partial<Record<AgentProvider, AgentClient>>;
   agentStoragePath: string;

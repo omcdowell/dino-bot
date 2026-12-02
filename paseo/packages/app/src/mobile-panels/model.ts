@@ -32,6 +32,25 @@ export function getMobilePanelAnchor(panel: MobilePanelView): number {
   return 0;
 }
 
+/**
+ * Positions run from -1 (the compact drawer) through 0 (content) to 1 (file explorer). Without a
+ * compact drawer (phones) nothing lives left of the content: a left drag stops at 0, so no strip of
+ * an off-screen panel can show at the left edge.
+ */
+export function clampMobilePanelPosition(position: number, hasCompactSidebar: boolean): number {
+  "worklet";
+  return Math.max(hasCompactSidebar ? -1 : 0, Math.min(1, position));
+}
+
+/** Where a released gesture may go: never to the drawer where there is none. */
+export function resolveMobilePanelGestureTarget(
+  target: MobilePanelView,
+  hasCompactSidebar: boolean,
+): MobilePanelView {
+  "worklet";
+  return target === "agent-list" && !hasCompactSidebar ? "agent" : target;
+}
+
 function settleMobilePanelAtPosition(
   state: MobilePanelMotionState,
   position: number,

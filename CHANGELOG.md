@@ -1,5 +1,40 @@
 # Changelog
 
+## v0.1.18
+
+### Chat
+
+- Drop images, videos and files on the chat to attach them, exactly as the + button would (same
+  size limits). The iPhone and iPad app gets a drop target too; it needs the new TestFlight build.
+- Bots group chats: a message you send is saved first and retried with the same ID across
+  disconnects, plugin reloads and restarts until it is delivered, so a failed send is no longer
+  just a toast. The group draft, dictated text included, is kept when the screen remounts.
+- Dictation is kept until its text lands: switching screens, a plugin reload or the app being
+  killed mid-recording no longer drops the audio. A failed transcription keeps the audio and
+  offers retry; the web app keeps it across a reload. An empty transcript says so instead of
+  quietly going back to idle. A mic tap while recording now stops and inserts the text.
+
+### Fixed
+
+- Long replies no longer lose their last line on iOS, or words after a tool call: the app places
+  each part of a reply where it belongs and, at the end of a turn, checks what it shows against
+  the host's copy and reloads it if they differ.
+- Phones no longer show the old workspace side drawer over a chat (from the edge swipe, the menu
+  button or a short drag); the swipe and the menu button go back to the home.
+- An update no longer fails now and then with "Premature close" while it unpacks, and the
+  installer no longer prints a shell error mid-screen while a download finishes.
+- Phone sign-in no longer crashes the host when pi exits before reading its input.
+- Workers: their herdr server has one owner (no restart loop of its service), and the bots get one
+  message per worker when it is blocked, idle without a report, stalled or gone.
+- `dinobot update` no longer cuts off a bot mid-reply: before it restarts the daemon it waits until
+  no bot is mid-turn (the same check as `bot-restart`, up to 20 minutes), and says who it waits for.
+  `dinobot update --now` restarts without waiting. It also checks for free disk space before it
+  downloads anything.
+- `bot-restart` no longer waits on bots in `error`: only a turn that runs (`running`, or a Claude
+  Code terminal `working` or `blocked`) holds a restart. New: `bot-restart wait-idle`.
+- Claude Code bots' terminals start again on the new bot code after an update (or any change of
+  it), once each is idle; before, they kept running the old code until closed by hand.
+
 ## v0.1.17
 
 ### Chat

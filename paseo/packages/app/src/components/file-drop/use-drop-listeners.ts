@@ -1,16 +1,10 @@
 import { useEffect, useRef } from "react";
 import type { RefObject } from "react";
 import type { SharedValue } from "react-native-reanimated";
-import type { ImageAttachment } from "@/composer/types";
 import { getDesktopHost } from "@/desktop/host";
-import { persistAttachmentFromBlob, persistAttachmentFromFileUri } from "@/attachments/service";
-import {
-  isRasterImageFile,
-  isRasterImagePath,
-  resolveRasterImageMimeType,
-} from "@/attachments/file-types";
 import { isWeb } from "@/constants/platform";
 import type { DroppedItem, DroppedPathItem, FileDropSink } from "./types";
+import { deliverDrop } from "./deliver-drop";
 import {
   parseWorkspaceFileDragPayload,
   WORKSPACE_FILE_DRAG_MIME,
@@ -24,26 +18,6 @@ type DesktopDragDropPayload =
 
 interface DesktopDragDropEvent {
   payload: DesktopDragDropPayload;
-}
-
-async function filePathToImageAttachment(path: string): Promise<ImageAttachment> {
-  const mimeType = resolveRasterImageMimeType({ path });
-  if (!mimeType) {
-    throw new Error(`Unsupported image type for '${path}'.`);
-  }
-  return await persistAttachmentFromFileUri({ uri: path, mimeType });
-}
-
-async function fileToImageAttachment(file: File): Promise<ImageAttachment> {
-  const mimeType = resolveRasterImageMimeType({ mimeType: file.type, path: file.name });
-  if (!mimeType) {
-    throw new Error(`Unsupported image type for '${file.name}'.`);
-  }
-  return await persistAttachmentFromBlob({
-    blob: file,
-    mimeType,
-    fileName: file.name,
-  });
 }
 
 interface UseDropListenersOptions {
@@ -134,40 +108,15 @@ export function useDropListeners({
           // Drop always ends the current drag operation.
           isDragging.value = false;
 
-          if (disabledRef.current || suppressed.value) return;
-
-          const sink = getSink();
-          if (!sink) return;
-
           const items: DroppedPathItem[] = payload.paths.map((path) => ({
             kind: "desktop-path",
             path,
           }));
-
-          if (sink.onGenericFiles && items.length > 0) {
-            sink.onGenericFiles(items);
-          }
-
-          const imagePaths = payload.paths.filter(isRasterImagePath);
-          if (imagePaths.length === 0) {
-            return;
-          }
-
-          void Promise.all(imagePaths.map(filePathToImageAttachment))
-            .then((attachments) => {
-              if (attachments.length === 0) {
-                return;
-              }
-              // Use the sink captured at drop time, not a fresh getSink() — routing belongs to the
-              // composer the user dropped on (matches the web path below). No post-persist busy
-              // re-check: a mixed drop's own generic upload flips the busy flag, and re-checking
-              // would discard the image from the same drop.
-              sink.onFiles(attachments);
-              return;
-            })
-            .catch((error) => {
-              console.error("[useDropListeners] Failed to persist dropped files:", error);
-            });
+          deliverDrop({
+            items,
+            sink: getSink(),
+            blocked: disabledRef.current || suppressed.value,
+          });
         });
 
         if (disposed) {
@@ -232,17 +181,16 @@ export function useDropListeners({
         }
       }
 
-      async function handleDrop(e: DragEvent) {
+      function handleDrop(e: DragEvent) {
         e.preventDefault();
         e.stopPropagation();
 
         isDragging.value = false;
         dragCounter.current = 0;
 
-        if (disabledRef.current || suppressed.value) return;
-
+        const blocked = disabledRef.current || suppressed.value;
         const sink = getSink();
-        if (!sink) return;
+        if (blocked || !sink) return;
 
         const serializedWorkspaceFile = e.dataTransfer?.getData(WORKSPACE_FILE_DRAG_MIME);
         if (serializedWorkspaceFile && sink.onWorkspaceFile) {
@@ -252,29 +200,12 @@ export function useDropListeners({
           }
         }
 
-        const files = Array.from(e.dataTransfer?.files ?? []);
-        const genericItems: DroppedItem[] = files.map((file) => ({
+        // Images too: the sink attaches them the way it attaches picked images.
+        const items: DroppedItem[] = Array.from(e.dataTransfer?.files ?? []).map((file) => ({
           kind: "web-file",
           file,
         }));
-
-        if (sink.onGenericFiles && genericItems.length > 0) {
-          sink.onGenericFiles(genericItems);
-        }
-
-        const imageFiles = files.filter(isRasterImageFile);
-
-        if (imageFiles.length === 0) return;
-
-        try {
-          const attachments = await Promise.all(imageFiles.map(fileToImageAttachment));
-          // No post-persist busy re-check: a mixed drop's own generic upload flips the busy flag,
-          // and re-checking would discard the image from the same drop. The guard at drop start
-          // already rejects drops that begin while busy.
-          sink.onFiles(attachments);
-        } catch (error) {
-          console.error("[useDropListeners] Failed to process dropped files:", error);
-        }
+        deliverDrop({ items, sink, blocked });
       }
 
       element.addEventListener("dragenter", handleDragEnter);

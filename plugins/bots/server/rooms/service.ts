@@ -264,20 +264,37 @@ export class RoomsService {
     return result;
   }
 
-  /** The owner posts into the room. `assign`: the composer's Assign toggle (the @named members get it as a task). */
-  async post(paseo: RoomsPaseo, groupId: string, text: string, opts: { assign?: boolean } = {}) {
+  /**
+   * The owner posts into the room. `assign`: the composer's Assign toggle (the @named members get it as a task).
+   * `clientMessageId`: the app outbox's id, the same on every retry. A retry of a post the room already has (the
+   * answer was lost on a dropped socket, or the app died before it heard) is answered from the ledger: nothing
+   * written, nobody woken twice.
+   */
+  async post(
+    paseo: RoomsPaseo,
+    groupId: string,
+    text: string,
+    opts: { assign?: boolean; clientMessageId?: string } = {},
+  ): Promise<{ id: string; to: string[]; assigned: string[]; refused: { bot: string; reason: string }[]; duplicate?: boolean }> {
     this.touch(paseo);
     const group = this.group(groupId);
     const body = text.trim();
     if (!body) throw new Error("Empty message");
+    const cid = opts.clientMessageId;
     const { names } = await this.names(paseo);
     const result = await this.locks.run(group.id, async () => {
-      const fields = { from: "user", text: body, hop: 0, ...(opts.assign ? { task: true } : {}) };
+      if (cid) {
+        const { messages } = await readRoom(this.dir(group.id), { tailBytes: POST_RE_TAIL_BYTES });
+        const dup = messages.find((m) => m.from === "user" && m.cid === cid);
+        if (dup) return { id: dup.id, to: dup.to, assigned: [], refused: dup.refused ?? [], duplicate: true };
+      }
+      const fields = { from: "user", text: body, hop: 0, ...(opts.assign ? { task: true } : {}), ...(cid ? { cid } : {}) };
       const result = await this.routeAndAppend(group, this.message(group, fields), names);
       const routed = result.message;
       const assigned = await this.sendTasks(paseo, group, routed, result.assign, names);
       return { id: routed.id, to: routed.to, assigned, refused: routed.refused ?? [] };
     });
+    if ("duplicate" in result) return result;
     this.changed(group.id);
     await this.drain(paseo, group, names, result.to);
     return result;

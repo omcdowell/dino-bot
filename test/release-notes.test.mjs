@@ -39,12 +39,16 @@ describe("build/release-notes.sh", () => {
     }
   });
 
-  it("every v* tag and every notes file of this repo works, each short (at most 12 lines)", () => {
+  // Tags reachable from HEAD only: a clone also holds tags of other branches (v0.1.16 was tagged on
+  // a release branch whose notes file this branch did not have), so `git tag -l` made the result
+  // depend on which tags a clone happened to fetch. A release builds at its tag, so its own tag is
+  // always here; CI's shallow checkout has none or that one.
+  it("every v* tag reachable from HEAD and every notes file works, each short (at most 12 lines)", () => {
     const files = readdirSync(join(ROOT, "release-notes")).filter((f) => /^v\d.*\.md$/.test(f)).map((f) => f.slice(0, -3));
     assert.ok(files.length > 0);
     let tags = [];
     try {
-      tags = execFileSync("git", ["-C", ROOT, "tag", "-l", "v[0-9]*"], { encoding: "utf8" }).split("\n").filter(Boolean);
+      tags = execFileSync("git", ["-C", ROOT, "tag", "--merged", "HEAD", "-l", "v[0-9]*"], { encoding: "utf8" }).split("\n").filter(Boolean);
     } catch {}
     for (const v of new Set([...files, ...tags])) {
       const r = run(v);

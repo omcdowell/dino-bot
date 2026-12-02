@@ -1,0 +1,12 @@
+{
+  "name": "dinobot",
+  "private": true,
+  "description": "DinoBot installer, wizard and dinobot command (root suite only; no dependencies, nothing to install)",
+  "license": "Apache-2.0",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": "24.21.0"
+  }
+}

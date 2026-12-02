@@ -6,12 +6,17 @@
  * `bot-worker add <name>` (bin/bot-worker.mjs). One JSON record per line, append only:
  *
  *   {"v":1,"type":"launch","ts":"…Z","worker":"dm-wp4","pane":"w73:p4","agent":"<paseo agent id>","bot":"emmet-brickowski",
- *    "session":"/home/…/.claude/projects/-home-…/<uuid>.jsonl"}
+ *    "session":"/home/…/.claude/projects/-home-…/<uuid>.jsonl","id":"dm-wp4-…","since":"…Z","engine":"cc","sessionId":"<uuid>"}
  *   {"v":1,"type":"done","ts":"…Z","worker":"dm-wp4"}
  *
  * `agent` is the launching bot's Paseo agent id (its PASEO_AGENT_ID); `bot` is optional and wins
  * when present. `session` (optional) is the worker's session file as launch.sh knows it: herdr reports
  * none for Claude Code agents, so this is how their transcript is found for the error check below.
+ * `id` and `since` (optional, launch.sh): a launch id and the time launch.sh started the worker,
+ * taken before `herdr agent start`. The record itself is written only after the first prompt
+ * arrived, so a first turn that fails at once (bad login, wrong model, no credit) wrote its error
+ * before the record's `ts`; errors and reports are compared with `since` (launchStart), not `ts`.
+ * `engine` and `sessionId` (optional): what a resume needs (the worker notifier's "gone" DM).
  * A launched worker is outstanding while herdr shows it working or blocked, whatever
  * it has reported, and otherwise until the first of:
  *   - it has reported and herdr shows it idle/done: bot-dm wrote a delivered status
@@ -65,6 +70,14 @@ export type LaunchRecord = {
   cwd?: string | null;
   /** Session file recorded at launch (absolute path): the Claude Code transcript, which herdr does not report. */
   session?: string | null;
+  /** Launch id from launch.sh (one per launch, so a relaunch under the same name is a new launch). */
+  id?: string | null;
+  /** When launch.sh started the worker (before `herdr agent start`); at or before `ts`. */
+  since?: string | null;
+  /** Engine launch.sh started: "pi" or "cc". */
+  engine?: "pi" | "cc" | null;
+  /** The engine's session id (pi --session-id, claude --resume). */
+  sessionId?: string | null;
 };
 export type DoneRecord = { v: 1; type: "done"; ts: string; worker: string };
 export type RegistryRecord = LaunchRecord | DoneRecord;
@@ -89,14 +102,18 @@ export type WorkerState = "running" | "blocked" | "stalled" | "finished" | "unkn
 export type WorkerView = {
   worker: string;
   pane: string | null;
-  /** Launch time (registry) or null (inferred). */
+  /** Launch time (registry; launch.sh's start time when recorded) or null (inferred). */
   since: string | null;
+  /** launch.sh's launch id, when recorded. */
+  launchId?: string | null;
   state: WorkerState;
   /** Herdr's status, or "gone". */
   herdr: string;
   source: "registry" | "inferred";
   /** Why the worker counts as finished, when it does. */
   reason?: "reported" | "done" | "gone" | "idle" | "expired";
+  /** Blocked because its last report said so (bot-dm --status blocked), not on a prompt: waiting for its bot. */
+  waiting?: "report";
   /** The error a stalled worker stopped on. */
   error?: StallError;
 };
@@ -124,6 +141,7 @@ export function parseRegistryLine(line: string): RegistryRecord | null {
   if (value.type === "done") return { v: 1, type: "done", ts: value.ts, worker: value.worker };
   if (value.type !== "launch") return null;
   const str = (x: unknown) => (typeof x === "string" && x ? x : null);
+  const since = typeof value.since === "string" && !Number.isNaN(Date.parse(value.since)) ? value.since : null;
   return {
     v: 1,
     type: "launch",
@@ -134,7 +152,25 @@ export function parseRegistryLine(line: string): RegistryRecord | null {
     bot: str(value.bot),
     cwd: str(value.cwd),
     ...(typeof value.session === "string" && value.session.startsWith("/") ? { session: value.session } : {}),
+    ...(typeof value.id === "string" && LAUNCH_ID_RE.test(value.id) ? { id: value.id } : {}),
+    ...(since ? { since } : {}),
+    ...(value.engine === "pi" || value.engine === "cc" ? { engine: value.engine } : {}),
+    ...(typeof value.sessionId === "string" && SESSION_ID_RE.test(value.sessionId) ? { sessionId: value.sessionId } : {}),
   };
+}
+
+/** launch.sh launch ids and engine session ids: plain tokens. */
+export const LAUNCH_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
+export const SESSION_ID_RE = LAUNCH_ID_RE;
+
+/**
+ * When this launch started, in ms: launch.sh's `since` (taken before `herdr agent start`) when it is
+ * at or before the record's `ts`, else `ts`. Errors and reports from before this belong to an earlier task.
+ */
+export function launchStart(launch: Pick<LaunchRecord, "ts" | "since">): number {
+  const ts = Date.parse(launch.ts);
+  const since = launch.since ? Date.parse(launch.since) : NaN;
+  return Number.isFinite(since) && since <= ts ? since : ts;
 }
 
 export async function readRegistry(path: string): Promise<RegistryRecord[]> {
@@ -152,22 +188,39 @@ export function appendJsonl(path: string, record: object): void {
   appendFileSync(path, `${JSON.stringify(record)}\n`, { mode: 0o600 });
 }
 
-/** Time of the last delivered report in a worker's bot-dm outbox, or null. */
-export async function lastReportAt(workersRoot: string, worker: string): Promise<number | null> {
+/** A worker report's status (bot-dm --kind report --status): "blocked" = stuck, waiting for its bot. */
+export type ReportStatus = "done" | "blocked";
+
+/**
+ * The last delivered report in a worker's bot-dm outbox (`$XDG_STATE_HOME/bot-dm/workers/<name>/outbox.jsonl`,
+ * the record of every report a worker sent): when it was delivered and its status, from the
+ * message's `report_status` (none recorded, an older bot-dm: "done"). Null without one.
+ */
+export async function lastReport(workersRoot: string, worker: string): Promise<{ at: number; status: ReportStatus } | null> {
   if (!WORKER_RE.test(worker)) return null;
   const lines = await tailLines(join(workersRoot, worker, "outbox.jsonl"), OUTBOX_TAIL_BYTES);
-  let last: number | null = null;
+  const statusOf = new Map<string, ReportStatus>();
+  let last: { at: number; status: ReportStatus } | null = null;
   for (const line of lines) {
     try {
       const record = JSON.parse(line);
+      if (record?.type === "message" && typeof record.id === "string") {
+        statusOf.set(record.id, record.report_status === "blocked" ? "blocked" : "done");
+        continue;
+      }
       if (record?.type !== "status" || (record.status !== "steered" && record.status !== "started")) continue;
       const at = Date.parse(record.ts);
-      if (!Number.isNaN(at) && (last === null || at > last)) last = at;
+      if (!Number.isNaN(at) && (last === null || at > last.at)) last = { at, status: statusOf.get(record.id) ?? "done" };
     } catch {
       // skip damaged lines
     }
   }
   return last;
+}
+
+/** Time of the last delivered report in a worker's bot-dm outbox, or null. */
+export async function lastReportAt(workersRoot: string, worker: string): Promise<number | null> {
+  return (await lastReport(workersRoot, worker))?.at ?? null;
 }
 
 /** Latest launch per worker name, with done records folded in. */
@@ -205,21 +258,31 @@ export function findAgent(launch: LaunchRecord, agents: HerdrAgent[]): HerdrAgen
  */
 export function registryWorkerState(
   launch: LaunchRecord,
-  ctx: { now: number; doneAt: number | null; reportAt: number | null; agents: HerdrAgent[] | null },
+  ctx: { now: number; doneAt: number | null; reportAt: number | null; reportStatus?: ReportStatus | null; agents: HerdrAgent[] | null },
 ): WorkerView {
-  const since = Date.parse(launch.ts);
-  const base = { worker: launch.worker, pane: launch.pane ?? null, since: launch.ts, source: "registry" as const };
+  const since = launchStart(launch);
+  const base = {
+    worker: launch.worker,
+    pane: launch.pane ?? null,
+    since: since === Date.parse(launch.ts) ? launch.ts : launch.since!,
+    ...(launch.id ? { launchId: launch.id } : {}),
+    source: "registry" as const,
+  };
   const finished = (reason: WorkerView["reason"], herdr: string): WorkerView => ({ ...base, state: "finished", herdr, reason });
   const agent = ctx.agents ? findAgent(launch, ctx.agents) : null;
   const herdr = ctx.agents === null ? "unavailable" : agent ? agent.agent_status : "gone";
   const reported = ctx.reportAt !== null && ctx.reportAt >= since;
+  // Its last report said it is stuck (bot-dm --status blocked): waiting for the bot, not finished.
+  const waiting = reported && ctx.reportStatus === "blocked";
+  const waitingView = (pane: string | null): WorkerView => ({ ...base, pane, state: "blocked", herdr, waiting: "report" });
   if (ctx.now - since > MAX_AGE_MS) return finished("expired", herdr);
   if (ctx.doneAt !== null) return finished("done", herdr);
-  if (ctx.agents === null) return reported ? finished("reported", herdr) : { ...base, state: "unknown", herdr };
+  if (ctx.agents === null) return waiting ? waitingView(base.pane) : reported ? finished("reported", herdr) : { ...base, state: "unknown", herdr };
   if (!agent) return finished(reported ? "reported" : "gone", herdr);
   const status = agent.agent_status;
   if (status === "blocked") return { ...base, pane: agent.pane_id, state: "blocked", herdr };
   if (status === "working") return { ...base, pane: agent.pane_id, state: "running", herdr };
+  if (waiting) return waitingView(agent.pane_id);
   if (reported) return finished("reported", herdr);
   if (status === "idle" || status === "done") {
     return ctx.now - since < GRACE_MS ? { ...base, pane: agent.pane_id, state: "running", herdr } : finished("idle", herdr);
@@ -236,7 +299,14 @@ export function registryWorkerState(
  */
 export async function resolveWorker(
   launch: LaunchRecord,
-  ctx: { now: number; doneAt: number | null; reportAt: number | null; agents: HerdrAgent[] | null; readError: ErrorReader },
+  ctx: {
+    now: number;
+    doneAt: number | null;
+    reportAt: number | null;
+    reportStatus?: ReportStatus | null;
+    agents: HerdrAgent[] | null;
+    readError: ErrorReader;
+  },
 ): Promise<WorkerView> {
   const view = registryWorkerState(launch, ctx);
   if ((view.reason !== "idle" && view.reason !== "reported") || !ctx.agents) return view;
@@ -244,11 +314,19 @@ export async function resolveWorker(
   if (!agent || (agent.agent_status !== "idle" && agent.agent_status !== "done")) return view;
   const error = await ctx.readError(agent, launch.session ?? null).catch(() => null);
   // Claude Code still on its turn (its own retries) while herdr shows it idle: running, as pi is.
-  const live = { worker: view.worker, pane: agent.pane_id, since: view.since, herdr: view.herdr, source: view.source };
+  const live = {
+    worker: view.worker,
+    pane: agent.pane_id,
+    since: view.since,
+    ...(launch.id ? { launchId: launch.id } : {}),
+    herdr: view.herdr,
+    source: view.source,
+  };
   if (error === "working") return { ...live, state: "running" };
   if (!error) return view;
-  // An error from before this launch belongs to an earlier task in the same pane.
-  if (error.at !== null && Date.parse(error.at) < Date.parse(launch.ts)) return view;
+  // An error from before this launch belongs to an earlier task in the same pane. "This launch"
+  // starts at launch.sh's start time when recorded: a first turn can fail before the record is written.
+  if (error.at !== null && Date.parse(error.at) < launchStart(launch)) return view;
   // Reported: only an error after the report stalls it; one without a time (pane output) does not.
   if (view.reason === "reported" && (error.at === null || Date.parse(error.at) <= ctx.reportAt!)) return view;
   return { ...live, state: "stalled", error };
@@ -355,8 +433,15 @@ export class WorkersService {
     for (const { launch, doneAt } of latestLaunches(records)) {
       const botId = launch.bot ?? (launch.agent ? ownerOf(launch.agent) : null);
       if (!botId || !known.has(botId)) continue;
-      const reportAt = await lastReportAt(this.workersRoot, launch.worker).catch(() => null);
-      const view = await resolveWorker(launch, { now, doneAt, reportAt, agents, readError: this.readError });
+      const report = await lastReport(this.workersRoot, launch.worker).catch(() => null);
+      const view = await resolveWorker(launch, {
+        now,
+        doneAt,
+        reportAt: report?.at ?? null,
+        reportStatus: report?.status ?? null,
+        agents,
+        readError: this.readError,
+      });
       out.get(botId)!.push(view);
       // A registered worker is never also inferred, whatever its state.
       if (agents) {

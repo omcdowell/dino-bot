@@ -1,6 +1,4 @@
 import { expect, test } from "../support/fixtures";
-import { clickNewChat } from "../support/helpers/launcher";
-import { expectComposerVisible } from "../support/helpers/composer";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
 import {
   openAttachmentMenu,
@@ -13,9 +11,7 @@ import {
   closeImageLightbox,
   pressInterruptShortcut,
   expectComposerDraft,
-  expectComposerDisabled,
   expectComposerEditable,
-  expectAttachButtonDisabled,
   fillComposerDraft,
   dropFileOnComposer,
   sendDraftToQueue,
@@ -24,19 +20,9 @@ import {
   selectGithubOption,
   expectGithubAttachmentPill,
   openGithubWorkspace,
+  openIdleAgentComposer,
 } from "../support/helpers/composer";
-import {
-  delayBrowserAgentCreatedStatus,
-  openNewWorkspaceComposer,
-} from "../support/helpers/new-workspace";
-import { gotoAppShell } from "../support/helpers/app";
-import {
-  waitForSidebarHydration,
-  switchWorkspaceViaSidebar,
-} from "../support/helpers/workspace-ui";
-import { seedWorkspace } from "../support/helpers/seed-client";
 import { hasGithubAuth, createTempGithubRepo } from "../support/helpers/github-fixtures";
-import { getServerId } from "../support/helpers/server-id";
 import { openFileExplorer } from "../support/helpers/file-explorer";
 import { attachFileFromMenu, controlFileUploadCompletion } from "../support/helpers/composer";
 
@@ -59,9 +45,7 @@ test.describe("Composer attachments", () => {
   }) => {
     const upload = await controlFileUploadCompletion(page);
     const workspace = await withWorkspace({ prefix: "attach-upload-pending-" });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await expectComposerVisible(page);
+    await openIdleAgentComposer(page, workspace);
 
     upload.hold();
     await attachFileFromMenu(page, TEST_JSON);
@@ -84,9 +68,7 @@ test.describe("Composer attachments", () => {
   }) => {
     test.setTimeout(60_000);
     const workspace = await withWorkspace({ prefix: "attach-sheet-rails-" });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await expectComposerVisible(page);
+    await openIdleAgentComposer(page, workspace);
     await page.setViewportSize({ width: 390, height: 844 });
 
     await openAttachmentMenu(page);
@@ -100,9 +82,7 @@ test.describe("Composer attachments", () => {
   }) => {
     test.setTimeout(60_000);
     const workspace = await withWorkspace({ prefix: "attach-gh-lazy-" });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await expectComposerVisible(page);
+    await openIdleAgentComposer(page, workspace);
 
     await expect(page.getByTestId("combobox-desktop-container")).not.toBeVisible();
 
@@ -126,8 +106,6 @@ test.describe("Composer attachments", () => {
     });
     const handle = await openGithubWorkspace(page, ghRepo.prs[0].localPath);
     try {
-      await clickNewChat(page);
-      await expectComposerVisible(page);
       // Choose from the repository list. Newly created repositories are not
       // necessarily available in GitHub's separate text-search index yet.
       await selectGithubOption(page, "", `issue:${ghRepo.issues[0].number}`);
@@ -155,9 +133,7 @@ test.describe("Composer attachments", () => {
   }) => {
     test.setTimeout(60_000);
     const workspace = await withWorkspace({ prefix: "attach-lightbox-" });
-    await workspace.navigateTo();
-    await clickNewChat(page);
-    await expectComposerVisible(page);
+    await openIdleAgentComposer(page, workspace);
 
     await test.step("open the available attachment choices", async () => {
       await openAttachmentMenu(page);
@@ -178,32 +154,6 @@ test.describe("Composer attachments", () => {
       await dropFileOnComposer(page, TEST_JSON);
       await expectAttachmentPill(page, "composer-file-attachment-pill");
     });
-  });
-
-  test("dropped JSON file renders as a file attachment in New Workspace", async ({ page }) => {
-    test.setTimeout(120_000);
-    const workspace = await seedWorkspace({ repoPrefix: "attach-drop-new-workspace-" });
-
-    try {
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId: getServerId(),
-        workspaceId: workspace.workspaceId,
-      });
-
-      await openNewWorkspaceComposer(page, {
-        projectKey: workspace.projectKey,
-        projectDisplayName: workspace.projectDisplayName,
-      });
-
-      await dropFileOnComposer(page, TEST_JSON);
-
-      await expectAttachmentPill(page, "composer-file-attachment-pill");
-    } finally {
-      await workspace.cleanup();
-    }
   });
 
   test("submitting while agent is running queues the message and clears the draft", async ({
@@ -265,48 +215,6 @@ test.describe("Composer attachments", () => {
       await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible();
     } finally {
       await agent.cleanup();
-    }
-  });
-
-  test("composer is locked while new workspace agent is being created", async ({ page }) => {
-    test.setTimeout(120_000);
-    const serverId = getServerId();
-
-    const agentCreatedDelay = await delayBrowserAgentCreatedStatus(page);
-    const workspace = await seedWorkspace({ repoPrefix: "attach-lock-" });
-
-    try {
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await switchWorkspaceViaSidebar({
-        page,
-        serverId,
-        workspaceId: workspace.workspaceId,
-      });
-
-      await openNewWorkspaceComposer(page, {
-        projectKey: workspace.projectKey,
-        projectDisplayName: workspace.projectDisplayName,
-      });
-      await fillComposerDraft(page, "lock test prompt");
-      const createButton = page
-        .getByTestId("message-input-root")
-        .getByRole("button", { name: "Create" });
-      await expect(createButton).toBeVisible({ timeout: 30_000 });
-      await createButton.click();
-
-      await agentCreatedDelay.waitForCreateRequest();
-      await agentCreatedDelay.waitForDelayedCreatedStatus();
-
-      await expectComposerDisabled(page);
-      await expectAttachButtonDisabled(page);
-
-      agentCreatedDelay.release();
-
-      await expectComposerEditable(page);
-    } finally {
-      agentCreatedDelay.release();
-      await workspace.cleanup();
     }
   });
 });

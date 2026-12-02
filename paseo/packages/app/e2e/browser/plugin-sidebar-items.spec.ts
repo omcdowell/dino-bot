@@ -34,17 +34,17 @@ async function qaScreenshot(page: Page, name: string, area?: Locator) {
   else await page.screenshot({ path: file });
 }
 
-/** Footer rows sit above the fixed bottom line, spanning it from Add project to Settings. */
+/** Footer rows sit above the fixed bottom line, spanning it from Usage to Settings. */
 async function expectFooterRow(page: Page, row: Locator) {
   // Polled: on compact the drawer is still sliding in when the row first shows.
   await expect
     .poll(async () => {
-      const addProject = (await visibleTestId(page, "sidebar-add-project").boundingBox())!;
+      const usage = (await visibleTestId(page, "sidebar-usage-icon").boundingBox())!;
       const settings = (await visibleTestId(page, "sidebar-settings").boundingBox())!;
       const box = (await row.boundingBox())!;
       return {
-        aboveBottomLine: box.y + box.height <= addProject.y,
-        alignedLeft: Math.abs(box.x - addProject.x) < 1,
+        aboveBottomLine: box.y + box.height <= usage.y,
+        alignedLeft: Math.abs(box.x - usage.x) < 1,
         alignedRight: Math.abs(box.x + box.width - (settings.x + settings.width)) < 1,
       };
     })
@@ -61,7 +61,7 @@ function screenTitle(page: Page): Locator {
 }
 
 function sidebarFooter(page: Page): Locator {
-  return visibleTestId(page, "sidebar-add-project").locator("xpath=..");
+  return visibleTestId(page, "sidebar-footer");
 }
 
 test.describe("Plugin sidebar items", () => {
@@ -170,19 +170,6 @@ test.describe("Plugin sidebar items", () => {
       await page.getByRole("button", { name: "Close sync details", exact: true }).click();
       await expect(page.getByText("Sync details", { exact: true })).toHaveCount(0);
     });
-  });
-
-  test("a header row's shortcut hint presses the row", async ({ page }) => {
-    await page.setViewportSize(WIDE);
-    await gotoWorkspace(page, workspaceId);
-    const newWorkspace = visibleTestId(page, "sidebar-global-new-workspace");
-    await expect(newWorkspace).toBeVisible({ timeout: 30_000 });
-    await newWorkspace.hover();
-    const hint = page.getByText("Ctrl+N", { exact: true }).locator("visible=true");
-    await expect(hint).toBeVisible();
-    await qaScreenshot(page, "phase7-header-row-hint", newWorkspace.locator("xpath=../.."));
-    await hint.click();
-    await expect(page).toHaveURL(/\/new(\?|$)/);
   });
 
   test("a plugin adds and removes a footer item after setup", async ({ page }) => {

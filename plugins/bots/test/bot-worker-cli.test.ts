@@ -166,3 +166,34 @@ test("list: a worker that reported is still listed while herdr shows it working 
   h.report("settings-back"); // final report
   assert.deepEqual(await list(), [["finished", "reported"]]);
 });
+
+test("bin/bot-worker list --all through a pipe prints the whole JSON (no 64 KiB cut)", async () => {
+  const { spawnSync } = await import("node:child_process");
+  const state = mkdtempSync(join(tmpdir(), "bw-pipe-"));
+  mkdirSync(join(state, "bot-dm"), { recursive: true });
+  const ts = new Date().toISOString();
+  const lines = Array.from({ length: 900 }, (_, i) =>
+    JSON.stringify({ v: 1, type: "launch", ts, worker: `pipe-worker-${i}`, pane: `w1:p${i}`, agent: null, bot: "emmet-brickowski", cwd: `/tmp/a-long-folder-name-for-padding/${"x".repeat(40)}` }),
+  );
+  writeFileSync(join(state, "bot-dm", "launches.jsonl"), `${lines.join("\n")}\n`);
+  const bin = join(import.meta.dirname, "..", "bin", "bot-worker.mjs");
+  const run = spawnSync(process.execPath, [bin, "list", "--all"], {
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+    env: { ...process.env, XDG_STATE_HOME: state, PASEO_BOTS_HERDR: "/bin/false" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(run.stdout.length > 65536, `only ${run.stdout.length} bytes`);
+  assert.equal(JSON.parse(run.stdout).workers.length, 900);
+});
+
+test("add --launch-id --since records launch.sh's id and start time; bad values refused", async () => {
+  const h = harness({}, [{ name: "wp-r", pane_id: "w5:p3", agent_status: "idle" }]);
+  assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--launch-id", "wp-r-01JD3", "--since", "2026-10-08T06:59:58.123Z"], h.deps), 0);
+  const record = h.registry()[0];
+  assert.equal(record.id, "wp-r-01JD3");
+  assert.equal(record.since, "2026-10-08T06:59:58.123Z");
+  assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--since", "yesterday"], h.deps), 2);
+  assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--since", "2026-10-08T07:30:00.000Z"], h.deps), 2, "a start after the record is refused");
+  assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--launch-id", "bad id"], h.deps), 2);
+});

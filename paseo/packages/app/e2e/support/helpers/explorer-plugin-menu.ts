@@ -7,6 +7,7 @@ import { buildAgentRoute } from "./mock-agent";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { pluginRequirements } from "./plugin-fixture";
 import { seedWorkspace } from "./seed-client";
+import { runWorkspaceActionFromCommandCenter } from "./command-center-workspace-actions";
 import { ensureExplorerSidebar } from "./workspace-tabs";
 
 type ExplorerPanelWorkspace = Awaited<ReturnType<typeof seedWorkspace>>;
@@ -27,25 +28,28 @@ export default function contribute(client) {
   client.addWorkspacePanel({ id: "summary", title: ${JSON.stringify(`${title} summary`)}, icon: "Blocks", context: "workspace", locations: ["explorer"], Component: () => <Text>Summary content</Text> });
   client.addWorkspacePanel({ id: "main", title: ${JSON.stringify(`${title} main only`)}, icon: "Blocks", context: "workspace", Component: () => null });
   client.addWorkspacePanel({ id: "agent", title: ${JSON.stringify(`${title} agent`)}, icon: "Blocks", context: "agent", locations: ["explorer"], Component: () => null });
+  client.addCommandCenterItem({ id: "open-review", title: ${JSON.stringify(`Open ${title} in Explorer`)}, icon: "Blocks", context: "workspace", onSelect({ openPanel }) { openPanel("review", { location: "explorer" }); } });
+  client.addCommandCenterItem({ id: "open-summary", title: ${JSON.stringify(`Open ${title} summary in Explorer`)}, icon: "Blocks", context: "workspace", onSelect({ openPanel }) { openPanel("summary", { location: "explorer" }); } });
+  client.addCommandCenterItem({ id: "open-agent", title: ${JSON.stringify(`Open ${title} agent in Explorer`)}, icon: "Blocks", context: "agent", onSelect({ openPanel }) { openPanel("agent", { location: "explorer" }); } });
   return () => {};
 }`,
   );
   return directory;
 }
 
-async function openExplorerMenu(page: Page) {
-  const explorer = await ensureExplorerSidebar(page);
-  await explorer.getByRole("button", { name: "New tab", exact: true }).click();
-  const menu = page.getByTestId("workspace-new-tab-menu").filter({ visible: true });
-  await expect(menu).toBeVisible();
-  await expect(menu).toHaveCSS("opacity", "1");
-  return menu;
+/**
+ * Open a plugin panel in Explorer through the plugin's own command-center item. Explorer's
+ * "+" launcher menu was deleted (1bbbca1a7); plugins open Explorer panels with
+ * `openPanel(id, { location: "explorer" })`.
+ */
+async function openInExplorer(page: Page, title: string) {
+  await ensureExplorerSidebar(page);
+  await runWorkspaceActionFromCommandCenter(page, title);
+  await expect(page.getByTestId("command-center-panel")).not.toBeVisible();
 }
 
-async function launchExplorerView(page: Page, name: string | RegExp) {
-  const menu = await openExplorerMenu(page);
-  await menu.getByRole("menuitem", { name, exact: true }).click();
-  await expect(menu).not.toBeVisible();
+function explorerTabs(page: Page) {
+  return page.getByTestId("workspace-explorer-sidebar").getByTestId("workspace-tabs-row");
 }
 
 export async function withExplorerPanelPlugins(
@@ -78,48 +82,35 @@ export async function withExplorerPanelPlugins(
   }
 }
 
-export async function expectWorkspacePanelsInExplorerLauncher(page: Page) {
-  const menu = await openExplorerMenu(page);
-  await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(0);
-  await expect(menu.getByRole("menuitem", { name: "Review main only", exact: true })).toHaveCount(
-    0,
-  );
-  await page.keyboard.press("Escape");
-}
-
-export async function openWorkspacePanelFromExplorerMenu(
+export async function openWorkspacePanelInExplorer(
   page: Page,
   workspace: ExplorerPanelWorkspace,
   testInfo: TestInfo,
 ) {
-  const menu = await openExplorerMenu(page);
-  await testInfo.attach("explorer-panel-menu", {
-    body: await page.screenshot({ path: testInfo.outputPath("explorer-panel-menu.png") }),
+  await openInExplorer(page, "Open Review in Explorer");
+  const explorer = page.getByTestId("workspace-explorer-sidebar");
+  await expect(
+    explorer.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
+  ).toBeVisible();
+  await expect(
+    explorerTabs(page).getByRole("button", { name: "Review", exact: true }),
+  ).toBeVisible();
+  await testInfo.attach("explorer-panel", {
+    body: await page.screenshot({ path: testInfo.outputPath("explorer-panel.png") }),
     contentType: "image/png",
   });
-  await expect(menu.getByRole("menuitem", { name: "Review", exact: true })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Other review", exact: true })).toBeVisible();
-  await expect(menu.getByRole("menuitem", { name: "Review summary", exact: true })).toBeVisible();
-  await expect(
-    menu.getByRole("menuitem", { name: "Other review summary", exact: true }),
-  ).toBeVisible();
-  await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
-  await expect(
-    page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
-  ).toBeVisible();
 }
 
 export async function expectIndependentExplorerPanelTabs(
   page: Page,
   workspace: ExplorerPanelWorkspace,
 ) {
-  await launchExplorerView(page, "Other review");
+  await openInExplorer(page, "Open Other review in Explorer");
   await expect(
     page.getByText(`Other review workspace ${workspace.workspaceId}`, { exact: true }),
   ).toBeVisible();
-  await launchExplorerView(page, "Review summary");
-  const tabs = page.getByTestId("workspace-explorer-sidebar").getByTestId("workspace-tabs-row");
+  await openInExplorer(page, "Open Review summary in Explorer");
+  const tabs = explorerTabs(page);
   await expect(tabs.getByRole("button", { name: "Review", exact: true })).toBeVisible();
   await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
   await expect(tabs.getByRole("button", { name: "Review summary", exact: true })).toBeVisible();
@@ -130,22 +121,12 @@ export async function expectIndependentExplorerPanelTabs(
   await expect(tabs.getByRole("button", { name: "Review", exact: true })).toHaveCount(0);
   await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toBeVisible();
   await expect(tabs.getByRole("button", { name: "Review summary", exact: true })).toBeVisible();
-  const files = tabs.getByRole("button", { name: "Browse workspace files", exact: true });
-  await expect(files).toHaveCount(1);
-  const menu = await openExplorerMenu(page);
-  await expect(menu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-  await files.click({ button: "right", position: { x: 12, y: 13 } });
-  await page.getByRole("menuitem", { name: "Close", exact: true }).click();
-  await expect(files).toHaveCount(0);
-  await launchExplorerView(page, /^Files/);
-  await expect(files).toHaveCount(1);
-  const restoredMenu = await openExplorerMenu(page);
-  await expect(restoredMenu.getByRole("menuitem", { name: /^Files/ })).toHaveCount(0);
-  await page.keyboard.press("Escape");
+  // Reopening a panel that is already open selects its tab instead of adding a second one.
+  await openInExplorer(page, "Open Other review in Explorer");
+  await expect(tabs.getByRole("button", { name: "Other review", exact: true })).toHaveCount(1);
 }
 
-export async function expectExplorerPanelWithFocusedAgent(
+export async function expectWorkspacePanelOpensInExplorerWithFocusedAgent(
   page: Page,
   workspace: ExplorerPanelWorkspace,
   testInfo: TestInfo,
@@ -162,12 +143,7 @@ export async function expectExplorerPanelWithFocusedAgent(
   await expect(
     page.getByTestId(`workspace-tab-agent_${agent.id}`).filter({ visible: true }),
   ).toHaveAttribute("aria-selected", "true");
-  const menu = await openExplorerMenu(page);
-  await expect(menu.getByRole("menuitem", { name: "Review agent", exact: true })).toHaveCount(0);
-  await expect(menu.getByRole("menuitem", { name: "Other review agent", exact: true })).toHaveCount(
-    0,
-  );
-  await menu.getByRole("menuitem", { name: "Review", exact: true }).click();
+  await openInExplorer(page, "Open Review in Explorer");
   await expect(
     page.getByText(`Review workspace ${workspace.workspaceId}`, { exact: true }),
   ).toBeVisible();

@@ -3,7 +3,11 @@ import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
 import { CalendarClock, Keyboard, PanelLeft, Settings } from "lucide-react-native";
 import { withUnistyles } from "react-native-unistyles";
-import { getIsElectronRuntime, useIsCompactFormFactor } from "@/constants/layout";
+import {
+  getIsElectronRuntime,
+  supportsCompactSidebar,
+  useIsCompactFormFactor,
+} from "@/constants/layout";
 import { useKeyboardShortcutOverrides } from "@/hooks/use-keyboard-shortcut-overrides";
 import { useKeyboardShortcutsAvailable } from "@/keyboard/availability";
 import { resolveShortcutKeysForAction } from "@/keyboard/keyboard-shortcuts";
@@ -55,6 +59,8 @@ export function CommandCenterRootActions() {
   const toggleMobileAgentList = usePanelStore((state) => state.toggleMobileAgentList);
   const toggleDesktopAgentList = usePanelStore((state) => state.toggleDesktopAgentList);
   const toggleAgentList = isCompact ? toggleMobileAgentList : toggleDesktopAgentList;
+  // Phones have no compact drawer, so there is nothing to toggle there.
+  const hasLeftSidebar = !isCompact || supportsCompactSidebar();
   const shortcutPlatform = useMemo(
     () => ({ isMac: getShortcutOs() === "mac", isDesktop: getIsElectronRuntime() }),
     [],
@@ -100,13 +106,16 @@ export function CommandCenterRootActions() {
             undefined,
         },
       },
-      // Toggle left sidebar is global: it calls the panel store directly and works on every route.
-      // The right sidebar and focus toggles do NOT belong here — their handlers live in
-      // workspace-screen.tsx behind `enabled: isRouteFocused && ...`, so registering them globally
-      // would list entries that silently no-op off a workspace route. They live in
-      // workspace-contributions.ts instead. That is why the three toggles render in two
-      // non-adjacent sections; don't "tidy" them back together.
-      {
+    ];
+
+    // Toggle left sidebar is global: it calls the panel store directly and works on every route.
+    // The right sidebar and focus toggles do NOT belong here — their handlers live in
+    // workspace-screen.tsx behind `enabled: isRouteFocused && ...`, so registering them globally
+    // would list entries that silently no-op off a workspace route. They live in
+    // workspace-contributions.ts instead. That is why the three toggles render in two
+    // non-adjacent sections; don't "tidy" them back together.
+    if (hasLeftSidebar) {
+      availableActions.push({
         id: "toggle-left-sidebar",
         group: "actions",
         groupRank: 0,
@@ -126,8 +135,8 @@ export function CommandCenterRootActions() {
             resolveShortcutKeysForAction("toggle-left-sidebar", overrides, shortcutPlatform) ??
             undefined,
         },
-      },
-    ];
+      });
+    }
 
     if (shortcutsAvailable) {
       availableActions.push({
@@ -159,6 +168,7 @@ export function CommandCenterRootActions() {
     shortcutPlatform,
     shortcutsAvailable,
     t,
+    hasLeftSidebar,
     toggleAgentList,
   ]);
 

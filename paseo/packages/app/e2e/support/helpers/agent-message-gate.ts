@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { connectPlainJson, type DaemonServerRoute } from "./plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
 
@@ -39,7 +40,7 @@ function readSendRequest(message: WebSocketMessage): SendAgentMessageRequest | n
 }
 
 export async function gateNextAgentMessage(page: Page) {
-  let serverSocket: WebSocketRoute | null = null;
+  let serverSocket: DaemonServerRoute | null = null;
   let browserSocket: WebSocketRoute | null = null;
   const heldMessages: Array<WebSocketMessage | null> = [];
   const requests: SendAgentMessageRequest[] = [];
@@ -47,7 +48,7 @@ export async function gateNextAgentMessage(page: Page) {
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
     browserSocket = ws;
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     serverSocket = server;
 
     ws.onMessage((message) => {

@@ -2,6 +2,7 @@ import { PARENT_AGENT_ID_LABEL } from "@getpaseo/protocol/agent-labels";
 import { expect, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
 import type { SeededWorkspace } from "./seed-client";
+import { connectPlainJson } from "./plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
 
@@ -205,7 +206,7 @@ export async function holdManagedSubagentArchiveRequest(
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       if (isArchiveRequestForSubagent(message, subagentId) && !released) {
         delayedForwards.push(() => server.send(message));
@@ -237,7 +238,7 @@ export async function rejectNextManagedSubagentArchiveRequest(
   let rejected = false;
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       const requestId = archiveRequestId(message, subagentId);
       if (requestId && !rejected) {

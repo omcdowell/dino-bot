@@ -163,8 +163,11 @@ export async function startIsolatedHostDaemon(
         PASEO_LISTEN: `127.0.0.1:${port}`,
         PASEO_CORS_ORIGINS: `http://localhost:${metroPort}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
-        PASEO_NODE_ENV: "development",
-        NODE_ENV: "development",
+        // Offers the mock providers without putting the daemon in a development runtime.
+        // Published daemons predate PASEO_MOCK_PROVIDERS and only offer mock in development.
+        ...(publishedPackageRoot
+          ? { PASEO_NODE_ENV: "development" }
+          : { PASEO_MOCK_PROVIDERS: "1" }),
       }),
       stdio: ["ignore", "ignore", "pipe"],
       detached: false,

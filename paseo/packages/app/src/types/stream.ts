@@ -660,12 +660,15 @@ function preserveReplacementHead(
   const isNewerContinuation =
     hasNewerCursor && (hasMatchingProviderMessageId || hasIdlessTextContinuation);
   if (isNewerContinuation) {
-    const text = liveAssistant.text.startsWith(tailAssistant.text)
-      ? liveAssistant.text
-      : `${tailAssistant.text}${liveAssistant.text}`;
+    const keepsLive = liveAssistant.text.startsWith(tailAssistant.text);
+    const text = keepsLive ? liveAssistant.text : `${tailAssistant.text}${liveAssistant.text}`;
     const head = [
       ...unreconciledHead.slice(0, liveAssistantIndex),
-      { ...liveAssistant, text },
+      {
+        ...liveAssistant,
+        text,
+        textRows: keepsLive ? liveAssistant.textRows : concatTextRows(tailAssistant, liveAssistant),
+      },
       ...unreconciledHead.slice(liveAssistantIndex + 1),
     ];
     return {
@@ -680,7 +683,7 @@ function preserveReplacementHead(
 
   const head = [
     ...unreconciledHead.slice(0, liveAssistantIndex),
-    { ...liveAssistant, text: tailAssistant.text },
+    { ...liveAssistant, text: tailAssistant.text, textRows: tailAssistant.textRows },
     ...unreconciledHead.slice(liveAssistantIndex + 1),
   ];
   return {
@@ -771,6 +774,12 @@ export interface AssistantMessageItem {
   turnId?: string;
   timelineCursor?: TimelinePosition;
   text: string;
+  /**
+   * Where each daemon row starts in `text`, in `timelineCursor.epoch`, in seq order. A projected
+   * entry is matched to this item by these offsets, never by comparing text. Absent when the item
+   * was built without seqs, or its text was rewritten in a way that lost them.
+   */
+  textRows?: readonly AssistantTextRow[];
   timestamp: Date;
   /** Display-only fields, assigned after source-item plugin transforms. */
   blockGroupId?: string;
@@ -780,6 +789,75 @@ export interface AssistantMessageItem {
 export interface TimelinePosition {
   epoch: string;
   seq: number;
+  /** First source seq of a projected entry that merges several rows (seq is its last). */
+  startSeq?: number;
+}
+
+/** The position an item keeps: `startSeq` only steers where its text rows begin. */
+function storedTimelineCursor(cursor: TimelinePosition | undefined): TimelinePosition | undefined {
+  if (cursor?.startSeq === undefined) return cursor;
+  return { epoch: cursor.epoch, seq: cursor.seq };
+}
+
+/** A daemon row's first character in an assistant item's text. */
+export interface AssistantTextRow {
+  seq: number;
+  offset: number;
+}
+
+/**
+ * The offset in `item.text` where the daemon row `seq` (of `epoch`) starts, or null when the item
+ * does not know. A seq at or before the item's first row is offset 0 (the row covers the whole
+ * item); a seq after the item's last row is the end of the text (the row continues it).
+ */
+export function assistantTextOffsetAt(
+  item: AssistantMessageItem,
+  epoch: string,
+  seq: number,
+): number | null {
+  const rows = item.textRows;
+  if (!rows?.length || item.timelineCursor?.epoch !== epoch) return null;
+  if (seq <= rows[0]!.seq) return 0;
+  if (seq > item.timelineCursor.seq) return item.text.length;
+  return rows.find((row) => row.seq === seq)?.offset ?? null;
+}
+
+/** Rows of `${first.text}${second.text}`, when both items know theirs in the same epoch. */
+export function concatTextRows(
+  first: AssistantMessageItem,
+  second: AssistantMessageItem,
+): readonly AssistantTextRow[] | undefined {
+  if (
+    !first.textRows ||
+    !second.textRows ||
+    first.timelineCursor === undefined ||
+    first.timelineCursor.epoch !== second.timelineCursor?.epoch
+  ) {
+    return undefined;
+  }
+  return [
+    ...first.textRows,
+    ...second.textRows.map((row) => ({ seq: row.seq, offset: row.offset + first.text.length })),
+  ];
+}
+
+function appendTextRow(
+  item: AssistantMessageItem,
+  chunkOffset: number,
+  timelineCursor: TimelinePosition | undefined,
+  seq: number | undefined,
+): readonly AssistantTextRow[] | undefined {
+  if (
+    !timelineCursor ||
+    seq === undefined ||
+    !item.textRows ||
+    item.timelineCursor?.epoch !== timelineCursor.epoch
+  ) {
+    return undefined;
+  }
+  const last = item.textRows.at(-1);
+  if (last && seq <= last.seq) return undefined;
+  return [...item.textRows, { seq, offset: chunkOffset }];
 }
 
 export type ThoughtStatus = "loading" | "ready";
@@ -906,6 +984,25 @@ interface StreamUpdateOptions {
   source?: StreamUpdateSource;
   reservedItemIds?: ReadonlySet<string>;
   timelineCursor?: TimelinePosition;
+  /** Replies already open in items outside the reduced state (the tail, while the head reduces). */
+  openReplyIds?: ReadonlySet<string>;
+}
+
+/**
+ * The replies `items` already hold that `event` continues. Only a whitespace-only delta needs it
+ * (see `appendAssistantMessage`), so other events skip the scan.
+ */
+export function openRepliesFor(
+  items: readonly StreamItem[],
+  event: AgentStreamEventPayload,
+): ReadonlySet<string> | undefined {
+  if (event.type !== "timeline" || event.item.type !== "assistant_message") return undefined;
+  const messageId = event.item.messageId;
+  if (messageId === undefined || /\S/.test(event.item.text)) return undefined;
+  const open = items.some(
+    (item) => item.kind === "assistant_message" && item.messageId === messageId,
+  );
+  return open ? new Set([messageId]) : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -982,6 +1079,44 @@ function appendUserMessage(
   return upsertUserMessage(state, nextItem);
 }
 
+interface AssistantChunk {
+  chunk: string;
+  timestamp: Date;
+  timelineCursor?: TimelinePosition;
+  rowSeq?: number;
+}
+
+function extendAssistantMessage(
+  item: AssistantMessageItem,
+  { chunk, timestamp, timelineCursor, rowSeq }: AssistantChunk,
+): AssistantMessageItem {
+  return {
+    ...item,
+    text: `${item.text}${chunk}`,
+    textRows: appendTextRow(item, item.text.length, timelineCursor, rowSeq),
+    timestamp,
+    ...(timelineCursor ? { timelineCursor } : {}),
+  };
+}
+
+function openingTextRows(
+  timelineCursor: TimelinePosition | undefined,
+  rowSeq: number | undefined,
+): Pick<AssistantMessageItem, "timelineCursor" | "textRows"> {
+  if (!timelineCursor) return {};
+  return { timelineCursor, textRows: [{ seq: rowSeq ?? timelineCursor.seq, offset: 0 }] };
+}
+
+function continuesOpenReply(
+  state: readonly StreamItem[],
+  messageId: string | undefined,
+  openReplyIds: ReadonlySet<string> | undefined,
+): boolean {
+  if (messageId === undefined) return false;
+  if (openReplyIds?.has(messageId)) return true;
+  return state.some((item) => item.kind === "assistant_message" && item.messageId === messageId);
+}
+
 function appendAssistantMessage(
   state: StreamItem[],
   text: string,
@@ -990,11 +1125,14 @@ function appendAssistantMessage(
   messageId?: string,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
+  rowStartSeq?: number,
+  openReplyIds?: ReadonlySet<string>,
 ): StreamItem[] {
   const { chunk, hasContent } = normalizeChunk(text);
   if (!chunk) {
     return state;
   }
+  const rowSeq = rowStartSeq ?? timelineCursor?.seq;
 
   const last = state[state.length - 1];
   const shouldAppendToLast =
@@ -1002,12 +1140,7 @@ function appendAssistantMessage(
     last.kind === "assistant_message" &&
     (messageId === undefined || last.messageId === messageId);
   if (shouldAppendToLast) {
-    const updated: AssistantMessageItem = {
-      ...last,
-      text: `${last.text}${chunk}`,
-      timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+    const updated = extendAssistantMessage(last, { chunk, timestamp, timelineCursor, rowSeq });
     return [...state.slice(0, -1), updated];
   }
 
@@ -1020,16 +1153,18 @@ function appendAssistantMessage(
     secondLast?.kind === "assistant_message" &&
     (messageId === undefined || secondLast.messageId === messageId)
   ) {
-    const updated: AssistantMessageItem = {
-      ...secondLast,
-      text: `${secondLast.text}${chunk}`,
+    const updated = extendAssistantMessage(secondLast, {
+      chunk,
       timestamp,
-      ...(timelineCursor ? { timelineCursor } : {}),
-    };
+      timelineCursor,
+      rowSeq,
+    });
     return [...state.slice(0, -2), updated, last];
   }
 
-  if (!hasContent) {
+  // A reply does not open on whitespace (it would paint an empty row). A reply that tool rows
+  // split is already open: its whitespace-only part is still part of the reply's text.
+  if (!hasContent && !continuesOpenReply(state, messageId, openReplyIds)) {
     return state;
   }
 
@@ -1039,7 +1174,7 @@ function appendAssistantMessage(
     kind: "assistant_message",
     id: entryId,
     ...(messageId ? { messageId } : {}),
-    ...(timelineCursor ? { timelineCursor } : {}),
+    ...openingTextRows(timelineCursor, rowSeq),
     text: chunk,
     timestamp,
   };
@@ -1574,6 +1709,8 @@ function reduceTimelineEvent(
   source: StreamUpdateSource,
   reservedItemIds?: ReadonlySet<string>,
   timelineCursor?: TimelinePosition,
+  rowStartSeq?: number,
+  openReplyIds?: ReadonlySet<string>,
 ): StreamItem[] {
   const item = event.item;
   switch (item.type) {
@@ -1602,6 +1739,8 @@ function reduceTimelineEvent(
           item.messageId,
           reservedItemIds,
           timelineCursor,
+          rowStartSeq,
+          openReplyIds,
         ),
       );
     case "reasoning":
@@ -1678,7 +1817,9 @@ export function reduceStreamUpdate(
           timestamp,
           source,
           options?.reservedItemIds,
-          options?.timelineCursor,
+          storedTimelineCursor(options?.timelineCursor),
+          options?.timelineCursor?.startSeq,
+          options?.openReplyIds,
         ),
         event,
       );
@@ -1750,7 +1891,7 @@ export function hydrateStreamState(
     timestamp: Date;
     timelineCursor?: TimelinePosition;
   }>,
-  options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds">,
+  options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds" | "openReplyIds">,
 ): StreamItem[] {
   const hydrated = events.reduce<StreamItem[]>((state, { event, timestamp, timelineCursor }) => {
     return reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
@@ -2080,7 +2221,7 @@ export function applyStreamEvent(params: {
     head,
     event,
     timestamp,
-    timelineCursor: params.timelineCursor,
+    timelineCursor: storedTimelineCursor(params.timelineCursor),
     unmatchedInsert: params.unmatchedUserMessageInsert,
   });
   if (canonicalUserResult) return canonicalUserResult;
@@ -2152,6 +2293,7 @@ export function applyStreamEvent(params: {
       source,
       reservedItemIds,
       timelineCursor: params.timelineCursor,
+      openReplyIds: openRepliesFor(nextTail, event),
     });
     if (reduced !== nextHead) {
       nextHead = reduced;

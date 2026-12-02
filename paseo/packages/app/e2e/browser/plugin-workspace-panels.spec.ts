@@ -14,14 +14,14 @@ import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspac
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { expectMobileAgentSidebarHidden } from "../support/helpers/sidebar";
-import {
-  switchWorkspaceViaSidebar,
-  waitForWorkspaceInSidebar,
-} from "../support/helpers/workspace-ui";
+import { switchWorkspace } from "../support/helpers/workspace-ui";
 
 const PLUGIN_ID = "workspace-panel-e2e";
 const WIDE_VIEWPORT = { width: 1280, height: 900 };
 const COMPACT_VIEWPORT = { width: 390, height: 844 };
+// The command center finds a workspace by name; the secondary host's is set here so the switch
+// does not need to ask that host for it.
+const SECONDARY_WORKSPACE_NAME = "Secondary plugin workspace";
 
 function isSettledWorkspaceUrl(url: URL): boolean {
   return url.pathname.includes("/workspace/") && !url.searchParams.has("open");
@@ -271,6 +271,7 @@ test.describe("plugin workspace panels and Command Center", () => {
     const secondary = await seedWorkspace({
       repoPrefix: "plugin-panel-secondary-",
       port: secondaryDaemon.port,
+      title: SECONDARY_WORKSPACE_NAME,
     });
     const secondaryAgent = await secondary.client.createAgent({
       provider: "mock",
@@ -303,17 +304,8 @@ test.describe("plugin workspace panels and Command Center", () => {
         port: secondaryDaemon.port,
         primaryLabel: "Primary plugin host",
       });
-      await waitForWorkspaceInSidebar(page, {
-        serverId: getServerId(),
-        workspaceId: primary.workspaceId,
-      });
-      await waitForWorkspaceInSidebar(page, {
-        serverId: secondaryDaemon.serverId,
-        workspaceId: secondary.workspaceId,
-      });
-
       await test.step("workspace context opens the real wide panel bridge", async () => {
-        await switchWorkspaceViaSidebar({
+        await switchWorkspace({
           page,
           serverId: getServerId(),
           workspaceId: primary.workspaceId,
@@ -403,7 +395,7 @@ test.describe("plugin workspace panels and Command Center", () => {
         };
         await runCommand(page, "Open direct collision surface");
         await openRemoteWorkspaceFromPlugin(page, remoteTarget);
-        await switchWorkspaceViaSidebar({
+        await switchWorkspace({
           page,
           serverId: getServerId(),
           workspaceId: primary.workspaceId,
@@ -413,10 +405,11 @@ test.describe("plugin workspace panels and Command Center", () => {
       });
 
       await test.step("switching hosts removes commands from an uninstalled host", async () => {
-        await switchWorkspaceViaSidebar({
+        await switchWorkspace({
           page,
           serverId: secondaryDaemon.serverId,
           workspaceId: secondary.workspaceId,
+          name: SECONDARY_WORKSPACE_NAME,
         });
         await expectCommandUnavailable(page, "Plugin global action");
         await expectCommandUnavailable(page, "Open plugin workspace");

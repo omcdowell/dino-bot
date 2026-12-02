@@ -31,10 +31,30 @@ const DICTATION_FINAL_TIMEOUT_PER_MISSING_SEQ_MS = 250;
  * grace (EXTERNAL_SESSION_DISCONNECT_GRACE_MS); after it the session itself is gone.
  */
 const DEFAULT_DICTATION_RESUME_GRACE_MS = 90_000;
+/**
+ * How long a sent transcript is kept for a client that lost it with its socket. The app keeps the
+ * audio and retries on the same dictationId until the text lands, possibly after a long offline
+ * spell; past this the retry transcribes again (same text, one more STT pass).
+ */
+const COMPLETED_DICTATION_TTL_MS = 15 * 60_000;
+const COMPLETED_DICTATION_LIMIT = 32;
 const DICTATION_SILENCE_PEAK_THRESHOLD = Number.parseInt(
   process.env.PASEO_DICTATION_SILENCE_PEAK_THRESHOLD ?? "300",
   10,
 );
+/**
+ * Sessions that cut their own segments (managesSegments, local Parakeet: big blocks at long
+ * pauses) are never auto-committed here; the manager only commits at finish. For the others:
+ * auto-commit cuts the audio into segments that are decoded on their own, so a cut inside a word
+ * or sentence costs that word and the punctuation around it. Past the soft limit
+ * (autoCommitSeconds) a segment is only cut in a pause: DICTATION_COMMIT_QUIET_MS of audio whose
+ * 10 ms windows all stay under DICTATION_QUIET_RELATIVE_PEAK of the segment's peak. Without a
+ * pause it is cut anyway at the hard limit (autoCommitMaxSeconds, default 2x the soft limit).
+ */
+const DEFAULT_DICTATION_AUTO_COMMIT_MAX_FACTOR = 2;
+const DEFAULT_DICTATION_COMMIT_QUIET_MS = 150;
+const DICTATION_QUIET_WINDOW_MS = 10;
+const DICTATION_QUIET_RELATIVE_PEAK = 0.1;
 
 function parseNonNegativeNumber(value: string | undefined): number | null {
   if (value === undefined) {
@@ -98,9 +118,14 @@ export interface DictationStreamState {
   receivedChunks: Map<number, Buffer>;
   nextSeqToForward: number;
   ackSeq: number;
+  /** Soft limit: past it a segment is committed at the next pause. */
   autoCommitBytes: number;
+  /** Hard limit: committed here even without a pause. */
+  autoCommitMaxBytes: number;
   bytesSinceCommit: number;
   peakSinceCommit: number;
+  /** Length of the quiet run at the end of the uncommitted audio. */
+  trailingQuietBytes: number;
   committedSegmentIds: string[];
   transcriptsBySegmentId: Map<string, string>;
   finalTranscriptSegmentIds: Set<string>;
@@ -150,10 +175,24 @@ export type DictationStreamOutboundMessage =
  * The dictation streams of one client session, shared by the per-socket managers so a stream
  * outlives the socket that started it (see DictationStreamManager.cleanupAll).
  */
-export type DictationStreamRegistry = Map<string, DictationStreamState>;
+export class DictationStreamRegistry extends Map<string, DictationStreamState> {
+  /**
+   * Transcripts already sent, by dictationId. A client that missed the final (socket gone while
+   * parked, or before the final arrived) resumes and finishes again; it gets this text back
+   * instead of a "not started" error or a second transcription.
+   */
+  readonly completed = new Map<string, CompletedDictation>();
+}
+
+interface CompletedDictation {
+  format: string;
+  finalSeq: number;
+  text: string;
+  expiresAt: number;
+}
 
 export function createDictationStreamRegistry(): DictationStreamRegistry {
-  return new Map();
+  return new DictationStreamRegistry();
 }
 
 export class DictationStreamManager {
@@ -164,6 +203,8 @@ export class DictationStreamManager {
   private readonly language: string;
   private readonly finalTimeoutMs: number;
   private readonly autoCommitSeconds: number;
+  private readonly autoCommitMaxSeconds: number;
+  private readonly commitQuietMs: number;
   private readonly onIdle: (() => void) | undefined;
   private readonly streams: DictationStreamRegistry;
   private readonly resumeGraceMs: number;
@@ -176,6 +217,10 @@ export class DictationStreamManager {
     language?: string;
     finalTimeoutMs?: number;
     autoCommitSeconds?: number;
+    /** Hard segment limit; default 2x autoCommitSeconds. */
+    autoCommitMaxSeconds?: number;
+    /** Pause length that lets a segment past autoCommitSeconds be committed. */
+    commitQuietMs?: number;
     onIdle?: () => void;
     /** Session-wide registry; omitted = private to this manager (streams die with it). */
     streams?: DictationStreamRegistry;
@@ -199,6 +244,16 @@ export class DictationStreamManager {
       params.autoCommitSeconds ??
       parseNonNegativeNumber(process.env.PASEO_DICTATION_AUTO_COMMIT_SECONDS) ??
       DEFAULT_DICTATION_AUTO_COMMIT_SECONDS;
+    this.autoCommitMaxSeconds = Math.max(
+      this.autoCommitSeconds,
+      params.autoCommitMaxSeconds ??
+        parseNonNegativeNumber(process.env.PASEO_DICTATION_AUTO_COMMIT_MAX_SECONDS) ??
+        this.autoCommitSeconds * DEFAULT_DICTATION_AUTO_COMMIT_MAX_FACTOR,
+    );
+    this.commitQuietMs =
+      params.commitQuietMs ??
+      parseNonNegativeNumber(process.env.PASEO_DICTATION_COMMIT_QUIET_MS) ??
+      DEFAULT_DICTATION_COMMIT_QUIET_MS;
   }
 
   get hasDemand(): boolean {
@@ -263,9 +318,10 @@ export class DictationStreamManager {
     format: string,
     options: { resume?: boolean } = {},
   ): Promise<void> {
-    if (options.resume && this.tryResumeDictationStream(dictationId, format)) {
+    if (options.resume && this.tryResume(dictationId, format)) {
       return;
     }
+    this.streams.completed.delete(dictationId);
     this.cleanupDictationStream(dictationId);
 
     const sttProvider = this.resolveStt();
@@ -310,6 +366,10 @@ export class DictationStreamManager {
       this.autoCommitSeconds > 0
         ? Math.max(1, Math.round(this.autoCommitSeconds * outputRate * 2))
         : 0;
+    const autoCommitMaxBytes =
+      autoCommitBytes > 0
+        ? Math.max(autoCommitBytes, Math.round(this.autoCommitMaxSeconds * outputRate * 2))
+        : 0;
 
     this.streams.set(dictationId, {
       dictationId,
@@ -336,8 +396,10 @@ export class DictationStreamManager {
       nextSeqToForward: 0,
       ackSeq: -1,
       autoCommitBytes,
+      autoCommitMaxBytes,
       bytesSinceCommit: 0,
       peakSinceCommit: 0,
+      trailingQuietBytes: 0,
       committedSegmentIds: [],
       transcriptsBySegmentId: new Map(),
       finalTranscriptSegmentIds: new Set(),
@@ -349,9 +411,14 @@ export class DictationStreamManager {
       finalTimeout: null,
     });
 
-    stt.on("committed", ({ segmentId }) => {
+    stt.on("committed", ({ segmentId, auto }) => {
       const state = this.streams.get(dictationId);
       if (state?.stt !== stt) {
+        return;
+      }
+      if (auto) {
+        // The session cut a block on its own; its final transcript follows later.
+        state.committedSegmentIds.push(segmentId);
         return;
       }
       if (state.inFlightCommitCount > 0) {
@@ -458,6 +525,50 @@ export class DictationStreamManager {
     return true;
   }
 
+  /** A live or parked stream, or one that already sent its transcript. */
+  private tryResume(dictationId: string, format: string): boolean {
+    return (
+      this.tryResumeDictationStream(dictationId, format) ||
+      this.tryResumeCompletedDictation(dictationId, format)
+    );
+  }
+
+  /** Resume of a stream that already finished: everything up to its finalSeq is acknowledged. */
+  private tryResumeCompletedDictation(dictationId: string, format: string): boolean {
+    const completed = this.getCompletedDictation(dictationId);
+    if (!completed || completed.format !== format) {
+      return false;
+    }
+    this.logger.debug({ dictationId }, "Dictation resumed after its transcript was sent");
+    this.emitDictationAck(dictationId, completed.finalSeq, true);
+    return true;
+  }
+
+  private getCompletedDictation(dictationId: string): CompletedDictation | undefined {
+    const completed = this.streams.completed.get(dictationId);
+    if (completed && completed.expiresAt <= Date.now()) {
+      this.streams.completed.delete(dictationId);
+      return undefined;
+    }
+    return completed;
+  }
+
+  private rememberCompletedDictation(state: DictationStreamState, text: string): void {
+    if (state.finalSeq === null) return;
+    const completed = this.streams.completed;
+    completed.delete(state.dictationId);
+    completed.set(state.dictationId, {
+      format: state.inputFormat,
+      finalSeq: state.finalSeq,
+      text,
+      expiresAt: Date.now() + COMPLETED_DICTATION_TTL_MS,
+    });
+    for (const dictationId of completed.keys()) {
+      if (completed.size <= COMPLETED_DICTATION_LIMIT) break;
+      completed.delete(dictationId);
+    }
+  }
+
   private parseInputRateOrFail(
     dictationId: string,
     format: string,
@@ -500,6 +611,11 @@ export class DictationStreamManager {
   }): Promise<void> {
     const state = this.streams.get(params.dictationId);
     if (!state) {
+      const completed = this.getCompletedDictation(params.dictationId);
+      if (completed && completed.format === params.format && params.seq <= completed.finalSeq) {
+        this.emitDictationAck(params.dictationId, completed.finalSeq);
+        return;
+      }
       this.failDictationStream(params.dictationId, "Dictation stream not started", true);
       return;
     }
@@ -546,6 +662,7 @@ export class DictationStreamManager {
         state.debugAudioChunks.push(resampled);
         state.bytesSinceCommit += resampled.length;
         state.peakSinceCommit = Math.max(state.peakSinceCommit, pcm16lePeakAbs(resampled));
+        this.trackTrailingQuiet(state, resampled);
         try {
           this.maybeAutoCommitDictationSegment(state);
         } catch (error) {
@@ -576,6 +693,16 @@ export class DictationStreamManager {
   public async handleFinish(dictationId: string, finalSeq: number): Promise<void> {
     const state = this.streams.get(dictationId);
     if (!state) {
+      const completed = this.getCompletedDictation(dictationId);
+      if (completed?.finalSeq === finalSeq) {
+        this.logger.debug({ dictationId }, "Dictation finished again; sending the same transcript");
+        this.emit({
+          type: "dictation_stream_final",
+          payload: { dictationId, text: completed.text },
+        });
+        return;
+      }
+      this.streams.completed.delete(dictationId);
       this.failDictationStream(dictationId, "Dictation stream not started", true);
       return;
     }
@@ -652,6 +779,7 @@ export class DictationStreamManager {
   }
 
   public handleCancel(dictationId: string): void {
+    this.streams.completed.delete(dictationId);
     this.cleanupDictationStream(dictationId);
   }
 
@@ -793,8 +921,25 @@ export class DictationStreamManager {
     };
   }
 
+  /** Extends or resets the quiet run at the end of the segment, in 10 ms windows. */
+  private trackTrailingQuiet(state: DictationStreamState, pcm16: Buffer): void {
+    const threshold = Math.max(
+      DICTATION_SILENCE_PEAK_THRESHOLD,
+      state.peakSinceCommit * DICTATION_QUIET_RELATIVE_PEAK,
+    );
+    const windowBytes = Math.max(
+      2,
+      Math.round((state.outputRate * DICTATION_QUIET_WINDOW_MS) / 1000) * 2,
+    );
+    for (let offset = 0; offset < pcm16.length; offset += windowBytes) {
+      const window = pcm16.subarray(offset, Math.min(pcm16.length, offset + windowBytes));
+      state.trailingQuietBytes =
+        pcm16lePeakAbs(window) < threshold ? state.trailingQuietBytes + window.length : 0;
+    }
+  }
+
   private maybeAutoCommitDictationSegment(state: DictationStreamState): void {
-    if (state.finishRequested) {
+    if (state.finishRequested || state.stt.managesSegments) {
       return;
     }
     if (state.autoCommitBytes <= 0 || state.bytesSinceCommit < state.autoCommitBytes) {
@@ -804,6 +949,12 @@ export class DictationStreamManager {
       state.stt.clear();
       state.bytesSinceCommit = 0;
       state.peakSinceCommit = 0;
+      state.trailingQuietBytes = 0;
+      return;
+    }
+    const quietBytesNeeded = Math.round((state.outputRate * 2 * this.commitQuietMs) / 1000);
+    const inPause = state.trailingQuietBytes >= quietBytesNeeded;
+    if (!inPause && state.bytesSinceCommit < state.autoCommitMaxBytes) {
       return;
     }
 
@@ -813,6 +964,7 @@ export class DictationStreamManager {
   private requestDictationCommit(state: DictationStreamState): void {
     state.bytesSinceCommit = 0;
     state.peakSinceCommit = 0;
+    state.trailingQuietBytes = 0;
     state.inFlightCommitCount += 1;
     try {
       state.stt.commit();
@@ -850,6 +1002,7 @@ export class DictationStreamManager {
         state.stt.clear();
         state.bytesSinceCommit = 0;
         state.peakSinceCommit = 0;
+        state.trailingQuietBytes = 0;
         state.awaitingFinalCommit = false;
       } else {
         state.awaitingFinalCommit = true;
@@ -923,6 +1076,7 @@ export class DictationStreamManager {
       void (async () => {
         const debugRecordingPath = await this.maybePersistDictationStreamAudio(dictationId);
         if (this.streams.get(dictationId) !== state) return;
+        this.rememberCompletedDictation(state, "");
         this.emit({
           type: "dictation_stream_final",
           payload: {
@@ -963,6 +1117,7 @@ export class DictationStreamManager {
     void (async () => {
       const debugRecordingPath = await this.maybePersistDictationStreamAudio(dictationId);
       if (this.streams.get(dictationId) !== state) return;
+      this.rememberCompletedDictation(state, orderedText);
       this.emit({
         type: "dictation_stream_final",
         payload: {

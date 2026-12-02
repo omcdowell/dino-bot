@@ -6,6 +6,7 @@ import {
   flushOutbox,
   getOutboxRecord,
   hydrateOutbox,
+  pluginOutboxTarget,
   setOutboxBackingStorageForTests,
   useOutboxStore,
   type OutboxRecord,
@@ -17,8 +18,10 @@ import {
 } from "./image-uploads";
 import {
   classifyOutboxSendError,
+  enqueuePluginOutboxMessage,
   INLINE_TOO_LARGE_MESSAGE,
   OutboxSender,
+  settlePluginOutboxRecord,
   type OutboxSendClient,
   type OutboxSenderHost,
 } from "./sender";
@@ -751,5 +754,142 @@ describe("photos (UF1)", () => {
     expect(outboxUploadPercent({ index: 2, count: 4, sentBytes: 50, totalBytes: 100 })).toBe(37);
     expect(outboxUploadPercent({ index: 4, count: 4, sentBytes: 100, totalBytes: 100 })).toBe(100);
     expect(outboxUploadPercent({ index: 1, count: 0, sentBytes: 0, totalBytes: 0 })).toBe(0);
+  });
+});
+
+/**
+ * DS2: the bots group composer had no outbox. A failed group send was a toast plus an in-memory draft: no
+ * automatic retry, no message id for the host to dedupe, lost on an app kill. Plugin messages now ride this
+ * outbox: saved first, retried with the same id until the plugin's method answers.
+ */
+describe("plugin messages (bots group composer)", () => {
+  interface PluginCall {
+    pluginId: string;
+    method: string;
+    input: Record<string, unknown>;
+    resolve: (output: unknown) => void;
+    reject: (error: Error) => void;
+  }
+  let pluginCalls: PluginCall[];
+
+  beforeEach(() => {
+    pluginCalls = [];
+    (daemon as FakeDaemon & Pick<OutboxSendClient, "invokePluginRpc">).invokePluginRpc = (
+      pluginId,
+      method,
+      input,
+    ) =>
+      new Promise((resolve, reject) => {
+        pluginCalls.push({
+          pluginId,
+          method,
+          input: input as Record<string, unknown>,
+          resolve,
+          reject,
+        });
+      });
+  });
+
+  const post = (text: string) =>
+    enqueuePluginOutboxMessage({
+      serverId: "srv",
+      pluginId: "bots",
+      key: "group:g1",
+      method: "rooms.post",
+      input: { groupId: "g1", text },
+      text,
+    });
+
+  test("daemon offline: kept, sent once with the same id when it is back, then taken with the answer", async () => {
+    online = false;
+    const record = await post("ship it?");
+    await settle();
+    expect(pluginCalls).toHaveLength(0);
+    expect(JSON.parse(storage.values.get("paseo-outbox") ?? "{}").records[0]).toMatchObject({
+      agentId: pluginOutboxTarget("bots", "group:g1"),
+      plugin: { pluginId: "bots", method: "rooms.post" },
+    });
+
+    online = true;
+    sender.hostOnline("srv");
+    await settle();
+    expect(pluginCalls).toHaveLength(1);
+    expect(pluginCalls[0]).toMatchObject({
+      pluginId: "bots",
+      method: "rooms.post",
+      input: { groupId: "g1", text: "ship it?", clientMessageId: record.clientMessageId },
+    });
+
+    // The socket drops before the answer: retried with the same id (the plugin dedupes on it).
+    pluginCalls[0]!.reject(new Error("Transport not connected"));
+    await settle();
+    expect(getOutboxRecord(record.clientMessageId)?.state).toBe("outbox");
+    now += 2000;
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
+    expect(pluginCalls).toHaveLength(2);
+    expect(pluginCalls[1]!.input.clientMessageId).toBe(record.clientMessageId);
+
+    pluginCalls[1]!.resolve({ id: "01M1", to: ["wallace"], assigned: [], refused: [] });
+    await settle();
+    expect(getOutboxRecord(record.clientMessageId)).toMatchObject({
+      state: "taken",
+      output: { id: "01M1" },
+    });
+    await settlePluginOutboxRecord(record.clientMessageId);
+    expect(getOutboxRecord(record.clientMessageId)).toBeUndefined();
+  });
+
+  test("an app kill before the answer: restored from disk and sent again under the same id", async () => {
+    const record = await post("before the kill");
+    await settle();
+    expect(pluginCalls).toHaveLength(1);
+    sender.dispose();
+    // The next app run: a new store from what is on disk, a new sender.
+    const saved = storage.values.get("paseo-outbox")!;
+    setOutboxBackingStorageForTests(storage);
+    storage.values.set("paseo-outbox", saved);
+    await hydrateOutbox();
+    sender = makeSender();
+    sender.kick();
+    await settle();
+    expect(pluginCalls).toHaveLength(2);
+    expect(pluginCalls[1]!.input.clientMessageId).toBe(record.clientMessageId);
+  });
+
+  test("the plugin is reloading on the daemon: waits and retries instead of failing", async () => {
+    const record = await post("during a reload");
+    await settle();
+    pluginCalls[0]!.reject(new Error("Plugin is not available: bots"));
+    await settle();
+    expect(getOutboxRecord(record.clientMessageId)?.state).toBe("outbox");
+    now += 2000;
+    await vi.advanceTimersByTimeAsync(2000);
+    await settle();
+    expect(pluginCalls).toHaveLength(2);
+  });
+
+  test("messages for one group go in order; a rejected one fails, can be resent, or deleted", async () => {
+    const first = await post("one");
+    await post("two");
+    await settle();
+    expect(pluginCalls.map((c) => c.input.text)).toEqual(["one"]);
+    pluginCalls[0]!.reject(new Error("Unknown group g1"));
+    await settle();
+    expect(getOutboxRecord(first.clientMessageId)).toMatchObject({
+      state: "failed",
+      lastError: "Unknown group g1",
+    });
+    expect(pluginCalls.map((c) => c.input.text)).toEqual(["one", "two"]);
+
+    await sender.resend(first.clientMessageId);
+    await settle();
+    const resent = useOutboxStore.getState().records.find((r) => r.text === "one")!;
+    expect(resent.clientMessageId).not.toBe(first.clientMessageId);
+    expect(resent.plugin).toMatchObject({ pluginId: "bots", method: "rooms.post" });
+
+    await sender.delete(resent.clientMessageId);
+    expect(getOutboxRecord(resent.clientMessageId)).toBeUndefined();
+    expect(daemon.cancels).toEqual([]); // no agent cancel for a plugin message
   });
 });

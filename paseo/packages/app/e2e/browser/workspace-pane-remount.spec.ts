@@ -1,20 +1,14 @@
 import { buildHostAgentDetailRoute, buildHostWorkspaceRoute } from "@/utils/host-routes";
 import type { Locator, Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
-import { createIdleAgent } from "../support/helpers/archive-tab";
+import { createMockIdleAgent } from "../support/helpers/archive-tab";
 import { expectComposerVisible } from "../support/helpers/composer";
-import { clickNewTerminal, terminalSurfaceLocator } from "../support/helpers/launcher";
 import { renameModalInput } from "../support/helpers/rename";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
 import { clickSettingsBackToWorkspace, openCompactSettings } from "../support/helpers/settings";
-import { openSettings } from "../support/helpers/app";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
-import {
-  clickFirstTerminalTab,
-  waitForWorkspaceTabsVisible,
-} from "../support/helpers/workspace-tabs";
-import { expectTerminalSurfaceVisible } from "../support/helpers/terminal-perf";
+import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
 
 async function captureRenderedNode(locator: Locator) {
   await expect(locator).toBeVisible({ timeout: 30_000 });
@@ -57,7 +51,7 @@ test.describe("Workspace pane mounting", () => {
     const workspace = await seedWorkspace({ repoPrefix: "pane-remount-" });
 
     try {
-      const agent = await createIdleAgent(workspace.client, {
+      const agent = await createMockIdleAgent(workspace.client, {
         cwd: workspace.repoPath,
         workspaceId: workspace.workspaceId,
         title: `pane-remount-${Date.now()}`,
@@ -78,13 +72,11 @@ test.describe("Workspace pane mounting", () => {
         .elementHandle();
       expect(originalComposer).not.toBeNull();
       await test.step("opening the first split pane preserves the composer", async () => {
-        const emptyPanesBeforeSplit = await page.getByTestId("workspace-new-tab-panel").count();
+        const panes = page.locator('[data-testid^="workspace-pane-"]');
+        const panesBeforeSplit = await panes.count();
 
         await runWorkspaceActionFromCommandCenter(page, "Split pane right");
-        await expect(page.getByTestId("workspace-new-tab-panel")).toHaveCount(
-          emptyPanesBeforeSplit + 1,
-          { timeout: 30_000 },
-        );
+        await expect(panes).toHaveCount(panesBeforeSplit + 1, { timeout: 30_000 });
         await expect(page.getByTestId("message-input-root").filter({ visible: true })).toHaveCount(
           1,
         );
@@ -120,7 +112,7 @@ test.describe("Workspace pane mounting", () => {
     const workspace = await seedWorkspace({ repoPrefix: "compact-settings-pane-retention-" });
 
     try {
-      const agent = await createIdleAgent(workspace.client, {
+      const agent = await createMockIdleAgent(workspace.client, {
         cwd: workspace.repoPath,
         workspaceId: workspace.workspaceId,
         title: `compact-settings-pane-retention-${Date.now()}`,

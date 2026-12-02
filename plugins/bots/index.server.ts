@@ -4,7 +4,19 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { BotsService, DaemonLists, LIST_CHANGE_EVENTS, setCcChatCreated, setClaudeCodeReady, setDefaultChatModel, type BotsPaseo } from "./server/bots";
 import { reloadIfHistory } from "./server/cc/history-reload";
 import { DmsService, type DmsPaseo } from "./server/dms";
-import { WorkersService } from "./server/workers";
+import { WorkersService, defaultRegistryPath, defaultWorkersRoot, herdrCli } from "./server/workers";
+import { herdrErrorReader } from "./server/worker-errors";
+import {
+  HerdrEventWatch,
+  NOTIFY_SENDER,
+  WorkerNotifier,
+  WorkerNotifyService,
+  defaultNoticesPath,
+  herdrPaneReader,
+  herdrSocketPath,
+  legacyStallsPath,
+  mtimeOf,
+} from "./server/worker-notify";
 import { botDmSender } from "./server/bot-dm-send";
 import { Extensions } from "./server/extensions";
 import { HerdrInstance } from "./server/herdr-instance";
@@ -377,6 +389,33 @@ export default function contribute(server: PluginServerContext) {
   const slotTimer = setInterval(() => void slots.tick(), TICK_MS);
   (slotTimer as { unref?: () => void }).unref?.();
 
+  // One system DM to a bot about a worker stuck without reporting (blocked, stopped, stalled, gone),
+  // watched through herdr events on the bots' herdr instance, with a 30 s tick as the fallback.
+  let workerNotify: WorkerNotifyService | null = null;
+  if (settings.workerNotify) {
+    const registryPath = defaultRegistryPath();
+    const notifier = new WorkerNotifier({
+      registryPath,
+      workersRoot: defaultWorkersRoot(),
+      noticesPath: defaultNoticesPath(),
+      legacyPaths: [legacyStallsPath()],
+      listHerdr: herdrCli(herdr.env),
+      readError: herdrErrorReader(herdr.env),
+      readPane: herdrPaneReader(herdr.env),
+      send: botDmSender(process.env, { from: NOTIFY_SENDER, kind: "info" }),
+      ownerOf: async (agentId) => (lastApi ? (await service.listWithOwners(lastApi)).ownerOf(agentId) : null),
+    });
+    const watch = new HerdrEventWatch({
+      socketPath: async () => {
+        await herdr.ready();
+        return herdrSocketPath(herdr.env);
+      },
+      onEvent: () => workerNotify?.poke(),
+    });
+    workerNotify = new WorkerNotifyService({ notifier, watch, registryStamp: mtimeOf(registryPath) });
+    workerNotify.start();
+  }
+
   // Group chat rooms (server/rooms): room sessions are separate Paseo agents in
   // ~/.local/state/bot-rooms/<group>/, labelled room=<group>, never bot=<bot>.
   const roomsSdk = (paseo: unknown) => paseo as RoomsPaseo;
@@ -441,8 +480,8 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(roomsListRpc, (_input, { paseo }) => rooms.list(roomsSdk(paseo)));
   server.handle(roomsThreadRpc, ({ groupId, before, limit }, { paseo }) => rooms.thread(roomsSdk(paseo), groupId, before, limit));
-  server.handle(roomsPostRpc, ({ groupId, text, assign }, { paseo }) =>
-    rooms.post(roomsSdk(paseo), groupId, text, { assign: assign === true }),
+  server.handle(roomsPostRpc, ({ groupId, text, assign, clientMessageId }, { paseo }) =>
+    rooms.post(roomsSdk(paseo), groupId, text, { assign: assign === true, ...(clientMessageId ? { clientMessageId } : {}) }),
   );
   server.handle(roomsBotPostRpc, (input, { paseo }) => rooms.botPost(roomsSdk(paseo), input));
   // Group chat tools (settings `rooms.fullTools`): read fresh from the file, written keeping every other key.
@@ -588,6 +627,7 @@ export default function contribute(server: PluginServerContext) {
     void ccHost.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);
+    workerNotify?.stop();
     push.stop();
     busyFeed.stop();
     extensions.stop();

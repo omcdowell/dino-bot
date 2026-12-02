@@ -9,6 +9,7 @@ import { attachImageFromMenu, submitMessageWithButton } from "../support/helpers
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { openAgentRoute } from "../support/helpers/mock-agent";
 import { seedWorkspace } from "../support/helpers/seed-client";
+import { connectPlainJson } from "../support/helpers/plain-json-socket";
 
 /**
  * The device that sent a photo shows its own copy: at once, no blur, and nothing comes back down
@@ -167,7 +168,7 @@ async function installWireMeter(page: Page) {
   };
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws: WebSocketRoute) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       let outgoing = message;
       const frame = parseFrame(message);

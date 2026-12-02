@@ -3,8 +3,9 @@
  * which uses the cc workers' launch-cc.sh: one launch path for workers and bots.
  */
 import { execFile } from "node:child_process";
-import { readFileSync, statSync, writeFileSync, chmodSync, renameSync, mkdirSync } from "node:fs";
-import { delimiter, dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync, renameSync, mkdirSync } from "node:fs";
+import { delimiter, dirname, join, relative } from "node:path";
 import { configuredPluginDir, installedPluginDir } from "../plugin-dir";
 import type { CcDelivery } from "./deliver";
 
@@ -21,6 +22,54 @@ export function ccModsDir(env: NodeJS.ProcessEnv = process.env): string {
   } catch {}
   return join(installedPluginDir(env), "claude-code");
 }
+
+/**
+ * A fingerprint of the bot code a TUI loads when it starts and keeps until it ends: everything in claude-code/ (the
+ * mods, the restart guard, start-bot.sh) and the workers' launch-cc.sh it sources. An update (or a rollback, a new
+ * checkout) that changes any of it changes the stamp. Contents, not times: an unpack with new mtimes alone is no change.
+ */
+export function tuiCodeStamp(script: string): string {
+  const mods = dirname(script);
+  const files: string[] = [];
+  const walk = (dir: string) => {
+    let names: string[];
+    try {
+      names = readdirSync(dir).sort();
+    } catch {
+      return;
+    }
+    for (const name of names) {
+      if (name === "node_modules") continue;
+      const p = join(dir, name);
+      try {
+        if (statSync(p).isDirectory()) walk(p);
+        else files.push(p);
+      } catch {}
+    }
+  };
+  walk(mods);
+  files.push(join(mods, "..", "skills", "workers", "launch-cc.sh"));
+  const h = createHash("sha256");
+  for (const f of files) {
+    let data: Buffer;
+    try {
+      data = readFileSync(f);
+    } catch {
+      continue;
+    }
+    h.update(`${relative(mods, f)}\0${data.length}\0`).update(data);
+  }
+  return h.digest("hex").slice(0, 16);
+}
+
+/**
+ * stateDir/tui.json: which pane runs the bot's TUI, the code stamp it started with and its session transcript (from
+ * start-bot.sh: herdr reports no transcript for Claude Code, and the engine looks there before typing again).
+ */
+type TuiStamp = { pane: string; code: string; at?: string; session?: string };
+const STAMP = "tui.json";
+/** herdr's states of a TUI with no turn running: a TUI on older code is restarted only in these. */
+const RESTARTABLE = new Set(["idle", "done"]);
 
 export interface CcLaunchDeps {
   /** Env for herdr CLI calls (server/herdr-instance.ts herdrEnv). */
@@ -98,9 +147,36 @@ export function envScript(env: Record<string, string | undefined>, proxy: CcProx
   return lines.join("\n") + "\n";
 }
 
+export interface CcEnsureOpts {
+  cwd: string;
+  stateDir: string;
+  env: Record<string, string | undefined>;
+  model?: string;
+  effort?: string;
+  /**
+   * Whether the engine has nothing unfinished in the TUI (engine.ts quiet()). A TUI on older bot code is restarted
+   * only when this and herdr both say so; without it, never.
+   */
+  quiet?: () => boolean;
+  /** Told when a TUI on older bot code is restarted, or kept for now (busy). */
+  note?: (text: string) => void;
+}
+
 export class CcLauncher {
   private readonly run;
   private readonly starting = new Map<string, Promise<void>>();
+  /** Bots whose TUI is being closed and started again: delivery waits (state "restarting", prompt held). */
+  private readonly restarting = new Map<string, { done: Promise<void>; release: () => void }>();
+  /** Bots with a `herdr agent prompt` under way: a restart waits for it. */
+  private readonly typing = new Map<string, Promise<unknown>>();
+  /** Each bot's state folder (from ensure): its tui.json names the TUI's transcript. */
+  private readonly stateDirs = new Map<string, string>();
+  private codeStamp: string | null = null;
+  private stamp(): string {
+    // Computed once per daemon: the files are read from disk, so a daemon that outlives an update still sees the change
+    // only on its next start; an update always restarts the daemon (lib/update.mjs).
+    return (this.codeStamp ??= tuiCodeStamp(this.deps.script));
+  }
   constructor(private readonly deps: CcLaunchDeps) {
     this.run = deps.run ?? runFile;
   }
@@ -113,12 +189,86 @@ export class CcLauncher {
     return r.code === 0;
   }
 
-  /** Starts the TUI unless it runs; one start per bot at a time. */
-  ensure(bot: string, opts: { cwd: string; stateDir: string; env: Record<string, string | undefined>; model?: string; effort?: string }): Promise<void> {
+  /**
+   * A running TUI started from other bot code than this daemon's (an update, a rollback; or no stamp: started before
+   * stamps): closed, so a fresh one starts on the current code, but only when no turn can be cut off: herdr says idle
+   * or done and the engine is quiet. Delivery waits meanwhile. -> true when it was closed (start a new one).
+   */
+  private async restartIfStale(bot: string, opts: CcEnsureOpts): Promise<boolean> {
+    const r = await this.herdr(["agent", "get", `cc-${bot}`]);
+    let a: { pane_id?: unknown; tab_id?: unknown; agent_status?: unknown } | undefined;
+    try {
+      a = (JSON.parse(r.stdout) as { result?: { agent?: typeof a } }).result?.agent;
+    } catch {}
+    if (r.code !== 0 || !a) return false;
+    let stamp: Partial<TuiStamp> = {};
+    try {
+      stamp = JSON.parse(readFileSync(join(opts.stateDir, STAMP), "utf8")) as TuiStamp;
+    } catch {}
+    const code = this.stamp();
+    if (stamp.code === code && stamp.pane === a.pane_id) return false;
+    const why = stamp.code ? "older bot code" : "bot code from before stamps";
+    if (!RESTARTABLE.has(String(a.agent_status)) || !opts.quiet?.() || typeof a.tab_id !== "string") {
+      opts.note?.(`cc ${bot}: its Claude Code TUI runs ${why}; kept until it is idle (herdr: ${String(a.agent_status)})`);
+      return false;
+    }
+    this.shut(bot);
+    try {
+      // A prompt typed meanwhile finishes first; then both must still be quiet.
+      await this.typing.get(bot)?.catch(() => {});
+      const again = await this.herdr(["agent", "get", `cc-${bot}`]);
+      let st = "";
+      try {
+        st = String((JSON.parse(again.stdout) as { result?: { agent?: { agent_status?: unknown } } }).result?.agent?.agent_status ?? "");
+      } catch {}
+      if (!RESTARTABLE.has(st) || !opts.quiet?.()) {
+        opts.note?.(`cc ${bot}: its Claude Code TUI runs ${why}; kept until it is idle (a turn started)`);
+        this.open(bot);
+        return false;
+      }
+      const closed = await this.herdr(["tab", "close", a.tab_id]);
+      if (closed.code !== 0) {
+        opts.note?.(`cc ${bot}: could not close its Claude Code TUI on ${why} (herdr tab close: exit ${closed.code})`);
+        this.open(bot);
+        return false;
+      }
+      // start-bot.sh starts nothing while herdr still lists the agent: wait until it is gone (a few seconds at most).
+      for (let i = 0; i < 25 && (await this.running(bot)); i++) await new Promise((res) => setTimeout(res, 200));
+      opts.note?.(`cc ${bot}: its Claude Code TUI ran ${why}; closed, a fresh one starts`);
+      return true; // delivery stays held until the new TUI is started (ensure opens it)
+    } catch (error) {
+      this.open(bot);
+      throw error;
+    }
+  }
+
+  /** Holds delivery to the bot's TUI (a restart). */
+  private shut(bot: string) {
+    let release!: () => void;
+    const done = new Promise<void>((res) => (release = res));
+    this.restarting.set(bot, { done, release });
+  }
+  /** Lets delivery go on. */
+  private open(bot: string) {
+    const gate = this.restarting.get(bot);
+    this.restarting.delete(bot);
+    gate?.release();
+  }
+
+  /**
+   * Starts the TUI unless it runs (one start per bot at a time); a running TUI on older bot code is started again
+   * when idle (restartIfStale). Each start records its pane and code stamp in stateDir/tui.json.
+   */
+  ensure(bot: string, opts: CcEnsureOpts): Promise<void> {
+    this.stateDirs.set(bot, opts.stateDir);
     const pending = this.starting.get(bot);
     if (pending) return pending;
+    let reopened = false;
     const work = (async () => {
-      if (await this.running(bot)) return;
+      if (await this.running(bot)) {
+        if (!(await this.restartIfStale(bot, opts))) return;
+        reopened = true;
+      }
       const claude = findClaude(opts.env as NodeJS.ProcessEnv) ?? findClaude();
       if (!claude) throw new Error("Claude Code is not installed on this computer (claude.com/download), so this bot cannot start.");
       mkdirSync(opts.stateDir, { recursive: true, mode: 0o700 });
@@ -150,9 +300,24 @@ export class CcLauncher {
         120_000,
       );
       if (r.code !== 0) throw new Error(`The bot's Claude Code did not start: ${(r.stderr || r.stdout).trim().split("\n").pop() ?? `exit ${r.code}`}`);
+      // Which pane runs it, on which code (restartIfStale reads it). {"running":true}: another start won; no stamp.
+      let pane: unknown;
+      let session: unknown;
+      try {
+        ({ pane, session_file: session } = JSON.parse(r.stdout.trim().split("\n").pop() || "{}") as { pane?: unknown; session_file?: unknown });
+      } catch {}
+      if (typeof pane === "string" && pane) {
+        const stampFile = join(opts.stateDir, STAMP);
+        const stamp: TuiStamp = { pane, code: this.stamp(), at: new Date().toISOString(), ...(typeof session === "string" && session ? { session } : {}) };
+        writeFileSync(`${stampFile}.tmp`, JSON.stringify(stamp));
+        renameSync(`${stampFile}.tmp`, stampFile);
+      }
     })();
     this.starting.set(bot, work);
-    return work.finally(() => this.starting.delete(bot));
+    return work.finally(() => {
+      this.starting.delete(bot);
+      if (reopened) this.open(bot);
+    });
   }
 
   /** Esc in the TUI: stops the running turn. */
@@ -161,15 +326,16 @@ export class CcLauncher {
   }
 
   /** herdr's view of the TUI (`agent get`): its state and transcript, or null when there is no such agent. */
-  private async agent(bot: string): Promise<{ status: string; sessionFile: string | null } | null> {
+  private async agent(bot: string): Promise<{ status: string; sessionFile: string | null; pane: string | null } | null> {
     const r = await this.herdr(["agent", "get", `cc-${bot}`], 10_000);
     try {
-      const a = (JSON.parse(r.stdout) as { result?: { agent?: { agent_status?: unknown; agent_session?: { kind?: unknown; value?: unknown } } } }).result?.agent;
+      const a = (JSON.parse(r.stdout) as { result?: { agent?: { agent_status?: unknown; pane_id?: unknown; agent_session?: { kind?: unknown; value?: unknown } } } }).result?.agent;
       if (r.code !== 0 || !a) return null;
       const s = a.agent_session;
       return {
         status: typeof a.agent_status === "string" ? a.agent_status : "unknown",
         sessionFile: s && s.kind === "path" && typeof s.value === "string" ? s.value : null,
+        pane: typeof a.pane_id === "string" ? a.pane_id : null,
       };
     } catch {
       return null;
@@ -183,10 +349,29 @@ export class CcLauncher {
   delivery(bot: string): CcDelivery {
     const target = `cc-${bot}`;
     return {
-      state: async () => (await this.agent(bot))?.status ?? "gone",
-      sessionFile: async () => (await this.agent(bot))?.sessionFile ?? null,
+      // While its TUI is restarted (restartIfStale): not idle, so the engine waits and types into the fresh one.
+      state: async () => (this.restarting.has(bot) ? "restarting" : ((await this.agent(bot))?.status ?? "gone")),
+      sessionFile: async () => {
+        const a = await this.agent(bot);
+        if (!a) return null;
+        if (a.sessionFile) return a.sessionFile;
+        // herdr 0.9 reports none for Claude Code: the one start-bot.sh named for this pane's TUI.
+        const dir = this.stateDirs.get(bot);
+        if (!dir || !a.pane) return null;
+        try {
+          const stamp = JSON.parse(readFileSync(join(dir, STAMP), "utf8")) as Partial<TuiStamp>;
+          return stamp.pane === a.pane && typeof stamp.session === "string" && existsSync(stamp.session) ? stamp.session : null;
+        } catch {
+          return null;
+        }
+      },
       prompt: async (text) => {
-        const r = await this.herdr(["agent", "prompt", target, text], 30_000);
+        await this.restarting.get(bot)?.done;
+        const typed = this.herdr(["agent", "prompt", target, text], 30_000);
+        this.typing.set(bot, typed);
+        const r = await typed.finally(() => {
+          if (this.typing.get(bot) === typed) this.typing.delete(bot);
+        });
         let j: { result?: unknown; error?: { code?: unknown; message?: unknown } } = {};
         try {
           j = JSON.parse(r.stdout);

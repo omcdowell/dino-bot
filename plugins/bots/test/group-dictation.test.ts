@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostDictation, insertDictation, showsDictationOverlay } from "../client/group-dictation";
+import { hostDictation, insertDictation, keepDraft, keptDrafts, showsDictationOverlay } from "../client/group-dictation";
 
 test("hostDictation: older apps without the API hide the mic", () => {
   // What the 0.11 runtime module looks like (build 27 and older).
@@ -47,4 +47,15 @@ test("insertDictation: mid-text keeps the words apart on both sides", () => {
 test("insertDictation: empty transcript leaves the draft alone; cursor clamped", () => {
   assert.deepEqual(insertDictation("hello", 3, "   "), { text: "hello", cursor: 3 });
   assert.deepEqual(insertDictation("hi", 99, "there"), { text: "hi there", cursor: 8 });
+});
+
+test("keptDrafts: a draft (with dictated text in it) outlives a re-evaluated bundle", () => {
+  // The app re-evaluates the plugin after a route switch: the new bundle reads the same global.
+  const runtime = {};
+  keepDraft("g1", "dictated words", runtime);
+  keepDraft("g2", "other group", runtime);
+  assert.equal(keptDrafts(runtime).get("g1"), "dictated words");
+  assert.equal(keptDrafts(runtime).get("g2"), "other group");
+  keepDraft("g1", "", runtime); // sent: the draft is cleared
+  assert.equal(keptDrafts(runtime).has("g1"), false);
 });

@@ -14,6 +14,14 @@
  *   anything started from inside a herdr pane must drop the inherited HERDR_* pane variables
  *   before naming a session (herdrEnv does this). `herdr server` with HERDR_SESSION=<name> starts
  *   that session's server headless; `herdr session list --json` reports it and its socket path.
+ *
+ * One owner. Where a service manager runs the server (DinoBot's dinobot-herdr.service / launchd
+ * agent), the daemon gets PASEO_BOTS_HERDR_MANAGED=1 and this class never starts one: it only
+ * looks, and asks again on the next call until the service's server answers. Before, the plugin
+ * also spawned `herdr server` at load when the session was not up yet; that second server lived in
+ * the daemon's cgroup (gone with every daemon restart) and left the service failing "already
+ * running" every 5 s. Without the variable (plain Paseo, `dinobot start` without a service
+ * manager), the plugin still starts the server on first use.
  */
 import { execFile, spawn } from "node:child_process";
 import type { BotsSettings } from "./settings";
@@ -63,6 +71,11 @@ export interface HerdrInstanceDeps {
   readyMs?: number;
 }
 
+/** True when a service manager owns the herdr server (PASEO_BOTS_HERDR_MANAGED=1): never start one. */
+export function herdrManaged(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PASEO_BOTS_HERDR_MANAGED === "1";
+}
+
 const defaultRun = (bin: string, args: string[], env: NodeJS.ProcessEnv) =>
   new Promise<string>((resolve, reject) =>
     execFile(bin, args, { env, timeout: 5000, maxBuffer: 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout))),
@@ -75,7 +88,7 @@ const defaultStart = (bin: string, env: NodeJS.ProcessEnv) => {
 };
 
 /**
- * The bots' herdr instance: started on first use, never stopped by the plugin (workers outlive a
+ * The bots' herdr instance: started on first use (unless a service owns it), never stopped by the plugin (workers outlive a
  * plugin reload; `herdr session stop <name>` stops it). With herdr missing, ready() resolves to
  * null and workers simply do not show.
  */
@@ -83,6 +96,8 @@ export class HerdrInstance {
   private pending: Promise<HerdrSessionInfo | null> | null = null;
   readonly env: NodeJS.ProcessEnv;
   private readonly bin: string;
+  /** The service owns the server: look, never start. */
+  readonly managed: boolean;
 
   constructor(
     readonly session: string | null,
@@ -91,6 +106,7 @@ export class HerdrInstance {
     const base = deps.env ?? process.env;
     this.bin = deps.bin ?? base.PASEO_BOTS_HERDR ?? "herdr";
     this.env = herdrEnv(session, base);
+    this.managed = herdrManaged(base);
   }
 
   static fromSettings(settings: Pick<BotsSettings, "herdr">, deps?: HerdrInstanceDeps): HerdrInstance {
@@ -123,6 +139,7 @@ export class HerdrInstance {
     try {
       const found = await this.list();
       if (found?.running) return found;
+      if (this.managed) return null; // the service starts it; ready() asks again next time
       (this.deps.start ?? defaultStart)(this.bin, this.env);
       const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
       const deadline = this.deps.readyMs ?? 5000;

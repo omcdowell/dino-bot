@@ -9,6 +9,7 @@ import {
   WorkersService,
   appendRegistry,
   inferBot,
+  lastReport,
   lastReportAt,
   latestLaunches,
   parseRegistryLine,
@@ -322,4 +323,39 @@ test("WorkersService.byBot: registry by agent id or bot, reports, inference, her
   agents = [herdr("by-hand", "w2:p2", "working", "/b/matilda")];
   const quiet = new WorkersService({ registryPath: registry, workersRoot, listHerdr: async () => agents!, now: () => now, infer: false });
   assert.equal((await quiet.byBot(bots, () => null)).bots.find((b) => b.botId === "matilda")!.workers.length, 0);
+});
+
+test("lastReport: the latest delivered report's status from its message (report_status; none recorded = done)", async () => {
+  const { workersRoot } = dirs();
+  const msg = (id: string, at: number, extra: object = {}) => ({ v: 1, type: "message", id, ts: iso(at), from: "worker:w1", to: "bitzer", kind: "report", body: "x", ...extra });
+  const st = (id: string, at: number, value: string) => ({ v: 1, type: "status", id, ts: iso(at), status: value, detail: null });
+  const A = "01M4D46C2MZ78GQQJFNTJEPM1A";
+  const B = "01M4D46C2MZ78GQQJFNTJEPM1B";
+  writeOutbox(workersRoot, "w1", [msg(A, T0, { report_status: "blocked" }), st(A, T0 + 1, "started")]);
+  assert.deepEqual(await lastReport(workersRoot, "w1"), { at: T0 + 1, status: "blocked" });
+  writeOutbox(workersRoot, "w2", [msg(A, T0, { report_status: "blocked" }), st(A, T0 + 1, "started"), msg(B, T0 + 5), st(B, T0 + 6, "steered")]);
+  assert.deepEqual(await lastReport(workersRoot, "w2"), { at: T0 + 6, status: "done" });
+  // a blocked report that failed to deliver does not count
+  writeOutbox(workersRoot, "w3", [msg(A, T0), st(A, T0 + 1, "started"), msg(B, T0 + 5, { report_status: "blocked" }), st(B, T0 + 6, "failed")]);
+  assert.deepEqual(await lastReport(workersRoot, "w3"), { at: T0 + 1, status: "done" });
+  assert.equal(await lastReport(workersRoot, "none"), null);
+});
+
+test("registryWorkerState: idle after a blocked report is blocked (waiting on the bot), not finished; a later done report finishes it", () => {
+  const l = launch("dm-esc", T0);
+  const now = T0 + 10 * 60_000;
+  const idle = [herdr("dm-esc", "w9:p1", "idle")];
+  const blocked = registryWorkerState(l, { now, doneAt: null, reportAt: T0 + 60_000, reportStatus: "blocked", agents: idle });
+  assert.equal(blocked.state, "blocked");
+  assert.equal(blocked.waiting, "report");
+  assert.equal(blocked.herdr, "idle");
+  assert.equal(outstandingCount([blocked]), 1);
+  assert.equal(registryWorkerState(l, { now, doneAt: null, reportAt: T0 + 60_000, reportStatus: "done", agents: idle }).reason, "reported");
+  // herdr unreadable: a blocked report still means waiting
+  assert.equal(registryWorkerState(l, { now, doneAt: null, reportAt: T0 + 60_000, reportStatus: "blocked", agents: null }).state, "blocked");
+  // pane gone, done, expired: finished whatever the report said
+  assert.equal(registryWorkerState(l, { now, doneAt: null, reportAt: T0 + 60_000, reportStatus: "blocked", agents: [] }).state, "finished");
+  assert.equal(registryWorkerState(l, { now, doneAt: now - 1, reportAt: T0 + 60_000, reportStatus: "blocked", agents: idle }).reason, "done");
+  // working again after the blocked report: running
+  assert.equal(registryWorkerState(l, { now, doneAt: null, reportAt: T0 + 60_000, reportStatus: "blocked", agents: [herdr("dm-esc", "w9:p1", "working")] }).state, "running");
 });

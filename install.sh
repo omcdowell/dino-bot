@@ -263,13 +263,18 @@ main() {
   # Download progress: bytes in the .part file against the expected size (the source file's size,
   # or the final Content-Length curl saw; wget: unknown, so MB so far only).
   TTY=0; [ -t 1 ] && TTY=1
+  # size_of <file>: its bytes, or nothing. A .part is renamed the moment its download ends, so it can
+  # vanish between a [ -f ] test and the read: the redirect then fails, and that failure is the
+  # shell's, printed before a `2>/dev/null` written after it applies ("install.sh: 290: cannot
+  # open ...part", mid-screen). The group's own 2>/dev/null covers the redirect too.
+  size_of() { { wc -c <"$1"; } 2>/dev/null | tr -d ' '; }
   dl_expect() { # dl_expect <asset>: expected bytes, or nothing when unknown
     case "$MODE" in
       file) _f=$BASE/$1 ;;
       tarball) case "$DINOBOT_TARBALL" in http://*|https://*) _f= ;; *) _f=$DINOBOT_TARBALL ;; esac ;;
       *) _f= ;;
     esac
-    if [ -n "$_f" ]; then [ -f "$_f" ] && wc -c <"$_f" | tr -d ' '; return 0; fi
+    if [ -n "$_f" ]; then [ -f "$_f" ] && size_of "$_f"; return 0; fi
     # Redirects write one header block each: the last block's Content-Length is the file's.
     hdr_total "$ROOT/download/$1.hdr"
   }
@@ -282,12 +287,12 @@ main() {
   }
   dl_measure() { # dl_measure [done]: sets GOT, TOT (empty: unknown), PC
     if [ "${1:-}" = done ]; then
-      GOT=$(wc -c <"$ROOT/download/$(cat "$ROOT/download/asset" 2>/dev/null)" 2>/dev/null | tr -d ' '); TOT=${GOT:-}
+      GOT=$(size_of "$ROOT/download/$(cat "$ROOT/download/asset" 2>/dev/null)"); TOT=${GOT:-}
     else
       _a=""
       for _x in "$NAME.tar.zst" "$ASSET"; do [ -f "$ROOT/download/$_x.part" ] && { _a=$_x; break; }; done
       GOT=""; TOT=""
-      [ -n "$_a" ] && { GOT=$(wc -c <"$ROOT/download/$_a.part" 2>/dev/null | tr -d ' '); TOT=$(dl_expect "$_a"); }
+      [ -n "$_a" ] && { GOT=$(size_of "$ROOT/download/$_a.part"); TOT=$(dl_expect "$_a"); }
     fi
     GOT=${GOT:-0}; PC=""
     if [ -n "$TOT" ] && [ "$TOT" -gt 0 ] 2>/dev/null; then
@@ -534,7 +539,7 @@ main() {
         ( while sleep 0.5 2>/dev/null || sleep 1; do
             GOT=""; TOT=""
             for _x in "$COSIGN.zst" "$COSIGN.gz" "$COSIGN"; do
-              [ -f "$_x.part" ] && { GOT=$(wc -c <"$_x.part" | tr -d ' '); TOT=$(hdr_total "$_x.hdr"); break; }
+              [ -f "$_x.part" ] && { GOT=$(size_of "$_x.part"); TOT=$(hdr_total "$_x.hdr"); break; }
             done
             if [ -n "$GOT" ]; then
               if [ "$RICH" = 1 ]; then status "Getting the signature checker (once)  $(dl_amount)"

@@ -1,5 +1,6 @@
 import type { Page, WebSocketRoute } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { connectPlainJson, type DaemonServerRoute } from "./plain-json-socket";
 
 export interface DirectoryBootstrapCounts {
   agents: number;
@@ -307,7 +308,7 @@ export async function installDaemonWebSocketGate(page: Page) {
   const heldTimelineResponses: Array<() => void> = [];
   const heldTimelineResponseWaiters = new Set<() => void>();
   let heldClientRequestType: string | null = null;
-  let heldClientRequest: { server: WebSocketRoute; message: string | Buffer } | null = null;
+  let heldClientRequest: { server: DaemonServerRoute; message: string | Buffer } | null = null;
   let resolveHeldClientRequest: (() => void) | null = null;
   const pendingServerMessageHolds = new Map<string, PendingServerMessageHold>();
   const heldServerMessages: HeldServerMessage[] = [];
@@ -319,7 +320,7 @@ export async function installDaemonWebSocketGate(page: Page) {
   let blockedConnectionCount = 0;
   let blockedConnectionCountAtDrop = 0;
   const blockedConnectionWaiters = new Set<() => void>();
-  let latestServer: WebSocketRoute | null = null;
+  let latestServer: DaemonServerRoute | null = null;
   const directoryStarts: DirectoryRequestStartCounts = {
     subscribed: { agents: 0, workspaces: 0 },
     unsubscribed: { agents: 0, workspaces: 0 },
@@ -455,7 +456,7 @@ export async function installDaemonWebSocketGate(page: Page) {
     }
 
     activeSockets.add(ws);
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     latestServer = server;
 
     ws.onMessage((message) => {

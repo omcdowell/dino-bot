@@ -41,7 +41,9 @@ is up (20 minute limit).
 `dinobot` alone (or `dinobot help`) lists the commands; setup runs only as `dinobot setup`.
 
 **To update, run `dinobot update`** (or the install command again; both keep sign-ins, pairing and
-bots). `dinobot uninstall` is not a step of updating: it removes the sign-ins and the pairing (the
+bots). It first checks there is room on the disk, and before it restarts the daemon it waits (up to 20
+minutes) until no bot is mid-turn, so no reply is cut off; `dinobot update --now` does not wait.
+Claude Code bots start their terminals again on the new version once each is idle. `dinobot uninstall` is not a step of updating: it removes the sign-ins and the pairing (the
 phone scans a new code after a reinstall), so it says so and asks first.
 
 On Windows (WSL 2, [untested](windows.md)) also `wsl-autostart [--off]`.

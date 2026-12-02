@@ -1,4 +1,8 @@
-import { projectTimelineRows, TimelineProjection } from "./timeline-projection.js";
+import {
+  projectTimelineRows,
+  TimelineProjection,
+  type ProjectedTimelineRow,
+} from "./timeline-projection.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -19,6 +23,7 @@ import {
 import type { Logger } from "pino";
 import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 import type { ProviderPaseoToolsPolicy } from "@getpaseo/protocol/provider-config";
+import { digestAssistantText } from "@getpaseo/protocol/assistant-text-digest";
 import { z } from "zod";
 import type { TerminalManager } from "../../terminal/terminal-manager.js";
 
@@ -693,6 +698,32 @@ function buildExplicitTimelineSeedForRegister(
     nextSeq: options?.timelineNextSeq,
     timestamp: (options?.updatedAt ?? options?.createdAt ?? now).toISOString(),
   };
+}
+
+/** The turn's last reply in projected rows: its text and the seq of the first row it covers. */
+function collectLastAssistantReply(
+  rows: readonly ProjectedTimelineRow[],
+): { messageId: string | undefined; text: string; seqStart: number } | null {
+  let index = rows.findLastIndex((row) => row.item.type === "assistant_message");
+  const last = rows[index]?.item;
+  if (last?.type !== "assistant_message") return null;
+  const messageId = last.messageId;
+  const chunks: string[] = [];
+  let seqStart = rows[index]!.seqStart;
+  for (; index >= 0; index -= 1) {
+    const row = rows[index]!;
+    const item = row.item;
+    if (item.type === "assistant_message" && item.messageId === messageId) {
+      chunks.push(item.text);
+      seqStart = row.seqStart;
+      continue;
+    }
+    // A reply never spans a prompt; with a message id, tool and reasoning rows inside it are
+    // skipped, and without one the reply ends at the first row that is not its text.
+    if (messageId === undefined || item.type === "user_message") break;
+    if (item.type === "assistant_message") break;
+  }
+  return { messageId, text: chunks.toReversed().join(""), seqStart };
 }
 
 function buildImportedTimelineRows(entries: readonly ImportedTimelineEntry[]): AgentTimelineRow[] {
@@ -3442,6 +3473,33 @@ export class AgentManager {
     return await this.getLastAssistantMessageFromStores(agentId);
   }
 
+  /**
+   * Attach a digest of the turn's last reply so the app can check the text it assembled from
+   * deltas. The coalescer was flushed before this event, so every delta is in the store. A reply
+   * with a message id is every row of that id back to the turn's prompt, whatever tool rows split
+   * it; without an id it is the last run of assistant rows. `seqStart` names the first row covered,
+   * which is the store window's first row when the reply began before the window, so the app
+   * compares the same rows and a window that begins mid-reply is still checked.
+   */
+  private withAssistantTextDigest(
+    agentId: string,
+    event: Extract<AgentStreamEvent, { type: "turn_completed" }>,
+  ): AgentStreamEvent {
+    if (!this.timelineStore.has(agentId)) return event;
+    const rows = this.timelineStore.getRows(agentId);
+    const reply = collectLastAssistantReply(rows);
+    if (!reply) return event;
+    return {
+      ...event,
+      assistantText: {
+        ...(reply.messageId !== undefined ? { messageId: reply.messageId } : {}),
+        ...digestAssistantText(reply.text),
+        seqStart: reply.seqStart,
+        epoch: this.timelineStore.getEpoch(agentId),
+      },
+    };
+  }
+
   private getLastAssistantMessageFromTimeline(
     timeline: readonly AgentTimelineItem[],
   ): string | null {
@@ -4459,7 +4517,9 @@ export class AgentManager {
       }
 
       if (flags.shouldDispatchEvent) {
-        this.dispatchStream(agent.id, event, { timestamp: new Date().toISOString() });
+        const dispatched =
+          event.type === "turn_completed" ? this.withAssistantTextDigest(agent.id, event) : event;
+        this.dispatchStream(agent.id, dispatched, { timestamp: new Date().toISOString() });
       }
     }
 

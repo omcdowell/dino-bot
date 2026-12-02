@@ -14,8 +14,8 @@ import { runPaseoCli, startTestDaemon } from "./helpers/test-daemon.ts";
 
 console.log("=== Follow Commands With Closed Stdout Tests ===\n");
 
-// The dev-only mock provider stands in for a real agent; PASEO_NODE_ENV=development offers it.
-const daemon = await startTestDaemon({ env: { PASEO_NODE_ENV: "development" } });
+// The dev-only mock provider stands in for a real agent; PASEO_MOCK_PROVIDERS=1 offers it.
+const daemon = await startTestDaemon({ env: { PASEO_MOCK_PROVIDERS: "1" } });
 const host = `127.0.0.1:${daemon.port}`;
 
 try {

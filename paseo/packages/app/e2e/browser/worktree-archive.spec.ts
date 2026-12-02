@@ -1,21 +1,16 @@
 import { existsSync } from "node:fs";
 import { expect, test } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoWorkspace } from "../support/helpers/launcher";
 import {
   archiveWorkspaceFromDaemon,
   connectNewWorkspaceDaemonClient,
   createWorktreeViaDaemon,
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
-import { getServerId } from "../support/helpers/server-id";
-import {
-  archiveWorkspaceFromSidebar,
-  expectWorkspaceAbsentFromSidebar,
-} from "../support/helpers/sidebar";
 import { createTempGitRepo } from "../support/helpers/workspace";
 import {
-  waitForSidebarHydration,
-  waitForWorkspaceInSidebar,
+  archiveWorkspaceFromCommandCenter,
+  expectWorkspaceArchived,
 } from "../support/helpers/workspace-ui";
 
 test.describe("Workspace archive with worktree backing", () => {
@@ -40,7 +35,6 @@ test.describe("Workspace archive with worktree backing", () => {
   });
 
   test("a managed worktree remains until its last workspace is archived", async ({ page }) => {
-    const serverId = getServerId();
     await openProjectViaDaemon(client, tempRepo.path);
     const first = await createWorktreeViaDaemon(client, {
       cwd: tempRepo.path,
@@ -62,20 +56,16 @@ test.describe("Workspace archive with worktree backing", () => {
     expect(sibling.workspaceKind).toBe("worktree");
     expect(sibling.workspaceDirectory).toBe(first.workspaceDirectory);
 
-    await gotoAppShell(page);
-    await waitForSidebarHydration(page);
-    await waitForWorkspaceInSidebar(page, { serverId, workspaceId: first.workspaceId });
-    await waitForWorkspaceInSidebar(page, { serverId, workspaceId: sibling.id });
+    await gotoWorkspace(page, first.workspaceId);
+    await archiveWorkspaceFromCommandCenter(page);
 
-    await archiveWorkspaceFromSidebar(page, first.workspaceId);
-
-    await expectWorkspaceAbsentFromSidebar(page, first.workspaceId);
+    await expectWorkspaceArchived(first.workspaceId);
     expect(existsSync(first.workspaceDirectory)).toBe(true);
-    await waitForWorkspaceInSidebar(page, { serverId, workspaceId: sibling.id });
 
-    await archiveWorkspaceFromSidebar(page, sibling.id);
+    await gotoWorkspace(page, sibling.id);
+    await archiveWorkspaceFromCommandCenter(page);
 
-    await expectWorkspaceAbsentFromSidebar(page, sibling.id);
+    await expectWorkspaceArchived(sibling.id);
     await expect.poll(() => existsSync(first.workspaceDirectory), { timeout: 30_000 }).toBe(false);
   });
 });

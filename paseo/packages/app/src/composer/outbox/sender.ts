@@ -20,6 +20,7 @@ import {
   removeOutboxRecord,
   updateOutboxRecord,
   useOutboxStore,
+  pluginOutboxTarget,
   type OutboxRecord,
   type OutboxRowPosition,
 } from "@/stores/outbox-store";
@@ -67,6 +68,8 @@ export interface OutboxSendClient {
     agentId: string,
     messageId: string,
   ) => Promise<{ result: "forced" | "not_queued" | "failed"; error: string | null }>;
+  /** A plugin server's RPC (plugin outbox records). */
+  invokePluginRpc?: (pluginId: string, method: string, input: unknown) => Promise<unknown>;
 }
 
 export interface OutboxHostFeatures {
@@ -111,6 +114,8 @@ export type OutboxSendErrorKind = "transport" | "unknown" | "cancelled" | "rejec
 export function classifyOutboxSendError(error: unknown): OutboxSendErrorKind {
   const message = error instanceof Error ? error.message : String(error);
   if (message.includes("agent_request_outcome_unknown")) return "unknown";
+  // The plugin is reloading or not started yet on the daemon: it comes back, so wait for it.
+  if (message.startsWith("Plugin is not available")) return "transport";
   if (message === "cancelled") return "cancelled";
   if (error instanceof Error && error.name === "DaemonConnectionError") return "transport";
   if (
@@ -288,6 +293,10 @@ export class OutboxSender {
         nextAttemptAt: record.state === "outbox" ? 0 : this.now() + SETTLE_RETRY_MS,
       });
       if (getOutboxRecord(id)?.state === "cancelling") return;
+      if (record.plugin) {
+        await this.sendToPlugin(client, record, record.plugin);
+        return;
+      }
       const photos = await this.preparePhotos(client, record);
       if (photos === "cancelled") return;
       const result = await client.sendAgentMessage(record.agentId, record.text, {
@@ -321,6 +330,31 @@ export class OutboxSender {
       this.inFlight.delete(id);
       this.kick();
     }
+  }
+
+  /**
+   * A plugin message: the plugin's method gets the same clientMessageId every attempt and
+   * answers a repeat without posting twice. Taken once it answers; the plugin settles the record
+   * when its own view shows the message (settlePluginOutboxRecord).
+   */
+  private async sendToPlugin(
+    client: OutboxSendClient,
+    record: OutboxRecord,
+    plugin: NonNullable<OutboxRecord["plugin"]>,
+  ): Promise<void> {
+    if (!client.invokePluginRpc) throw new Error("This host cannot take plugin messages");
+    const id = record.clientMessageId;
+    const output = await client.invokePluginRpc(plugin.pluginId, plugin.method, {
+      ...plugin.input,
+      clientMessageId: id,
+    });
+    if (!getOutboxRecord(id)) return;
+    await updateOutboxRecord(id, {
+      state: "taken",
+      output,
+      lastError: undefined,
+      nextAttemptAt: 0,
+    });
   }
 
   /**
@@ -448,6 +482,11 @@ export class OutboxSender {
   async delete(clientMessageId: string): Promise<void> {
     const record = getOutboxRecord(clientMessageId);
     if (!record || record.state === "taken") return;
+    if (record.plugin) {
+      // Plugins have no cancel: hidden here; a send already on the wire may still land.
+      await removeOutboxRecord(clientMessageId);
+      return;
+    }
     const unsent =
       record.state === "outbox" && !record.everOnWire && !this.inFlight.has(clientMessageId);
     const settled = record.state === "failed";
@@ -484,6 +523,7 @@ export class OutboxSender {
       composerAttachments: record.composerAttachments,
       activeTurnBehavior: record.activeTurnBehavior,
       ...(record.dictated ? { dictated: true } : {}),
+      ...(record.plugin ? { plugin: record.plugin } : {}),
       createdAt: record.createdAt,
     });
   }
@@ -547,4 +587,44 @@ export async function enqueueOutboxMessage(
   });
   activeSender?.kick();
   return record;
+}
+
+export interface EnqueuePluginOutboxMessageInput {
+  serverId: string;
+  pluginId: string;
+  /** The plugin composer, e.g. `group:<id>`. Messages for one key go in order. */
+  key: string;
+  method: string;
+  input: Record<string, unknown>;
+  /** What the user wrote, for the pending bubble. */
+  text: string;
+  dictated?: boolean;
+}
+
+/** Saves a plugin message (resolves once on disk) and wakes the sender. */
+export async function enqueuePluginOutboxMessage(
+  input: EnqueuePluginOutboxMessageInput,
+): Promise<OutboxRecord> {
+  const record = await addOutboxRecord({
+    serverId: input.serverId,
+    agentId: pluginOutboxTarget(input.pluginId, input.key),
+    clientMessageId: generateMessageId(),
+    text: input.text,
+    images: [],
+    attachments: [],
+    composerAttachments: [],
+    activeTurnBehavior: "queue",
+    ...(input.dictated ? { dictated: true } : {}),
+    plugin: { pluginId: input.pluginId, method: input.method, input: input.input },
+    createdAt: Date.now(),
+  });
+  activeSender?.kick();
+  return record;
+}
+
+/** The plugin's view shows the message: forget the outbox copy. */
+export function settlePluginOutboxRecord(clientMessageId: string): Promise<void> {
+  const record = getOutboxRecord(clientMessageId);
+  if (!record?.plugin) return Promise.resolve();
+  return removeOutboxRecord(clientMessageId);
 }

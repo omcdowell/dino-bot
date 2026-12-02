@@ -3,6 +3,7 @@ import { test, expect } from "../support/fixtures";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
+import { connectPlainJson } from "../support/helpers/plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
 
@@ -78,7 +79,7 @@ async function gateSecondToolCall(page: Page, agentId: string) {
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     forwardSecondRunning = () => {
       if (secondRunningMessage) {
         ws.send(secondRunningMessage);

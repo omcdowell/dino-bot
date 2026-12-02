@@ -24,17 +24,9 @@ import {
   submitMessage,
 } from "../support/helpers/composer";
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
-import { seedWorkspace } from "../support/helpers/seed-client";
-import {
-  createAgentTabFromMenu,
-  waitForWorkspaceTabsVisible,
-} from "../support/helpers/workspace-tabs";
-import { getServerId } from "../support/helpers/server-id";
-import { buildHostWorkspaceRoute } from "@/utils/host-routes";
-import { delayBrowserAgentCreatedStatus } from "../support/helpers/new-workspace";
+import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { gotoAppShell, openSettings, selectModel } from "../support/helpers/app";
-import { recordPanelToasts } from "../support/helpers/workspace-ui";
+import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   scrollTimelineToNewestLoadedEdge,
   scrollTimelineUntilOlderHistoryIsReachable,
@@ -60,11 +52,6 @@ interface SubmissionScenario {
   existingPrompt: string;
 }
 
-interface DraftCreateScenario {
-  workspaceId: string;
-  agentCreatedDelay: Awaited<ReturnType<typeof delayBrowserAgentCreatedStatus>>;
-}
-
 interface RejectionScenario {
   errorMessage: string;
 }
@@ -76,7 +63,6 @@ interface UnrelatedRunningScenario {
 
 const test = baseTest.extend<{
   submissionScenario: SubmissionScenario;
-  draftCreateScenario: DraftCreateScenario;
   rejectionScenario: RejectionScenario;
   unrelatedRunningScenario: UnrelatedRunningScenario;
 }>({
@@ -107,15 +93,6 @@ const test = baseTest.extend<{
     } finally {
       await workspace.cleanup();
     }
-  },
-  draftCreateScenario: async ({ page }, provide, testInfo) => {
-    const agentCreatedDelay = await delayBrowserAgentCreatedStatus(page);
-    const workspace = await seedWorkspace({
-      repoPrefix: `message-create-handoff-${testInfo.workerIndex}-`,
-    });
-    await provide({ workspaceId: workspace.workspaceId, agentCreatedDelay });
-    agentCreatedDelay.release();
-    await workspace.cleanup();
   },
   rejectionScenario: async ({ page }, provide, testInfo) => {
     const errorMessage = "Requested mock prompt rejection";
@@ -194,17 +171,6 @@ async function submitImageOnlyMessage(page: Page): Promise<Locator> {
   await expect(userMessage).toBeVisible();
   await expect(userMessage.getByRole("button", { name: "Open image attachment" })).toBeVisible();
   return userMessage;
-}
-
-async function expectPendingSubmission(page: Page, userMessage: Locator): Promise<void> {
-  await expect(userMessage).toBeVisible();
-  await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-  await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue("");
-  await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
-  await expect(userMessage.getByTestId("user-message-timestamp")).toBeAttached();
-  await expect(userMessage.getByTestId("user-message-trailing-row")).toHaveCSS("opacity", "0");
-  await expect(userMessage).toHaveAttribute("aria-busy", "true");
-  await expect(userMessage.getByRole("button", { name: "Open image attachment" })).toBeVisible();
 }
 
 async function beginTimelineRowStabilityCheck(
@@ -717,52 +683,26 @@ async function expectRenderedBefore(first: Locator, second: Locator): Promise<vo
   ).toBe(true);
 }
 
-async function openWorkspaceDraft(page: Page, workspaceId: string): Promise<void> {
-  await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
-  await waitForWorkspaceTabsVisible(page);
-  await createAgentTabFromMenu(page);
+/**
+ * The fork's app has no new-agent draft (1bbbca1a7), so the submission tests start from an idle
+ * agent the daemon created, with the model the prompts are written for.
+ */
+async function openIdleAgent(page: Page, workspace: SeededWorkspace): Promise<void> {
+  const agent = await workspace.client.createAgent({
+    provider: "mock",
+    model: "one-minute-stream",
+    modeId: "load-test",
+    cwd: workspace.repoPath,
+    workspaceId: workspace.workspaceId,
+    title: "Message submission",
+  });
+  await workspace.client.waitForAgentUpsert(
+    agent.id,
+    (snapshot) => snapshot.status === "idle",
+    30_000,
+  );
+  await openAgentRoute(page, { workspaceId: workspace.workspaceId, agentId: agent.id });
   await expectComposerVisible(page);
-}
-
-async function expectCreatedAgentHandoff(
-  page: Page,
-  prompt: string,
-  userMessage: Locator,
-): Promise<void> {
-  await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-  await expect(page.getByTestId(/^workspace-tab-agent_/).first()).toBeVisible({ timeout: 30_000 });
-  await expect(userMessage).toHaveAttribute("aria-busy", "false", { timeout: 30_000 });
-  await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-  await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
-  await expect(userMessage.getByRole("button", { name: "Open image attachment" })).toBeVisible();
-}
-
-interface DraftCreatePendingSubmission {
-  prompt: string;
-  userMessage: Locator;
-}
-
-async function beginDraftCreateSubmission(
-  page: Page,
-  scenario: DraftCreateScenario,
-): Promise<DraftCreatePendingSubmission> {
-  await openWorkspaceDraft(page, scenario.workspaceId);
-  await selectModel(page, "one-minute-stream");
-  const prompt = "Keep this row through create handoff.";
-  const userMessage = await submitMessageWithImage(page, prompt);
-  await scenario.agentCreatedDelay.waitForCreateRequest();
-  await scenario.agentCreatedDelay.waitForDelayedCreatedStatus();
-  await expectPendingSubmission(page, userMessage);
-  return { prompt, userMessage };
-}
-
-async function completeDraftCreateSubmission(
-  page: Page,
-  scenario: DraftCreateScenario,
-  pending: DraftCreatePendingSubmission,
-): Promise<void> {
-  scenario.agentCreatedDelay.release();
-  await expectCreatedAgentHandoff(page, pending.prompt, pending.userMessage);
 }
 
 test.describe("Agent message submission", () => {
@@ -772,8 +712,7 @@ test.describe("Agent message submission", () => {
     });
     const prompt = "Withhold synthetic user message until interrupted.";
     try {
-      await openWorkspaceDraft(page, workspace.workspaceId);
-      await selectModel(page, "one-minute-stream");
+      await openIdleAgent(page, workspace);
 
       await submitMessage(page, prompt);
       await expectAgentReadyToInterrupt(page);
@@ -804,8 +743,7 @@ test.describe("Agent message submission", () => {
     });
     const prompt = "Emit synthetic user message before accepting turn.";
     try {
-      await openWorkspaceDraft(page, workspace.workspaceId);
-      await selectModel(page, "one-minute-stream");
+      await openIdleAgent(page, workspace);
 
       await submitMessage(page, prompt);
       await expectAgentReadyToInterrupt(page);
@@ -844,8 +782,7 @@ test.describe("Agent message submission", () => {
     });
     const prompt = "Delay synthetic user message by 2000ms.";
     try {
-      await openWorkspaceDraft(page, workspace.workspaceId);
-      await selectModel(page, "one-minute-stream");
+      await openIdleAgent(page, workspace);
 
       await submitMessage(page, prompt);
       const submittedPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
@@ -871,8 +808,7 @@ test.describe("Agent message submission", () => {
     });
     const prompt = "Emit 205 assistant messages before synthetic user message.";
     try {
-      await openWorkspaceDraft(page, workspace.workspaceId);
-      await selectModel(page, "one-minute-stream");
+      await openIdleAgent(page, workspace);
 
       await submitMessage(page, prompt);
       const submittedPrompt = page.getByTestId("user-message").filter({ hasText: prompt });
@@ -1045,18 +981,6 @@ test.describe("Agent message submission", () => {
       .poll(async () => page.getByTestId("tool-call-badge").count())
       .toBeGreaterThan(toolCallCount);
     await finishTimelineRowStabilityCheck();
-  });
-
-  test("keeps the submitted row stable through draft create handoff", async ({
-    page,
-    draftCreateScenario,
-  }) => {
-    test.setTimeout(120_000);
-    const toasts = await recordPanelToasts(page);
-    const pending = await beginDraftCreateSubmission(page, draftCreateScenario);
-    await completeDraftCreateSubmission(page, draftCreateScenario, pending);
-    // A chat this client just created is current by construction; it is never out of date.
-    await toasts.expectNeverShown("agent-updating-toast");
   });
 
   test("retains a rejected submission before its error and accepts its retry", async ({

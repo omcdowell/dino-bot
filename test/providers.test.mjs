@@ -2,7 +2,7 @@
 // node --test test/providers.test.mjs  (temp dirs under ./.test-tmp-prov, never /tmp)
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { addProvider, gitTokenEnv, listProviders, parseProviderLink, parseSource, providerLink, readTokens, removeProvider, updateProviders } from "../lib/providers.mjs";
@@ -313,7 +313,7 @@ esac
     assert.deepEqual(skillsOf(launch({ WORKER_SKILLS: "none" })), [], "none: no skills at all");
     assert.deepEqual(skillsOf(launch({ WORKER_SKILLS: "none:/opt/a" })), ["/opt/a"]);
   });
-  it("launch.sh loads the context-cap extension when it exists and sets PI_WORKER_COMPACT_AT in the pane", () => {
+  it("launch.sh loads the context-cap extension (bundled by default, WORKER_COMPACT_EXT overrides) when it exists and sets PI_WORKER_COMPACT_AT in the pane", () => {
     const d = tmp();
     const bin = join(d, "bin");
     mkdirSync(bin);
@@ -348,18 +348,21 @@ esac
       return a.flatMap((x, i) => (x === "--extension" ? [a[i + 1]] : []));
     };
     const ran = () => readFileSync(runs, "utf8").trim().split("\n").filter(Boolean);
+    const bundled = join(dir, "worker-compact-cap.ts");
+    assert.ok(existsSync(bundled), "the cap is bundled next to launch.sh");
     assert.equal(run().status, 0);
-    assert.deepEqual(extOf(), [], "no extension file: nothing loaded");
-    const ext = join(d, ".agents", "pi-extensions", "worker-compact-cap.ts");
-    mkdirSync(join(d, ".agents", "pi-extensions"), { recursive: true });
-    writeFileSync(ext, "export default () => {};\n");
-    assert.equal(run().status, 0);
-    assert.deepEqual(extOf(), [ext], "the default path when it exists");
+    assert.deepEqual(extOf(), [bundled], "the bundled cap by default");
     assert.ok(!ran().some((c) => c.includes("PI_WORKER_COMPACT_AT")));
+    const ext = join(d, "my-cap.ts");
+    assert.equal(run({ WORKER_COMPACT_EXT: ext }).status, 0);
+    assert.deepEqual(extOf(), [], "WORKER_COMPACT_EXT names no file: nothing loaded");
+    writeFileSync(ext, "export default () => {};\n");
+    assert.equal(run({ WORKER_COMPACT_EXT: ext }).status, 0);
+    assert.deepEqual(extOf(), [ext], "WORKER_COMPACT_EXT when it exists");
     assert.equal(run({ WORKER_COMPACT_EXT: "" }).status, 0);
     assert.deepEqual(extOf(), [], "WORKER_COMPACT_EXT empty: none");
     assert.equal(run({ PI_WORKER_COMPACT_AT: "300000" }).status, 0);
-    assert.deepEqual(extOf(), [ext]);
+    assert.deepEqual(extOf(), [bundled]);
     assert.ok(ran().includes("export PI_WORKER_COMPACT_AT=300000"), ran().join(" | "));
     const bad = run({ PI_WORKER_COMPACT_AT: "3e5" });
     assert.equal(bad.status, 2);
@@ -444,7 +447,7 @@ esac
     assert.equal(info.bot, "kit");
     assert.match(readFileSync(join(d, "herdr.log"), "utf8"), /^openai-codex\/gpt-6-sol$/m, "the bot's own default found through its folder");
   });
-  it("launch.sh --engine pi (and no --engine) starts pi with exactly the arguments it always had", () => {
+  it("launch.sh --engine pi (and no --engine) starts pi with exactly the arguments it always had (plus the bundled compact cap)", () => {
     const { d, run, started } = standIn();
     const root = join(dir, "..");
     for (const args of [[], ["--engine", "pi"]]) {
@@ -456,6 +459,7 @@ esac
       assert.deepEqual(a, [
         "agent", "start", "w-one", "--kind", "pi", "--pane", "w1:p1", "--timeout", "60000", "--",
         "--model", "anthropic/claude-sonnet-5:high", "--no-skills", "--session-id", sid, "--name", "w-one",
+        "--extension", join(dir, "worker-compact-cap.ts"),
         ...["diagnose", "tdd", "screenshot-app", "herdr"].flatMap((n) => ["--skill", join(root, n)]),
       ]);
       const info = JSON.parse(r.stdout);

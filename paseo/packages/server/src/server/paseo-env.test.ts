@@ -24,6 +24,7 @@ describe("paseo env contract", () => {
   const runtimeControlEnvKeys = [
     "ELECTRON_RUN_AS_NODE",
     "PASEO_NODE_ENV",
+    "PASEO_MOCK_PROVIDERS",
     "PASEO_DESKTOP_MANAGED",
     "PASEO_SUPERVISED",
     "ELECTRON_NO_ATTACH_CONSOLE",
@@ -51,6 +52,7 @@ describe("paseo env contract", () => {
       ELECTRON_RUN_AS_NODE: "0",
       EXTRA_VALUE: "from-overlay",
       PASEO_DESKTOP_MANAGED: "1",
+      PASEO_MOCK_PROVIDERS: "1",
       PASEO_NODE_ENV: "test",
       PASEO_SUPERVISED: "1",
       PATH: "/custom/bin",

@@ -1,5 +1,6 @@
 import type { Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { connectPlainJson } from "./plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
 
@@ -26,7 +27,7 @@ export async function delayFileReadResponse(page: Page, path: string) {
     resolveDelayed = resolve;
   });
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     server.onMessage((message) => {
       ws.send(message);
     });

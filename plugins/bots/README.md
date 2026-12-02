@@ -29,6 +29,8 @@ Nothing personal is built in. `<bots root>/.settings.json` (or `PASEO_BOTS_SETTI
 - `herdr.session`: workers run in a herdr server the plugin starts for itself, a named herdr
   session (default `paseo-bots`), never in the user's own herdr (`server/herdr-instance.ts`).
   Bots get `HERDR_SESSION`/`HERDR_SOCKET_PATH` for it; `null` uses the user's default herdr server.
+  With `PASEO_BOTS_HERDR_MANAGED=1` in the daemon's env (DinoBot's systemd/launchd install) a
+  service owns that server (`dinobot herdr-serve`) and the plugin only connects, never starts one.
 - `extensions`: add-ons the public plugin does not contain (`server/extensions.ts`): a usage
   source for the rate-limit card and the Live Activity weekly gate, a stall watcher, extra RPCs.
   Without one the card shows no reset time, stalled bots always show, and no stall DMs are sent.
@@ -106,11 +108,20 @@ Repeated 529 Overloaded errors …`, `Login expired …`) or an interrupt. herdr
 worker idle while Claude Code retries; its `<config>/sessions/<pid>.json` says `busy` then, and the
 worker stays running. Without a session file the bottom of the pane's output (`herdr agent read`)
 is matched against error lines. A stalled worker is not outstanding; the
-row shows a red dot with the number of stalled workers. A stall-watch add-on (not in this plugin;
-`extensions` setting) may send the bot one DM per stall: `bot-dm <bot> --from worker:stall-watch --kind info`, with the system
-nudge line ("not a message from the owner"), naming the worker, pane and error, claimed in
-`~/.local/state/bot-dm/stalls.jsonl` and retried with the same DM id (at most 3 tries, 5 min apart).
-It goes out when `bots.workers` is polled, i.e. while a Paseo client shows the bots.
+row shows a red dot with the number of stalled workers. The plugin's worker notifier
+(`server/worker-notify.ts`, setting `workerNotify`, on by default) sends the bot one DM per
+worker, launch and condition: `bot-dm <bot> --from worker:stall-watch --kind info`, with the system
+nudge line ("not a message from the owner"), when a worker that has not reported is blocked on a
+prompt for 60 s (last 15 pane lines), idle past the grace period ("stopped without reporting; last
+message: …"), stalled (the error; 401: sign in again; 429: the reset time when known) or gone (the
+resume command). Each is claimed in `~/.local/state/bot-dm/worker-notices.jsonl` before sending and
+retried with the same DM id (at most 3 tries, 5 min apart); stalls already sent by the old
+fleet-overlay stall-watch add-on (`stalls.jsonl`) are not sent again, and launches from more than
+30 min before the notifier's first run are left alone. It watches herdr `events.subscribe`
+(`pane.agent_status_changed` on the workers' panes, `pane.exited`, `pane.closed`,
+`tab.closed`, `workspace.closed`) on the workers'
+herdr instance, and falls back to a check every 30 s (subscribing again each time) when herdr is
+down or restarted; it runs without a Paseo client.
 `PASEO_BOTS_BOT_DM` overrides the bot-dm binary (default `~/.local/bin/bot-dm`). A stall ends when
 the worker reports, `bot-worker done <name>`, its pane closes, or it is resumed (a new prompt).
 

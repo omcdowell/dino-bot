@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { beforeAll, beforeEach, expect, test } from "vitest";
 import pino from "pino";
+import {
+  digestAssistantText,
+  type AssistantTextDigest,
+} from "@getpaseo/protocol/assistant-text-digest";
 
 import type {
   AgentClient,
@@ -833,6 +837,77 @@ test(
       } finally {
         await session.close();
       }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  },
+  PI_TEST_TIMEOUT_MS,
+);
+
+test(
+  "real Pi daemon digests the whole streamed reply at turn end",
+  async () => {
+    const cwd = tmpCwd("pi-text-digest-");
+    writeFileSync(path.join(cwd, "notes.txt"), "alpha\nbeta\ngamma\n");
+
+    try {
+      await withConnectedPiDaemon(async ({ client }) => {
+        const agent = await client.createAgent({
+          cwd,
+          title: "pi-text-digest",
+          provider: "pi",
+          model: PI_REAL_TEST_MODEL,
+        });
+        // Every live assistant delta, as the app receives it: seq, epoch and text.
+        const deltas: { seq: number; epoch: string; messageId?: string; text: string }[] = [];
+        const digests: AssistantTextDigest[] = [];
+        const unsubscribe = client.subscribeRawMessages((message) => {
+          if (message.type !== "agent_stream" || message.payload.agentId !== agent.id) return;
+          const { event, seq, epoch } = message.payload;
+          if (
+            event.type === "timeline" &&
+            event.item.type === "assistant_message" &&
+            seq !== undefined &&
+            epoch !== undefined
+          ) {
+            deltas.push({ seq, epoch, messageId: event.item.messageId, text: event.item.text });
+          }
+          if (event.type === "turn_completed" && event.assistantText) {
+            digests.push(event.assistantText);
+          }
+        });
+
+        // Agent stream events reach only clients subscribed to the agent's timeline.
+        await client.subscribeAgentTimeline(agent.id, () => {}).ready;
+        await client.sendMessage(
+          agent.id,
+          [
+            "Write one sentence about rivers.",
+            "Then read notes.txt with your read tool.",
+            "Then write a reply of about 120 words with a short markdown list, an emoji and the",
+            "word naïve, quoting the three lines of the file.",
+          ].join(" "),
+        );
+        const finish = await client.waitForFinish(agent.id, PI_TEST_TIMEOUT_MS);
+        unsubscribe();
+        expect(finish.status).toBe("idle");
+
+        expect(digests).toHaveLength(1);
+        const digest = digests[0]!;
+        expect(digest.messageId).toBeDefined();
+        expect(digest.seqStart).toBeDefined();
+        const held = deltas
+          .filter(
+            (delta) =>
+              delta.messageId === digest.messageId &&
+              delta.epoch === digest.epoch &&
+              delta.seq >= digest.seqStart!,
+          )
+          .map((delta) => delta.text)
+          .join("");
+        expect(held.length).toBeGreaterThan(0);
+        expect(digestAssistantText(held)).toEqual({ length: digest.length, hash: digest.hash });
+      });
     } finally {
       rmSync(cwd, { recursive: true, force: true });
     }

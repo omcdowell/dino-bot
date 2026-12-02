@@ -38,7 +38,7 @@ import { readSettings as readBotsSettings } from "../settings";
 import { parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
 import { spawnPiRunner, type PiRunner } from "./pi-runner";
 import { anthropicPrice, priceOf, type CcRunUsage, type CcTokens } from "./usage";
-import { afterView, sameText, transcriptHas, typedText, type CcDelivery } from "./deliver";
+import { plainPrompt, sameText, transcriptHas, typedText, type CcDelivery } from "./deliver";
 
 /** A compaction the TUI's inbox mod runs with `$.model.complete`. */
 export interface CcJob {
@@ -134,6 +134,8 @@ const JOB_LEASE_MS = 5 * 60_000;
 const PI_REST_MS = 5 * 60_000;
 const DEFAULT_COMPACTOR = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" }; // pi-optchat's
 const ACK_MS = 8_000;
+/** How long a given-up item can still be acked late (its hook after all). */
+const LATE_MS = 30 * 60_000;
 const MAX_TYPED = 3;
 const BACKOFF_MAX_MS = 30_000;
 
@@ -250,7 +252,10 @@ export class CcEngine {
   private lastPlan: CompactorPlan | null = null;
   private warnedPlan = "";
   /** The item typed and not yet acked; one at a time. */
-  private inflight: { item: InboxItem; typedAt: number; deadline: number } | null = null;
+  /** unmatched: the TUI took a typed prompt meanwhile that did not match the item (the item, changed past matching?). */
+  private inflight: { item: InboxItem; typedAt: number; deadline: number; unmatched?: boolean } | null = null;
+  /** Items given up lately (undelivered), by id: a hook that reports one after all runs it as its turn (late). */
+  private givenUp = new Map<string, InboxItem & { at: number }>();
   private pumping = false;
   private retryAt = 0;
   private failures = 0;
@@ -638,6 +643,22 @@ export class CcEngine {
     this.emit({ type: "merged", id: item.id, text: item.text });
   }
 
+  /**
+   * An item given up (undelivered) that the TUI took after all (its hook came late): it runs as its turn, or goes into
+   * the running one, so the chat's error clears with that turn and its receipt is logged.
+   */
+  private lateAck(g: InboxItem & { at: number }, into: boolean) {
+    this.givenUp.delete(g.id);
+    const item: InboxItem = { id: g.id, text: g.text, date: g.date, typed: g.typed, state: "delivering" };
+    this.items.push(item);
+    this.deliveryLog({ ev: "late", id: item.id, ms: Date.now() - g.at });
+    if (into) return this.merged(item, "late");
+    item.state = "submitted";
+    this.saveInbox();
+    Object.assign(this.turn, { running: true, since: Date.now() });
+    this.emit({ type: "started", id: item.id, text: item.text });
+  }
+
   /** Types the next item, or follows up the one typed. One at a time; the engine's own timer calls it. */
   async pump(): Promise<void> {
     if (this.pumping || this.closed || !this.opts.delivery) return;
@@ -680,9 +701,20 @@ export class CcEngine {
         this.deliveryLog({ ev: "no-ack", id: f.item.id, state: st });
         return;
       }
+      if (!file && f.unmatched) {
+        // No transcript to look in, and the TUI took a prompt the engine could not match since the typing: most likely
+        // this one, changed past matching. Typing it again could put it in twice, so it is taken as delivered.
+        this.items = this.items.filter((i) => i !== f.item);
+        this.saveInbox();
+        this.deliveryLog({ ev: "assumed", id: f.item.id, typed: f.item.typed });
+        this.emit({ type: "merged", id: f.item.id, text: f.item.text });
+        return;
+      }
       if ((f.item.typed ?? 0) >= (this.opts.maxTyped ?? MAX_TYPED)) {
         this.items = this.items.filter((i) => i !== f.item);
         this.saveInbox();
+        for (const [id, g] of this.givenUp) if (now - g.at > LATE_MS) this.givenUp.delete(id);
+        this.givenUp.set(f.item.id, { ...f.item, at: now });
         const reason = `typed ${f.item.typed} times into the bot's Claude Code and never seen`;
         this.deliveryLog({ ev: "undelivered", id: f.item.id, reason });
         this.emit({ type: "undelivered", id: f.item.id, reason });
@@ -754,6 +786,15 @@ export class CcEngine {
     return this.turn.running;
   }
 
+  /**
+   * Nothing given to the TUI is unfinished: no turn running or due to compact, nothing typed and unacknowledged, no
+   * submitted item waiting for its turn's log. Items still queued may wait: a fresh TUI gets them. (launch.ts restarts
+   * a TUI on older bot code only then.)
+   */
+  quiet(now = Date.now()) {
+    return this.idle(now) && !this.inflight && !this.items.some((i) => i.state === "delivering" || i.state === "submitted");
+  }
+
   /** Runs `f` (room blocks going into memory) and keeps the receipts of what it appended. */
   private received<T>(f: () => T): T {
     const before = this.memory.root.length;
@@ -797,17 +838,26 @@ export class CcEngine {
           // mod does not, and the engine's own running turn stands in.
           const into = typeof body.into === "boolean" ? body.into : wasRunning;
           Object.assign(this.turn, { running: true, since: wasRunning ? this.turn.since : now });
-          if (!into && body.typed) this.turn.prompt = afterView(String(body.text ?? ""));
+          // Without Claude Code's pasted_content wrapping (a long or multi-line typed text) or a view in front.
+          const text = body.typed ? plainPrompt(String(body.text ?? "")) : "";
+          if (!into && body.typed) this.turn.prompt = text;
           // The item the engine typed: its ack. Anything else the TUI submitted itself (typed in the terminal, or
           // Claude Code's own like a background task's notification) starts a turn of its own, unless it went into
           // the running turn: then that turn's one turn.complete ends it, so it starts none.
           const f = this.inflight;
           const origin = typeof body.origin === "string" && body.origin ? { origin: body.origin } : {};
-          if (body.typed && f && f.item.state === "delivering" && body.origin !== "task-notification" && sameText(String(body.text ?? ""), f.item.text))
+          const own = body.typed && body.origin !== "task-notification";
+          const late = own && !(f && sameText(String(body.text ?? ""), f.item.text)) ? [...this.givenUp.values()].find((g) => sameText(String(body.text ?? ""), g.text)) : undefined;
+          if (own && f && f.item.state === "delivering" && sameText(String(body.text ?? ""), f.item.text))
             // Into a turn already running (one of the TUI's own started just before the Enter): merged into it.
             into ? this.merged(f.item, "hook") : this.acked(f.item, "hook");
-          else if (body.typed && into) this.emit({ type: "into", text: String(body.text ?? ""), ...origin });
-          else if (body.typed) this.emit({ type: "started", id: null, text: String(body.text ?? ""), ...origin });
+          else if (late) this.lateAck(late, into);
+          else {
+            // Typed in the terminal, or the item changed past matching: the deadline check will not type it again blind.
+            if (own && f && f.item.state === "delivering") f.unmatched = true;
+            if (body.typed && into) this.emit({ type: "into", text, ...origin });
+            else if (body.typed) this.emit({ type: "started", id: null, text, ...origin });
+          }
         } else {
           // Every turn ends with the trigger mod's compaction (stopped and failed ones too): the inbox waits for it.
           Object.assign(this.turn, { running: false, endedAt: now, compactDue: true, stopped: body.answered ? "" : this.turn.prompt, prompt: "" });
@@ -847,11 +897,16 @@ export class CcEngine {
         // The profile's Tool digest: the turn's calls, results and commentary go through pi-optchat's run log as one entry.
         const digest = this.settings.toolDigest;
         if (digest) this.turns.start(true);
-        const messages = ((body.messages ?? []) as AppendEntry[]).filter((m) => typeof m?.text === "string" && m.text.trim());
+        // A user message as sent: without Claude Code's pasted_content wrapping (a long or multi-line typed text).
+        const messages = ((body.messages ?? []) as AppendEntry[])
+          .filter((m) => typeof m?.text === "string" && m.text.trim())
+          .map((m) => (m.kind === "user" && m.text.includes("pasted_content") ? { ...m, text: plainPrompt(m.text) } : m));
         for (let k = 0; k < messages.length; k++) {
-          const m = messages[k]!;
+          let m = messages[k]!;
           // A user message that is an inbox item carries its id as the receipt, then leaves the journal.
-          const item = m.kind === "user" ? this.items.find((i) => i.state === "submitted" && i.text.trim() === m.text.trim()) : undefined;
+          const item = m.kind === "user" ? this.items.find((i) => i.state === "submitted" && sameText(m.text, i.text)) : undefined;
+          // Logged as the item's text (the same, or by its delivery id: as it was sent).
+          if (item && m.text !== item.text) messages[k] = m = { ...m, text: item.text };
           if (digest) {
             const before = this.memory.root.length;
             k = digestWrite(this.turns, messages, k, item?.id);

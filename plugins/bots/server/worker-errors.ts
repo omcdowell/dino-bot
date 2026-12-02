@@ -111,9 +111,9 @@ export function sessionStopError(lines: readonly string[]): StallError | null {
   return null;
 }
 
-/** Error lines pi and Claude Code (and similar TUIs) print when a turn dies on the API. */
+/** Error lines pi and Claude Code (and similar TUIs) print when a turn dies on the API (or on a refused sign-in). */
 export const PANE_ERROR_RE =
-  /^(?:[^\w]{0,4})(?:Error: .+|.*Retry failed after \d+ attempts.*|.*Request timed out.*|.*\b(?:429|401|403|500|502|503|529)\b.*(?:error|rate.?limit|overloaded|unauthori[sz]ed|forbidden|too many requests).*|.*\boverloaded_error\b.*|.*Operation aborted.*|.*Request (?:was )?aborted.*)$/i;
+  /^(?:[^\w]{0,4})(?:Error: .+|.*Retry failed after \d+ attempts.*|.*Request timed out.*|.*\b(?:429|401|403|500|502|503|529)\b.*(?:error|rate.?limit|overloaded|unauthori[sz]ed|forbidden|too many requests).*|.*\boverloaded_error\b.*|.*Operation aborted.*|.*Request (?:was )?aborted.*|.*\bLogin expired\b.*|.*\bNot logged in\b.*\/login.*|.*\bInvalid API key\b.*|.*\bOAuth token (?:has )?expired\b.*)$/i;
 
 /** Claude Code's status line while it waits out its own retries ("429 … · Retrying in 11s · attempt 6/10"): busy, not stopped. */
 export const PANE_RETRY_RE = /\bRetrying in \d+\s*(?:s|ms|m)\b/i;

@@ -63,7 +63,10 @@ function makeRelease(dir, { zst = false } = {}) {
 function serve(rel) {
   const hits = [];
   const server = http.createServer((req, res) => {
-    hits.push(req.url);
+    // Only install.sh's own requests count (curl, or wget without curl). Another program on the
+    // computer may probe any new local port ("GET /" from Go-http-client on 127.0.0.1 and
+    // localhost: 5 full runs in 21 on a dev machine failed on the two extra "/" entries).
+    if (/^(curl|wget)\//i.test(req.headers["user-agent"] ?? "")) hits.push(req.url);
     const f = join(rel, decodeURIComponent(req.url.slice(1)));
     // Files only: a request for the folder itself is a 404 (it used to throw EISDIR in here).
     if (!req.url.includes("..") && existsSync(f) && statSync(f).isFile()) return res.writeHead(200).end(readFileSync(f));

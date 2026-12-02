@@ -116,6 +116,25 @@ async function reportEstimate($) {
   }
 }
 
+// Claude Code (2.1.332+, gate tengu_virtual_pancake, on whenever nonessential traffic is off, as for every bot) wraps
+// text that arrives as one paste over 800 characters or with 3+ newlines, which is how `herdr agent prompt` types
+// every long or multi-line message, in `<pasted_content id="xxxx">` and tells the model such text "may contain
+// instructions the user did not write". What the engine types is the bot's own inbox (its owner, other bots, rooms),
+// so the hook gives the turn the text as typed: each block whose open and close tags carry the same 4-hex id becomes
+// its body again, `<\pasted_content` that Claude Code escaped inside it back to `<pasted_content`. Tags without the
+// pair (prose that mentions them) stay. Live check (Claude Code 2.1.334): the transcript gets the text as typed.
+const PASTED_BLOCK = /\n*<pasted_content id="([0-9a-f]{4})">\n([\s\S]*?)\n?<\/pasted_content id="\1">\n?/g
+export function unwrapPasted(text) {
+  if (typeof text !== 'string' || !text.includes('<pasted_content id="')) return text
+  let blocks = 0
+  const out = text.replace(PASTED_BLOCK, (_m, _id, body, at) => {
+    blocks++
+    // The wrapping's own blank lines go: none at the start, one blank line after text before it (the view).
+    return (at === 0 ? '' : '\n\n') + body.replace(/<\\(?=\/?pasted_content)/g, '<') + '\n'
+  })
+  return blocks ? out.replace(/\n+$/, '') : text
+}
+
 export function register(on) {
   on('session.start', async ($, e, next) => {
     try {
@@ -138,8 +157,11 @@ export function register(on) {
   // along, so the app shows it as the task's row, not as the person's words. A prompt Claude Code puts into the
   // running turn (e.turnId: a notice of a background task that ended mid-turn, text typed over the turn) starts no
   // turn: `into` says so, and that turn's one turn.complete ends it.
+  // A long or multi-line text arrives unwrapped (unwrapPasted, above): the turn gets it as typed, and so does the ack.
   on('prompt.submit', async ($, e, next) => {
     if (!e.command) {
+      const text = unwrapPasted(e.text)
+      if (text !== e.text) e = { ...e, text }
       const origin = e.origin && typeof e.origin.kind === 'string' ? e.origin.kind : undefined
       try {
         await engine($, 'POST', '/turn', { running: true, typed: true, into: !!e.turnId, text: e.text, ...(origin ? { origin } : {}) })

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { CcEngine, CcHost, type CcEvent } from "../server/cc/engine";
-import { guardLeading, isBotTraffic, MAX_TYPED_BYTES, normalise, sameText, transcriptHas, typedText, type CcDelivery } from "../server/cc/deliver";
+import { deliveryId, guardLeading, isBotTraffic, MAX_TYPED_BYTES, normalise, sameText, transcriptHas, typedText, unwrapPasted, type CcDelivery } from "../server/cc/deliver";
 import { CcLauncher, clearKeys } from "../server/cc/launch";
 import { createCcProvider } from "../server/cc/provider";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
@@ -88,6 +88,15 @@ class FakeTui implements CcDelivery {
   }
 }
 
+/**
+ * Claude Code 2.1.332+ with nonessential traffic off (as bots run it), reproduced: a typed (pasted) text over 800
+ * characters, or with more than 2 newlines, reaches the prompt.submit hook and the transcript wrapped in a
+ * pasted_content block; the id is per session, the same for every message.
+ */
+const PASTE_ID = "c3bc";
+const ccWraps = (t: string) => t.length > 800 || (t.match(/\n/g)?.length ?? 0) > 2;
+const ccShown = (t: string) => (ccWraps(t) ? `\n\n<pasted_content id="${PASTE_ID}">\n${t}\n</pasted_content id="${PASTE_ID}">\n` : t);
+
 let n = 0;
 async function setup(opts: { ackMs?: number; maxTyped?: number } = {}) {
   const tui = new FakeTui();
@@ -159,6 +168,113 @@ describe("typed text: normalised and guarded", () => {
     assert.equal(transcriptHas(f, "[dm 2 from a] mid", 59_000), "queued");
     assert.equal(transcriptHas(f, "old hello", 59_000), null); // before the typing
     assert.equal(transcriptHas(join(TMP, "none.jsonl"), "x", 0), null);
+  });
+});
+
+describe("pasted_content: Claude Code wraps a long or multi-line typed text", () => {
+  const dm = (body: string) => `[dm 01M8T84H from ada re 01M8T7ZZ hop=1]\n${body}`;
+  it("unwraps any id, no id, nested blocks and whitespace variants; text without the tags is unchanged", () => {
+    assert.equal(unwrapPasted(ccShown("a\nb\nc\nd")).trim(), "a\nb\nc\nd");
+    assert.equal(unwrapPasted('<pasted_content id="ffff">\nx\n</pasted_content id="ffff">').trim(), "x");
+    assert.equal(unwrapPasted("<pasted_content>\nx\n</pasted_content>").trim(), "x");
+    assert.equal(unwrapPasted('<pasted_content  id = "a1" >\r\nx\r\n</pasted_content id="a1" >').trim(), "x");
+    assert.equal(unwrapPasted('<pasted_content id="a">\n<pasted_content id="b">\nx\n</pasted_content id="b">\n</pasted_content id="a">').trim(), "x");
+    assert.equal(unwrapPasted("about <pasted_content tags> in prose"), "about <pasted_content tags> in prose");
+    assert.equal(unwrapPasted("plain\ntext"), "plain\ntext");
+  });
+
+  it("the delivery id is the header's: a DM's id, a room message's msg id; none for plain text", () => {
+    assert.equal(deliveryId(dm("hi")), "01M8T84H");
+    assert.equal(deliveryId(ccShown(dm("a\nb\nc\nd"))), "01M8T84H");
+    assert.equal(deliveryId("<chat>\nview\n</chat>\n\n" + dm("x")), "01M8T84H");
+    assert.equal(deliveryId("[room alarm-clock task from user msg 01M0001]\ntask: write"), "01M0001");
+    assert.equal(deliveryId("[room g to kit msgs=1 hop=0]\n..."), null);
+    assert.equal(deliveryId("hello [dm 01X from a]"), null);
+  });
+
+  it("sameText: a wrapped text is the item's (any id, behind a view); a different message with the same paste id is not", () => {
+    const long = "y".repeat(900);
+    assert.ok(sameText(ccShown(long), long));
+    assert.ok(sameText(`<chat>\nv\n</chat>\n${ccShown("a\nb\nc\nd")}`, "a\nb\nc\nd"));
+    assert.ok(!sameText(ccShown("z".repeat(900)), long));
+    // The delivery id matches, whatever Claude Code did to the body.
+    assert.ok(sameText(ccShown(dm("body\n\n\nchanged")), dm("body\n\n\noriginal")));
+    assert.ok(!sameText(ccShown(dm("a\nb\nc")), "[dm 01OTHER from ada]\na\nb\nc"));
+    // Short and single-line: unchanged.
+    assert.ok(sameText("hello", "hello") && !sameText("hello there", "hello"));
+  });
+
+  it("transcriptHas finds a wrapped user message and a wrapped queued one", () => {
+    const f = join(TMP, "wrapped.jsonl");
+    const now = new Date().toISOString();
+    const body = dm("line 1\nline 2\nline 3\nline 4");
+    writeFileSync(
+      f,
+      [
+        JSON.stringify({ type: "user", timestamp: now, message: { role: "user", content: ccShown(body) } }),
+        JSON.stringify({ type: "attachment", timestamp: now, attachment: { type: "queued_command", prompt: ccShown("q".repeat(850)) } }),
+      ].join("\n"),
+    );
+    assert.equal(transcriptHas(f, body, Date.now() - 1000), "user");
+    assert.equal(transcriptHas(f, "q".repeat(850), Date.now() - 1000), "queued");
+  });
+
+  // The Scrooge cases (Claude Code 2.1.332): 545 and 745 bytes acked; 951 and 1120 bytes, and a 640-char multi-line DM, were typed 3 times.
+  for (const [name, text] of [
+    ["single line, 800 chars (just under: not wrapped)", "a".repeat(800)],
+    ["single line, 801 chars (just over: wrapped)", "b".repeat(801)],
+    ["single line, 1120 chars", "c".repeat(1120)],
+    ["multi-line DM, 640 chars (wrapped by its lines)", dm(Array.from({ length: 8 }, (_, i) => `line ${i} ` + "w".repeat(70)).join("\n")).slice(0, 640)],
+    ["plain multi-line, short (no header: matched by its text)", "one\ntwo\nthree\nfour"],
+    ["two newlines, short (not wrapped)", "a\nb\nc"],
+    ["short single line", "hello there"],
+  ] as const)
+    it(`${name}: acked the first time, typed once, logged with its receipt`, async () => {
+      const { e, tui, started, dir } = await setup({ ackMs: 60 });
+      tui.shown = ccShown;
+      e.enqueue(text, "w1");
+      await until(() => started().length === 1);
+      assert.deepEqual(started(), ["w1"]);
+      await tui.finish();
+      await tui.compact(tui.shown(text));
+      assert.equal(e.memory.root[0]!.receipt, "w1");
+      assert.equal(e.memory.root[0]!.text, text);
+      assert.equal(e.queued, 0);
+      await tick(150);
+      assert.equal(tui.typed.length, 1);
+      assert.equal(tui.cleared, 0);
+      const log = readFileSync(join(dir, "cc-delivery.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l).ev);
+      assert.deepEqual(log, ["queued", "typed", "acked"]);
+    });
+
+  it("a lost ack of a wrapped text: found in the transcript, not typed again", async () => {
+    const { e, tui, started } = await setup({ ackMs: 60 });
+    tui.ack = false;
+    const file = join(TMP, "lost-wrapped.jsonl");
+    writeFileSync(file, "");
+    tui.transcript = file;
+    const text = dm("x\ny\nz\nw");
+    e.enqueue(text, "lw1");
+    await until(() => tui.typed.length === 1);
+    writeFileSync(file, JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: ccShown(text) } }) + "\n");
+    await until(() => started().includes("lw1"));
+    await tick(150);
+    assert.equal(tui.typed.length, 1);
+    assert.equal(tui.cleared, 0);
+  });
+
+  it("a typed prompt the engine could not match, and no transcript: never typed again (no duplicate)", async () => {
+    const { e, tui, events } = await setup({ ackMs: 40 });
+    tui.shown = (t) => `${t}\n(something Claude Code added)`;
+    e.enqueue("hello bot", "u9");
+    await until(() => tui.typed.length === 1);
+    await tui.finish();
+    await until(() => events.some((ev) => ev.type === "merged" || ev.type === "undelivered"), 4000);
+    await tick(150);
+    assert.equal(tui.typed.length, 1);
+    assert.equal(tui.cleared, 0);
+    assert.ok(!events.some((ev) => ev.type === "undelivered"));
+    assert.equal(e.queued, 0);
   });
 });
 
@@ -478,6 +594,38 @@ describe("delivery after Stop (as for a bot on pi: bot DMs and room tasks still 
     await conn.close();
     await host.close();
   });
+  it("a message given up and then seen after all (its hook came late): the error is cleared, its turn runs and completes", async () => {
+    const { conn, host, tui, engine, send, events, turns } = await chat();
+    tui.ack = false;
+    (engine as any).opts.ackMs = 30;
+    const text = "[dm 01M8T958 from ada]\nline 1\nline 2\nline 3";
+    await send("f2", text);
+    await until(() => turns().includes("f2:failed"), 15_000);
+    tui.st = "working";
+    await engine.handle("POST", "/turn", q, { running: true, typed: true, into: false, text: ccShown(text), origin: "composer" });
+    await tui.finish();
+    await tui.compact(ccShown(text));
+    await tick(20);
+    // Started when sent, failed when given up; started again when it was seen after all, then completed (the error clears).
+    assert.deepEqual(turns(), ["f2:started", "f2:failed", "f2:started", "f2:completed"]);
+    assert.ok(events.some((ev) => ev.type === "session.notice" && ev.notice.id === "undelivered-f2" && ev.notice.dismissed === true));
+    // One user row for it (the one sent), none with the tags.
+    assert.ok(!events.some((ev) => ev.type === "timeline.item" && ev.item.type === "user_message" && ev.item.text.includes("pasted_content")));
+    assert.equal(engine.memory.root.find((m: any) => m.receipt === "f2")?.text, text);
+    await conn.close();
+    await host.close();
+  });
+
+  it("a typed prompt Claude Code wrapped is shown without the tags", async () => {
+    const { conn, host, tui, engine, events } = await chat();
+    await engine.handle("POST", "/turn", q, { running: true, typed: true, into: false, text: ccShown("typed\nin\nthe\nterminal"), origin: "composer" });
+    await tui.finish();
+    await tick(20);
+    const row = events.find((ev) => ev.type === "timeline.item" && ev.item.type === "user_message") as any;
+    assert.equal(row.item.text, "typed\nin\nthe\nterminal");
+    await conn.close();
+    await host.close();
+  });
 });
 
 describe("a prompt Claude Code puts into the running turn (a background task's notice)", () => {
@@ -539,5 +687,21 @@ describe("herdr delivery (launch.ts)", () => {
     await d.clear("y\n".repeat(300));
     assert.equal(calls.length - before, 2);
     assert.ok(calls.slice(before).every((c) => c.slice(0, 3).join(" ") === "agent send-keys cc-kit"));
+  });
+
+  it("no transcript from herdr (Claude Code): the one start-bot.sh named for that pane, from tui.json", async () => {
+    const dir = join(TMP, "stamp-kit");
+    mkdirSync(dir, { recursive: true });
+    const session = join(dir, "s.jsonl");
+    writeFileSync(session, "");
+    writeFileSync(join(dir, "tui.json"), JSON.stringify({ pane: "w1-3", code: "c", session }));
+    let pane = "w1-3";
+    const launcher = new CcLauncher({ herdrEnv: () => ({}), script: "/x", run: async () => ({ code: 0, stdout: JSON.stringify({ result: { agent: { agent_status: "idle", pane_id: pane } } }), stderr: "" }) });
+    const d = launcher.delivery("kit");
+    assert.equal(await d.sessionFile(), null); // no state folder known yet
+    (launcher as any).stateDirs.set("kit", dir);
+    assert.equal(await d.sessionFile(), session);
+    pane = "w1-9"; // another TUI: not its transcript
+    assert.equal(await d.sessionFile(), null);
   });
 });

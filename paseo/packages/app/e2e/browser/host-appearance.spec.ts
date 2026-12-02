@@ -1,4 +1,4 @@
-import { expect, test as base } from "../support/fixtures";
+import { test as base } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import {
   addConnectedHostAndReload,
@@ -21,7 +21,7 @@ import {
 } from "../support/helpers/isolated-host-daemon";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { getServerId } from "../support/helpers/server-id";
-import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { switchWorkspace } from "../support/helpers/workspace-ui";
 
 const PRIMARY_HOST_LABEL = "Primary Host";
 const SECONDARY_HOST_LABEL = "Secondary Host";
@@ -33,9 +33,8 @@ interface TwoHostSidebar {
   secondaryWorkspaceId: string;
 }
 
-// The host badge only appears once the visible sidebar spans more than one host, and that count
-// runs over visible projects — so an offline host with no workspaces will not raise it. Two real
-// daemons, each with a seeded workspace, is the minimum shape that exercises the feature.
+// Two real daemons, each with a seeded workspace, give the header two hosts to tell apart and a
+// workspace on each to show its badge in.
 const test = base.extend<{ twoHostSidebar: TwoHostSidebar }>({
   twoHostSidebar: async ({ page }, provide) => {
     const secondaryHost: IsolatedHostDaemon = await startIsolatedHostDaemon(
@@ -66,7 +65,13 @@ const test = base.extend<{ twoHostSidebar: TwoHostSidebar }>({
         serverId: secondaryHost.serverId,
         endpoint: `localhost:${secondaryHost.port}`,
       });
-      await waitForSidebarHydration(page);
+      // Settings' back control returns to this workspace, so the badge stays in view.
+      await switchWorkspace({
+        page,
+        serverId: secondaryHost.serverId,
+        workspaceId: secondary.workspaceId,
+        name: "Secondary workspace",
+      });
 
       await provide({
         primaryServerId: getServerId(),
@@ -94,28 +99,15 @@ test("customizes a host badge and preserves its appearance after reload", async 
   };
   const hostName = "Developer MacBook Pro.local";
 
-  await test.step("rename the host and use its available sidebar width", async () => {
+  await test.step("rename the host", async () => {
     await expectHostBadgeName(page, { ...badge, hostName: SECONDARY_HOST_LABEL });
     await openHostAppearanceSettings(page, badge.serverId);
     await renameHostFromSettings(page, hostName);
     await leaveHostAppearanceSettings(page);
     await expectHostBadgeName(page, { ...badge, hostName });
-
-    const row = page.getByTestId(`sidebar-workspace-row-${badge.serverId}:${badge.workspaceId}`);
-    const hostBadge = row.getByTestId(`host-badge-${badge.serverId}`);
-    const [badgeBox, rowBox] = await Promise.all([hostBadge.boundingBox(), row.boundingBox()]);
-    expect(badgeBox).not.toBeNull();
-    expect(rowBox).not.toBeNull();
-    expect(badgeBox!.width).toBeGreaterThan(96);
-    expect(badgeBox!.x + badgeBox!.width).toBeLessThanOrEqual(rowBox!.x + rowBox!.width);
-    const widths = await hostBadge.getByText(hostName, { exact: true }).evaluate((label) => ({
-      client: label.clientWidth,
-      content: label.scrollWidth,
-    }));
-    expect(widths.content).toBeLessThanOrEqual(widths.client);
   });
 
-  await test.step("preview a color and apply it to the sidebar badge", async () => {
+  await test.step("preview a color and apply it to the header badge", async () => {
     await openHostAppearanceSettings(page, badge.serverId);
     await chooseHostColor(page, "Teal");
     await expectHostAppearancePreview(page, { serverId: badge.serverId, hostName, color: "teal" });
@@ -129,7 +121,6 @@ test("customizes a host badge and preserves its appearance after reload", async 
     await leaveHostAppearanceSettings(page);
     await expectHostBadgeIconOnly(page, { ...badge, hostName });
     await reloadPreservingHostRegistry(page);
-    await waitForSidebarHydration(page);
     await expectHostBadgeIconOnly(page, { ...badge, hostName });
   });
 
@@ -138,9 +129,13 @@ test("customizes a host badge and preserves its appearance after reload", async 
     await chooseHostBadgeDisplay(page, "Hidden");
     await leaveHostAppearanceSettings(page);
     await expectNoHostBadge(page, { ...badge, hostName });
-    await expectHostBadgeName(page, {
+    await switchWorkspace({
+      page,
       serverId: twoHostSidebar.primaryServerId,
       workspaceId: twoHostSidebar.primaryWorkspaceId,
+    });
+    await expectHostBadgeName(page, {
+      serverId: twoHostSidebar.primaryServerId,
       hostName: PRIMARY_HOST_LABEL,
     });
   });

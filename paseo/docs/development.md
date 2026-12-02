@@ -21,7 +21,9 @@ Root checkout dev is intentionally split across terminals:
 
 Desktop dev launches its desktop-managed daemon with `PASEO_NODE_ENV=development`,
 so development-only providers such as Mock Load Test are available. Packaged
-desktop launches always force the daemon to production mode.
+desktop launches always force the daemon to production mode. Test daemons set
+`PASEO_MOCK_PROVIDERS=1` instead, which offers the same providers without claiming
+a development runtime.
 
 The web and desktop dev launchers pass the current Git branch to Metro as
 `EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL`. The expanded desktop sidebar shows it in

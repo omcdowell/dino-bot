@@ -403,3 +403,112 @@ describe("dictation stream parked between sockets (shared registry)", () => {
     }
   });
 });
+
+describe("dictation retried after its transcript was sent (idempotent on dictationId)", () => {
+  function session() {
+    const provider = new FakeProvider();
+    const streams = createDictationStreamRegistry();
+    const make = () => {
+      const emitted: Emitted[] = [];
+      const manager = new DictationStreamManager({
+        logger: pino({ level: "silent" }),
+        emit: (msg) => emitted.push(msg as Emitted),
+        sessionId: "s1",
+        stt: provider,
+        autoCommitSeconds: 0,
+        streams,
+      });
+      const finals = () =>
+        emitted.filter((m) => m.type === "dictation_stream_final").map((m) => m.payload);
+      const errors = () => emitted.filter((m) => m.type === "dictation_stream_error");
+      return { manager, emitted, finals, errors };
+    };
+    return { provider, make };
+  }
+  const chunk = (manager: DictationStreamManager, seq: number) =>
+    manager.handleChunk({
+      dictationId: "d1",
+      seq,
+      audioBase64: pcmChunk(900 + seq),
+      format: DICTATION_PCM_FORMAT,
+    });
+  const transcribe = async (stt: FakeSession, text: string) => {
+    stt.emit("committed", { segmentId: "s", previousSegmentId: null });
+    stt.emit("transcript", { segmentId: "s", transcript: text, isFinal: true });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  };
+
+  it("hands the transcript made while the stream was parked to the resuming socket", async () => {
+    const { provider, make } = session();
+    const first = make();
+    await first.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    await chunk(first.manager, 0);
+    await chunk(first.manager, 1);
+    await first.manager.handleFinish("d1", 1);
+    first.manager.cleanupAll(); // socket gone while the speech worker transcribes
+    await transcribe(provider.sessions[0]!, "kept text");
+    expect(first.finals()).toEqual([]);
+
+    const second = make();
+    await second.manager.handleStart("d1", DICTATION_PCM_FORMAT, { resume: true });
+    expect(second.emitted.map((m) => m.payload)).toEqual([
+      { dictationId: "d1", ackSeq: 1, resumed: true },
+    ]);
+    await second.manager.handleFinish("d1", 1);
+    expect(second.finals()).toEqual([{ dictationId: "d1", text: "kept text" }]);
+    expect(second.errors()).toEqual([]);
+    expect(provider.sessions).toHaveLength(1);
+  });
+
+  it("answers a repeated finish with the same transcript, without transcribing again", async () => {
+    const { provider, make } = session();
+    const socket = make();
+    await socket.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    await chunk(socket.manager, 0);
+    await socket.manager.handleFinish("d1", 0);
+    await transcribe(provider.sessions[0]!, "once");
+
+    // The client lost the final with its socket and retries on the same dictationId.
+    const retry = make();
+    await retry.manager.handleStart("d1", DICTATION_PCM_FORMAT, { resume: true });
+    await chunk(retry.manager, 0);
+    await retry.manager.handleFinish("d1", 0);
+    expect(retry.finals()).toEqual([{ dictationId: "d1", text: "once" }]);
+    expect(
+      retry.emitted.filter((m) => m.type === "dictation_stream_ack").map((m) => m.payload),
+    ).toEqual([
+      { dictationId: "d1", ackSeq: 0, resumed: true },
+      { dictationId: "d1", ackSeq: 0 },
+    ]);
+    expect(retry.errors()).toEqual([]);
+    expect(provider.sessions).toHaveLength(1);
+  });
+
+  it("forgets the transcript on a fresh start of the same id", async () => {
+    const { provider, make } = session();
+    const socket = make();
+    await socket.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    await chunk(socket.manager, 0);
+    await socket.manager.handleFinish("d1", 0);
+    await transcribe(provider.sessions[0]!, "old");
+
+    await socket.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    expect(socket.emitted.at(-1)!.payload).toEqual({ dictationId: "d1", ackSeq: -1 });
+    expect(provider.sessions).toHaveLength(2);
+  });
+
+  it("does not answer a finish for different audio with the old transcript", async () => {
+    const { provider, make } = session();
+    const socket = make();
+    await socket.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    await chunk(socket.manager, 0);
+    await socket.manager.handleFinish("d1", 0);
+    await transcribe(provider.sessions[0]!, "short");
+
+    await socket.manager.handleFinish("d1", 3);
+    expect(socket.finals()).toEqual([{ dictationId: "d1", text: "short" }]);
+    expect(socket.errors().map((m) => m.payload)).toEqual([
+      { dictationId: "d1", error: "Dictation stream not started", retryable: true },
+    ]);
+  });
+});

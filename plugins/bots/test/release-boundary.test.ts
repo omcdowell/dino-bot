@@ -44,6 +44,7 @@ test("settings: values are read; bad ones fall back one key at a time; relative 
     workerEngine: null,
     compactorRunner: null,
     herdr: { session: null },
+    workerNotify: true,
     rooms: { fullTools: false },
     extensions: ["/home/u/bots/addon/index.ts", "/abs/x.ts"],
     addons: {},
@@ -183,6 +184,32 @@ test("herdr instance: starts its own server once when not running, then hands bo
   assert.equal(await users.ready(), null);
 });
 
+test("herdr instance: managed by a service (PASEO_BOTS_HERDR_MANAGED=1) never starts a server; waits for the service's", async () => {
+  let running = false;
+  const calls: string[] = [];
+  const inst = new HerdrInstance("paseo-bots", {
+    env: { PASEO_BOTS_HERDR_MANAGED: "1", PATH: "/bin" },
+    run: async (_bin, args) => {
+      calls.push(args.join(" "));
+      return JSON.stringify({ sessions: running ? [{ name: "paseo-bots", running: true, socket_path: "/b.sock" }] : [] });
+    },
+    start: () => {
+      throw new Error("a managed instance must not start herdr server (the unit owns it)");
+    },
+    sleep: async () => {},
+  });
+  assert.equal(inst.managed, true);
+  // The service's server is not up yet: nothing started, no socket handed out, asked again next time.
+  assert.equal(await inst.ready(), null);
+  assert.deepEqual(await inst.agentEnv(), { HERDR_SESSION: "paseo-bots" });
+  running = true; // the unit's server came up
+  assert.deepEqual(await inst.agentEnv(), { HERDR_SESSION: "paseo-bots", HERDR_SOCKET_PATH: "/b.sock" });
+  assert.deepEqual(calls, ["session list --json", "session list --json", "session list --json"]);
+  // Any other value (or none) keeps the on-demand start for plain Paseo / no service manager.
+  assert.equal(new HerdrInstance("paseo-bots", { env: { PASEO_BOTS_HERDR_MANAGED: "0" } }).managed, false);
+  assert.equal(new HerdrInstance("paseo-bots", { env: {} }).managed, false);
+});
+
 test("sign-in options: API keys, Codex, Copilot, OpenRouter, Claude login labelled extra usage; nothing private", async () => {
   const { SIGN_IN_OPTIONS } = await import("../shared/sign-in");
   const providers = new Set(SIGN_IN_OPTIONS.map((o) => o.provider));
@@ -202,6 +229,12 @@ test("sign-in options: API keys, Codex, Copilot, OpenRouter, Claude login labell
   // Private provider names are not written in this repo: the same patterns as the installer's
   // tarball guard (DINOBOT_PRIVATE_GUARD, or ~/.config/dinobot/private-guard.txt), when present.
   for (const p of privateGuardPatterns()) assert.doesNotMatch(JSON.stringify(SIGN_IN_OPTIONS), new RegExp(p, "i"));
+});
+
+test("worker notifier: on by default; off only with workerNotify exactly false", () => {
+  assert.equal(DEFAULT_SETTINGS.workerNotify, true);
+  assert.equal(parseSettings({ workerNotify: false }).workerNotify, false);
+  for (const workerNotify of [undefined, null, true, "no", 0]) assert.equal(parseSettings({ workerNotify }).workerNotify, true, String(workerNotify));
 });
 
 test("group chats: read-only lookups (A) by default; rooms.fullTools true only when exactly true (B)", () => {

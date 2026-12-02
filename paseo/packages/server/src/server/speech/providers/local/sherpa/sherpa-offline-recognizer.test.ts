@@ -218,6 +218,25 @@ describe("SherpaOfflineRecognizerEngine decode routing", () => {
     expect(created[0]?.decoded).toEqual([short]);
   });
 
+  it("by default keeps at most 180 s on the GPU (239 s ran out of memory on a 6 GB card)", () => {
+    const { created, OfflineRecognizer } = fakeSherpa();
+    const engine = new SherpaOfflineRecognizerEngine(
+      { model: modelFiles("fp32"), cpuFallbackModel: modelFiles("int8"), provider: "cuda" },
+      pino({ level: "silent" }),
+      { OfflineRecognizer },
+    );
+    expect(engine.maxCudaAudioSeconds).toBe(180);
+    const atCap = engine.createStream();
+    engine.acceptWaveform(atCap, 16000, new Float32Array(16000 * 180));
+    engine.decode(atCap);
+    expect(created).toHaveLength(1);
+    const over = engine.createStream();
+    engine.acceptWaveform(over, 16000, new Float32Array(16000 * 200));
+    engine.decode(over);
+    expect(created).toHaveLength(2);
+    expect(created[1]).toMatchObject({ provider: "cpu" });
+  });
+
   it("never routes to a fallback on cpu", () => {
     const cpuModel = modelFiles("int8");
     const { created, OfflineRecognizer } = fakeSherpa();

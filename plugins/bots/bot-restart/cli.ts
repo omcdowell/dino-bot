@@ -20,6 +20,12 @@ once, checks DinoBot is back, prints one JSON line and appends it to the log.
   bot-restart plugin [bots|apns]     reload a plugin (default bots)
   bot-restart agents all|<bot>...    reload bots' agents: all OptChat bots, or named ones (name, id or short id);
                                      named: waits only for those bots, all: for every bot
+  bot-restart wait-idle              only wait (as for daemon) until no bot is mid-turn; restarts nothing.
+                                     \`dinobot update\` runs it before it restarts the daemon
+
+Mid-turn: a Paseo agent \`running\`, or a Claude Code TUI (herdr cc-*) \`working\` or \`blocked\` (a turn waiting on
+a prompt in its terminal). \`idle\`, \`error\`, \`initializing\`, \`closed\` and herdr's \`idle\`, \`done\`, \`unknown\`
+are not: no turn of theirs can be cut off.
 
 Options:
   --dry-run          say what it would do and who is busy now; do nothing
@@ -30,7 +36,7 @@ Options:
 
 Log: $XDG_STATE_HOME/bot-restart/log.jsonl (default ~/.local/state/bot-restart/log.jsonl).
 Exit 0 done, 1 action or check failed, 2 usage, 3 refused (bot session), 4 another run holds the lock,
-5 timed out waiting for idle.`;
+5 timed out waiting for idle (wait-idle: still busy).`;
 
 export type Exec = (cmd: string, args: string[]) => { code: number; stdout: string; stderr: string };
 
@@ -70,7 +76,20 @@ function herdrAgent(deps: Deps, name: string): HerdrAgent | null {
     return null;
   }
 }
-type Action = { kind: "daemon"; unit: string; manager: "systemd" | "launchd" } | { kind: "plugin"; name: string } | { kind: "agents"; agents: Agent[]; all: boolean };
+type Action =
+  | { kind: "daemon"; unit: string; manager: "systemd" | "launchd" }
+  | { kind: "plugin"; name: string }
+  | { kind: "agents"; agents: Agent[]; all: boolean }
+  | { kind: "wait" };
+
+/**
+ * The one definition of mid-turn (bot-restart and `dinobot update` both wait on it). A Paseo agent only while
+ * `running`: `error` (a failed turn, already over), `initializing`, `idle` and `closed` have no turn to cut off; an
+ * errored bot used to block every daemon restart for the whole timeout. A Claude Code TUI while `working`, or
+ * `blocked` (its turn waits on a prompt in the terminal and goes on once answered); `idle`, `done` and `unknown` not.
+ */
+export const BUSY_AGENT = new Set(["running"]);
+export const BUSY_TUI = new Set(["working", "blocked"]);
 
 class Fail extends Error {
   readonly code: number;
@@ -149,7 +168,7 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     return 0;
   }
   const [verb, ...rest] = positionals;
-  if (!verb || !["daemon", "plugin", "agents"].includes(verb)) throw new Fail(2, verb ? `unknown action: ${verb}` : "no action");
+  if (!verb || !["daemon", "plugin", "agents", "wait-idle"].includes(verb)) throw new Fail(2, verb ? `unknown action: ${verb}` : "no action");
   const timeoutS = seconds(opt.timeout, 20 * 60);
   const gapS = seconds(opt.gap, 15);
 
@@ -174,11 +193,16 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
   const started = deps.now().getTime();
   try {
     const forced = opt.now === true;
-    const waited = forced ? { ok: true, ...busyNow(action, deps) } : await waitIdle(action, deps, timeoutS * 1000, gapS * 1000);
+    const onWait = action.kind === "wait" ? (busy: string[]) => deps.err(`bot-restart: waiting until no bot is mid-turn; busy now: ${busy.join(", ")}`) : undefined;
+    const waited = forced ? { ok: true, ...busyNow(action, deps) } : await waitIdle(action, deps, timeoutS * 1000, gapS * 1000, onWait);
     if (!waited.ok) {
       const result = { ok: false, action: plan, error: `timed out after ${timeoutS}s; still busy: ${waited.busy.join(", ")}; nothing done` };
       finish(result, deps, started);
       return 5;
+    }
+    if (action.kind === "wait") {
+      finish({ ok: true, action: plan, ccState: waited.cc }, deps, started);
+      return 0;
     }
     const acted = act(action, deps);
     if (!acted.ok) {
@@ -245,6 +269,10 @@ function agents(deps: Deps): Agent[] {
 }
 
 function resolveAction(verb: string, rest: string[], service: string | undefined, deps: Deps): Action {
+  if (verb === "wait-idle") {
+    if (rest.length) throw new Fail(2, "wait-idle takes no names");
+    return { kind: "wait" };
+  }
   if (verb === "plugin") {
     if (rest.length > 1) throw new Fail(2, "plugin takes one name");
     const name = rest[0] ?? "bots";
@@ -287,6 +315,7 @@ function resolveAction(verb: string, rest: string[], service: string | undefined
 }
 
 function describe(a: Action, deps: Deps): string {
+  if (a.kind === "wait") return "wait until no bot is mid-turn (nothing restarted)";
   if (a.kind === "daemon") return a.manager === "systemd" ? `systemctl --user restart ${a.unit}` : `launchctl kickstart -k gui/<uid>/${a.unit}`;
   if (a.kind === "plugin") return `paseo plugin reload ${a.name}`;
   return (
@@ -304,7 +333,8 @@ function describe(a: Action, deps: Deps): string {
 
 /**
  * Who is mid-turn: bot agents (OptChat providers, Claude Code bots included) not idle, and cc-* TUIs in herdr not idle;
- * for a daemon restart also any other agent running. For named agents (`agents <bot>…`) only those bots count.
+ * for a daemon restart (and wait-idle) also any other agent running. For named agents (`agents <bot>…`) only those bots
+ * count. Mid-turn: BUSY_AGENT, BUSY_TUI.
  */
 function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
   const named = action.kind === "agents" && !action.all ? action.agents : null;
@@ -314,8 +344,8 @@ function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
     for (const a of agents(deps)) {
       if (named && !named.some((n) => n.id === a.id)) continue;
       const bot = BOT_PROVIDER.test(a.provider ?? "");
-      if ((bot || named) && a.status !== "idle") busy.push(`${a.name ?? a.id}(${a.status})`);
-      else if (!bot && action.kind === "daemon" && a.status === "running") busy.push(`${a.name ?? a.id}(${a.status})`);
+      if (!BUSY_AGENT.has(a.status ?? "")) continue;
+      if (bot || named || action.kind === "daemon" || action.kind === "wait") busy.push(`${a.name ?? a.id}(${a.status})`);
     }
   } catch (error) {
     busy.push(`paseo ls failed: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}`);
@@ -325,7 +355,7 @@ function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
     const list = json(deps, "herdr", ["agent", "list"]) as { result?: { agents?: Array<{ name?: string; agent_status?: string }> } };
     for (const a of list.result?.agents ?? []) {
       if (!a.name?.startsWith("cc-") || (ccNames && !ccNames.has(a.name))) continue;
-      if (a.agent_status !== "idle" && a.agent_status !== "done") busy.push(`${a.name}(${a.agent_status})`);
+      if (BUSY_TUI.has(a.agent_status ?? "")) busy.push(`${a.name}(${a.agent_status})`);
     }
   } catch {
     cc = "unknown (herdr not readable; Claude Code bots counted by their Paseo status only)";
@@ -333,11 +363,16 @@ function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
   return { busy, cc };
 }
 
-async function waitIdle(action: Action, deps: Deps, timeoutMs: number, gapMs: number): Promise<{ ok: boolean; busy: string[]; cc: string }> {
+async function waitIdle(action: Action, deps: Deps, timeoutMs: number, gapMs: number, onWait?: (busy: string[]) => void): Promise<{ ok: boolean; busy: string[]; cc: string }> {
   const deadline = deps.now().getTime() + timeoutMs;
   let last = { busy: [] as string[], cc: "" };
+  let said = "";
   for (;;) {
     last = busyNow(action, deps);
+    if (onWait && last.busy.length && last.busy.join(", ") !== said) {
+      onWait(last.busy);
+      said = last.busy.join(", ");
+    }
     if (!last.busy.length) {
       await deps.sleep(gapMs);
       last = busyNow(action, deps);
@@ -366,6 +401,7 @@ function act(action: Action, deps: Deps): { ok: true; before: string; cc?: CcClo
     const e = step("paseo", ["plugin", "reload", action.name]);
     return e ? { ok: false, error: e } : { ok: true, before: "" };
   }
+  if (action.kind === "wait") return { ok: true, before: "" };
   // A Claude Code bot: close its TUI's herdr tab first, then reload the agent. Paseo's reload alone keeps the running
   // TUI (the provider's launcher only starts one when none runs), so the bot would keep its old mods, hooks and
   // settings. Closed first, the reload's session.open (or the next message) starts a fresh TUI through start-bot.sh.
@@ -397,6 +433,7 @@ function ccNote(cc: CcClosed[]): string {
 }
 
 async function verify(action: Action, before: string, deps: Deps, cc: CcClosed[] = []): Promise<{ ok: boolean; detail: string }> {
+  if (action.kind === "wait") return { ok: true, detail: "nothing to check" };
   let detail = "";
   for (let i = 0; i < 30; i++) {
     if (i) await deps.sleep(2000);

@@ -1,5 +1,6 @@
 import { expect, type Locator, type Page } from "@playwright/test";
 import { daemonWsRoutePattern } from "./daemon-port";
+import { connectPlainJson } from "./plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
 
@@ -46,7 +47,7 @@ function parseSessionMessage(message: WebSocketMessage): Record<string, unknown>
 
 export async function delayDirectorySuggestionResponses(page: Page, delayMs = 400): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const sessionMessage = parseSessionMessage(message);
@@ -61,7 +62,7 @@ export async function delayDirectorySuggestionResponses(page: Page, delayMs = 40
 
 export async function failDirectorySuggestionRequests(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       const sessionMessage = parseSessionMessage(message);
       if (sessionMessage?.type === "directory_suggestions_request") {

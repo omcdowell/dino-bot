@@ -4,13 +4,16 @@
  */
 import { execFileSync } from "node:child_process";
 import { parseArgs } from "node:util";
+import { exitAfterFlush } from "../server/cli-exit.ts";
 import {
+  LAUNCH_ID_RE,
+  SESSION_ID_RE,
   WORKER_RE,
   appendRegistry,
   defaultRegistryPath,
   defaultWorkersRoot,
   herdrCli,
-  lastReportAt,
+  lastReport,
   latestLaunches,
   readRegistry,
   resolveWorker,
@@ -24,11 +27,15 @@ Record herdr workers a bot launches, so its sidebar row shows "waiting for worke
 worker is busy in herdr and until it reports (bot-dm --kind report) and goes idle, goes idle
 without reporting, or its pane closes. A worker that reported mid-job and works again counts again.
 
-  bot-worker add <name> [--pane <id>] [--bot <bot>] [--session <file>]
+  bot-worker add <name> [--pane <id>] [--bot <bot>] [--session <file>] [--launch-id <id>]
+                 [--since <iso time>] [--engine pi|cc] [--session-id <id>]
       Run by the bot right after \`herdr agent start <name> …\` and the first prompt. The launcher
       is the caller's PASEO_AGENT_ID; outside a Paseo agent, give --bot. --pane defaults to the
       pane herdr reports for <name>. --session: the worker's session file (absolute path; launch.sh
       gives the Claude Code transcript, which herdr does not report), read to tell a stall.
+      --launch-id and --since (launch.sh): an id for this launch and when it started, taken before
+      \`herdr agent start\`, so an error on the very first turn still counts as this launch's.
+      --engine and --session-id: what resuming the worker needs.
   bot-worker done <name>      stop counting <name> (e.g. the bot no longer waits on it); also
                               clears a "stalled" worker (stopped on an error without reporting)
   bot-worker list [--all]     workers in the registry and their state: running, blocked, stalled
@@ -75,6 +82,10 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
       pane: { type: "string" },
       bot: { type: "string" },
       session: { type: "string" },
+      "launch-id": { type: "string" },
+      since: { type: "string" },
+      engine: { type: "string" },
+      "session-id": { type: "string" },
       all: { type: "boolean" },
       help: { type: "boolean", short: "h" },
     },
@@ -101,7 +112,29 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     if (pane !== null && !PANE_RE.test(pane)) throw new UsageError(`bad pane id: ${pane}`);
     const session = opt.session || null;
     if (session !== null && !session.startsWith("/")) throw new UsageError(`--session must be an absolute path: ${session}`);
-    const record = { v: 1 as const, type: "launch" as const, ts, worker: name, pane, agent, bot, ...(session ? { session } : {}) };
+    const id = opt["launch-id"] ?? null;
+    if (id !== null && !LAUNCH_ID_RE.test(id)) throw new UsageError(`bad launch id: ${id}`);
+    const since = opt.since ?? null;
+    if (since !== null && (!/^\d{4}-\d\d-\d\dT/.test(since) || Number.isNaN(Date.parse(since)))) throw new UsageError(`--since must be an ISO time: ${since}`);
+    if (since !== null && Date.parse(since) > Date.parse(ts)) throw new UsageError(`--since is after now: ${since}`);
+    const engine = opt.engine ?? null;
+    if (engine !== null && engine !== "pi" && engine !== "cc") throw new UsageError("--engine must be pi or cc");
+    const sessionId = opt["session-id"] ?? null;
+    if (sessionId !== null && !SESSION_ID_RE.test(sessionId)) throw new UsageError(`bad session id: ${sessionId}`);
+    const record = {
+      v: 1 as const,
+      type: "launch" as const,
+      ts,
+      worker: name,
+      pane,
+      agent,
+      bot,
+      ...(session ? { session } : {}),
+      ...(id ? { id } : {}),
+      ...(since ? { since: new Date(since).toISOString() } : {}),
+      ...(engine ? { engine: engine as "pi" | "cc" } : {}),
+      ...(sessionId ? { sessionId } : {}),
+    };
     appendRegistry(registry, record);
     deps.out(JSON.stringify({ ok: true, ...record, ...(pane ? {} : { warning: "no herdr pane found; matched by name only" }) }));
     return 0;
@@ -120,8 +153,8 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     const readError = deps.readError ?? sessionErrorReader;
     const rows = [];
     for (const { launch, doneAt } of latestLaunches(await readRegistry(registry))) {
-      const reportAt = await lastReportAt(workersRoot, launch.worker).catch(() => null);
-      const view = await resolveWorker(launch, { now, doneAt, reportAt, agents, readError });
+      const report = await lastReport(workersRoot, launch.worker).catch(() => null);
+      const view = await resolveWorker(launch, { now, doneAt, reportAt: report?.at ?? null, reportStatus: report?.status ?? null, agents, readError });
       if (opt.all || view.state !== "finished") rows.push({ ...view, agent: launch.agent ?? null, bot: launch.bot ?? null });
     }
     deps.out(JSON.stringify({ ok: true, herdr: agents ? "ok" : "unavailable", workers: rows }));
@@ -155,5 +188,5 @@ export async function main(): Promise<never> {
     listHerdr: herdrCli(env),
     readError: herdrErrorReader(env),
   });
-  process.exit(exit);
+  return exitAfterFlush(exit);
 }

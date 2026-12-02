@@ -57,6 +57,10 @@ export const DmPartySchema = z
   .refine((s) => BOT_NAME_RE.test(s) || WORKER_NAME_RE.test(s), "not a bot name, user or worker:<name>");
 const IsoTs = z.iso.datetime({ offset: false });
 
+/** Status of a worker report (bot-dm --kind report --status): done (default) or blocked. */
+export const REPORT_STATUSES = ["done", "blocked"] as const;
+export type ReportStatus = (typeof REPORT_STATUSES)[number];
+
 export const DmMessageSchema = z.object({
   v: z.literal(DM_SCHEMA_VERSION),
   type: z.literal("message"),
@@ -81,6 +85,8 @@ export const DmMessageSchema = z.object({
   to_agent_id: z.string().nullable(),
   /** Writer name and version, e.g. "bot-dm/1". */
   origin: z.string(),
+  /** Worker reports only (bot-dm --status): "blocked" = it is stuck and waiting for its bot; else "done". */
+  report_status: z.enum(REPORT_STATUSES).optional(),
 });
 export type DmMessage = z.infer<typeof DmMessageSchema>;
 

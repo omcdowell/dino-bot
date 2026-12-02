@@ -113,6 +113,8 @@ export type LocalSpeechWorkerToParentMessage = LocalSpeechWorkerResponse | Local
 
 export interface LocalSpeechCreateSessionResult {
   requiredSampleRate: number;
+  /** The session cuts its own segments (local dictation blocks). */
+  managesSegments?: boolean;
 }
 
 export interface LocalSpeechTtsResult {

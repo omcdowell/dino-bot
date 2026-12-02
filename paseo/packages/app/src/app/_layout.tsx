@@ -1,6 +1,8 @@
 import "@/styles/unistyles";
 import { noteProvisionalReply, provisionalFromNotification } from "@/timeline/provisional-open";
 import { startOutboxRuntime } from "@/runtime/outbox-runtime";
+import { startDictationRuntime } from "@/runtime/dictation-runtime";
+import { dictationVault } from "@/dictation/dictation-vault";
 import { startNetworkMonitor } from "@/runtime/network-monitor";
 import { getOutboxSender } from "@/composer/outbox/sender";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
@@ -49,6 +51,7 @@ import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 import {
   getIsElectronRuntime,
   HEADER_INNER_HEIGHT,
+  supportsCompactSidebar,
   useIsCompactFormFactor,
 } from "@/constants/layout";
 import {
@@ -95,7 +98,7 @@ import { KeyboardShiftProvider } from "@/keyboard/shift";
 import { useCompactWebViewportZoomLock } from "@/hooks/use-compact-web-viewport-zoom-lock";
 import { useAppSettings } from "@/hooks/use-settings";
 import { useStableEvent } from "@/hooks/use-stable-event";
-import { useOpenAgentListGesture } from "@/mobile-panels/gestures";
+import { useLeftEdgeSwipeGesture } from "@/mobile-panels/gestures";
 import { MobilePanelsProvider, useIsMobilePanelActive } from "@/mobile-panels/provider";
 import {
   KeyboardActionDispatcherProvider,
@@ -401,6 +404,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => startOutboxRuntime(getHostRuntimeStore()), []);
+  useEffect(() => startDictationRuntime(getHostRuntimeStore(), dictationVault, AppState), []);
 
   // Desktop: lid open / unlock reconnects now instead of at the next heartbeat or backoff.
   useEffect(
@@ -586,10 +590,12 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     hasTopLeftWindowControls,
     sidebarControlsEnabled: chromeEnabled && !isWorkspaceFocusModeEnabled,
   });
+  // Phones never mount the sidebar: they have no compact drawer (supportsCompactSidebar).
+  const compactSidebarMounted = chromeEnabled && supportsCompactSidebar();
   const sidebarChrome = (
     <SidebarChrome
-      mounted={isCompactLayout ? chromeEnabled : desktopSidebarMounted}
-      visible={isCompactLayout ? chromeEnabled : desktopSidebarVisible}
+      mounted={isCompactLayout ? compactSidebarMounted : desktopSidebarMounted}
+      visible={isCompactLayout ? compactSidebarMounted : desktopSidebarVisible}
       keyboardShortcutsEnabled={keyboardShortcutsEnabled}
     />
   );
@@ -701,10 +707,10 @@ function MobileGestureWrapper({
   children: ReactNode;
   chromeEnabled: boolean;
 }) {
-  const openGesture = useOpenAgentListGesture(chromeEnabled);
+  const leftEdgeGesture = useLeftEdgeSwipeGesture(chromeEnabled);
 
   return (
-    <GestureDetector gesture={openGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
+    <GestureDetector gesture={leftEdgeGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
       <View collapsable={false} style={layoutStyles.surfaceFill}>
         {children}
       </View>

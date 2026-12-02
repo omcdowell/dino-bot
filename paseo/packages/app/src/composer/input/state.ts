@@ -232,3 +232,34 @@ export async function stopRealtimeVoice(ctx: StopRealtimeVoiceContext): Promise<
 
   await ctx.voice.stopVoice();
 }
+
+export interface VoicePressContext {
+  isRealtimeVoiceForCurrentAgent: boolean;
+  voice: { toggleMute: () => void } | null | undefined;
+  isDictating: boolean;
+  confirmDictation: () => Promise<void> | void;
+  startDictationIfAvailable: () => Promise<void>;
+}
+
+export async function handleVoicePressImpl(ctx: VoicePressContext): Promise<void> {
+  if (ctx.isRealtimeVoiceForCurrentAgent && ctx.voice) {
+    ctx.voice.toggleMute();
+    return;
+  }
+  if (ctx.isDictating) {
+    // Tapping the mic again stops the recording and puts the text in the composer (not sent),
+    // like the confirm button. It used to cancel, which threw away everything said so far.
+    await ctx.confirmDictation();
+    return;
+  }
+  await ctx.startDictationIfAvailable();
+}
+
+/** The host and composer a dictation belongs to; its text comes back to this composer after a remount. */
+export function agentDictationKey(
+  serverId: string | null | undefined,
+  agentId: string | null | undefined,
+): { serverId: string; target: string } {
+  const host = serverId ?? "";
+  return { serverId: host, target: `agent:${host}:${agentId ?? ""}` };
+}

@@ -123,34 +123,6 @@ export async function waitForConnectedHost(
   await expect(host).not.toBeVisible();
 }
 
-export async function openSidebarDisplayPreferences(page: Page): Promise<void> {
-  await page.getByTestId("sidebar-display-preferences-menu").click();
-  await expect(page.getByTestId("sidebar-display-preferences-content")).toBeVisible({
-    timeout: 10_000,
-  });
-}
-
-// Host filters live a page below the display-preferences root, so the filter rows only exist
-// after walking into that branch.
-export async function openSidebarHostFilter(page: Page): Promise<void> {
-  await openSidebarDisplayPreferences(page);
-  await page.getByTestId("sidebar-display-host-filter").click();
-}
-
-// A host's filter row carries a status dot on the left next to its label.
-export async function expectHostFilterRow(page: Page, serverId: string): Promise<void> {
-  await expect(page.getByTestId(`sidebar-host-filter-${serverId}`)).toBeVisible();
-  await expect(page.getByTestId(`sidebar-host-filter-status-${serverId}`)).toBeVisible();
-}
-
-export async function toggleHostFilter(page: Page, serverId: string): Promise<void> {
-  await page.getByTestId(`sidebar-host-filter-${serverId}`).click();
-}
-
-export async function selectAllHostsFilter(page: Page): Promise<void> {
-  await page.getByTestId("sidebar-host-filter-all").click();
-}
-
 export async function openHostAppearanceSettings(page: Page, serverId: string): Promise<void> {
   await openSettings(page);
   await selectSettingsHost(page, serverId);
@@ -190,37 +162,55 @@ export async function chooseHostBadgeDisplay(
   await expect(page.getByRole("button", { name: `Sidebar badge, ${option}` })).toBeVisible();
 }
 
-// The badge is visual-only; the workspace row owns its accessible name. Test IDs keep visual
-// assertions from coupling to that row-level accessibility contract.
+// The fork shows host badges only in the compact workspace header (the sidebar's workspace rows
+// that carried them were deleted in 1bbbca1a7). Badge assertions therefore look at the open
+// workspace's header in a phone-sized viewport, then restore the viewport they found.
+const COMPACT_VIEWPORT = { width: 390, height: 844 };
+
+async function inCompactLayout(page: Page, assertion: () => Promise<void>): Promise<void> {
+  const previous = page.viewportSize();
+  await page.setViewportSize(COMPACT_VIEWPORT);
+  try {
+    await assertion();
+  } finally {
+    if (previous) await page.setViewportSize(previous);
+  }
+}
+
 function hostBadge(page: Page, input: HostBadgeTarget) {
-  return page
-    .getByTestId(`sidebar-workspace-row-${input.serverId}:${input.workspaceId}`)
-    .getByTestId(`host-badge-${input.serverId}`);
+  return page.getByTestId(`host-badge-${input.serverId}`).filter({ visible: true });
 }
 
 interface HostBadgeTarget {
   serverId: string;
-  workspaceId: string;
   hostName: string;
 }
 
 export async function expectHostBadgeName(page: Page, target: HostBadgeTarget): Promise<void> {
-  const badge = hostBadge(page, target);
-  await expect(badge).toBeVisible({ timeout: 15_000 });
-  await expect(badge).toHaveText(target.hostName);
+  await inCompactLayout(page, async () => {
+    const badge = hostBadge(page, target);
+    await expect(badge).toBeVisible({ timeout: 15_000 });
+    await expect(badge).toHaveText(target.hostName);
+  });
 }
 
 export async function expectHostBadgeIconOnly(page: Page, target: HostBadgeTarget): Promise<void> {
-  const badge = hostBadge(page, target);
-  await expect(badge).toBeVisible({ timeout: 15_000 });
-  await expect(badge).not.toHaveText(target.hostName);
-  await expect(
-    page.getByTestId(`sidebar-workspace-row-${target.serverId}:${target.workspaceId}`),
-  ).toHaveAccessibleName(new RegExp(target.hostName));
+  await inCompactLayout(page, async () => {
+    const badge = hostBadge(page, target);
+    await expect(badge).toBeVisible({ timeout: 15_000 });
+    await expect(badge).not.toHaveText(target.hostName);
+  });
 }
 
 export async function expectNoHostBadge(page: Page, target: HostBadgeTarget): Promise<void> {
-  await expect(hostBadge(page, target)).toHaveCount(0, { timeout: 15_000 });
+  await inCompactLayout(page, async () => {
+    await expect(
+      page.getByTestId("workspace-header-subtitle").filter({ visible: true }),
+    ).toBeVisible({
+      timeout: 15_000,
+    });
+    await expect(hostBadge(page, target)).toHaveCount(0, { timeout: 15_000 });
+  });
 }
 
 // The host sits on the meta line as plain secondary text, so its identity colour lives on the
@@ -234,13 +224,15 @@ export async function expectHostBadgeTinted(
   page: Page,
   target: HostBadgeTarget & { color: IdentityColorName },
 ): Promise<void> {
-  const badge = hostBadge(page, target);
-  await expect(badge).toBeVisible({ timeout: 15_000 });
-  await expect(badge).toHaveText(target.hostName);
-  await expect(badge.locator("svg")).toHaveAttribute(
-    "stroke",
-    identityForeground(target.color, "light"),
-  );
+  await inCompactLayout(page, async () => {
+    const badge = hostBadge(page, target);
+    await expect(badge).toBeVisible({ timeout: 15_000 });
+    await expect(badge).toHaveText(target.hostName);
+    await expect(badge.locator("svg")).toHaveAttribute(
+      "stroke",
+      identityForeground(target.color, "light"),
+    );
+  });
 }
 
 export async function expectHostAppearancePreview(

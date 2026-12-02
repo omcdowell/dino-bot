@@ -19,6 +19,8 @@ export interface TranscriptionResult {
 export interface StreamingTranscriptionCommittedEvent {
   segmentId: string;
   previousSegmentId: string | null;
+  /** Committed by the session itself (managesSegments), not in answer to commit(). */
+  auto?: boolean;
 }
 
 export interface StreamingTranscriptionEvent {
@@ -37,6 +39,11 @@ export interface StreamingTranscriptionSession {
    * Callers are responsible for resampling before appending.
    */
   requiredSampleRate: number;
+  /**
+   * True when the session cuts its own segments (emits `committed` with auto: true). The caller
+   * then only calls commit() to end the dictation.
+   */
+  readonly managesSegments?: boolean;
 
   connect(): Promise<void>;
   appendPcm16(pcm16le: Buffer): void;

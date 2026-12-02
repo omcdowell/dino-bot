@@ -73,6 +73,7 @@ import {
   dispatchComposerAgentMessage,
   editQueuedComposerMessage,
   findForgeItemByOption,
+  attachPickedMedia,
   isAttachmentSelectedForForgeItem,
   openComposerAttachment,
   pickAndPersistImages,
@@ -148,7 +149,7 @@ import {
 } from "@/composer/attachments/submit";
 import { composerWorkspaceAttachment } from "@/composer/attachments/workspace";
 import { useWorkspaceAttachmentsForScopes } from "@/attachments/workspace-attachments-store";
-import { droppedItemsToSelectedFiles } from "@/composer/attachments/drop";
+import { droppedItemsToMedia, type DroppedMedia } from "@/composer/attachments/drop";
 import { getFileTypeLabel } from "@/attachments/file-types";
 import { Combobox, ComboboxItem, type ComboboxOption } from "@/components/ui/combobox";
 import {
@@ -1863,20 +1864,22 @@ function ComposerContentImpl({
 
   // Photo library: images and videos. Videos are uploaded to the host as files (Claude models
   // cannot watch video; the bot gets the saved path), images stay images.
+  const attachMedia = useCallback(
+    (media: DroppedMedia) =>
+      attachPickedMedia({
+        ...media,
+        persister: composerImageAttachmentPersister,
+        addImages,
+        uploadFiles: uploadSelectedFiles,
+      }),
+    [addImages, uploadSelectedFiles],
+  );
+
   const handlePickImage = useCallback(async () => {
     const picked = await pickMedia();
     if (!picked) return;
-    if (picked.images.length > 0) {
-      const newImages = await pickAndPersistImages({
-        pickImages: async () => picked.images,
-        persister: composerImageAttachmentPersister,
-      });
-      if (newImages.length > 0) addImages(newImages);
-    }
-    if (picked.videos.length > 0) {
-      await uploadSelectedFiles(picked.videos);
-    }
-  }, [addImages, pickMedia, uploadSelectedFiles]);
+    await attachMedia({ images: picked.images, files: picked.videos });
+  }, [attachMedia, pickMedia]);
 
   const handleTakePhoto = useCallback(async () => {
     const newImages = await pickAndPersistImages({
@@ -1904,24 +1907,24 @@ function ComposerContentImpl({
     }
   }, [client, pickFiles, t, uploadSelectedFiles]);
 
-  const handleGenericFilesDropped = useCallback(
+  // A drop attaches exactly what the + button would: the same images and the same uploads.
+  const handleDroppedItems = useCallback(
     async (items: DroppedItem[]) => {
       try {
-        const files = droppedItemsToSelectedFiles(items);
-        if (files.length === 0) return;
-        if (!client || !isConnected) {
+        const media = await droppedItemsToMedia(items);
+        if (media.files.length > 0 && (!client || !isConnected)) {
           toastErrorRef.current(t("composer.errors.daemonClientDisconnected"));
           return;
         }
-        await uploadSelectedFiles(files);
+        await attachMedia(media);
       } catch (error) {
-        console.error("[Composer] Failed to upload dropped files:", error);
+        console.error("[Composer] Failed to attach dropped files:", error);
         toastErrorRef.current(
           error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
         );
       }
     },
-    [client, isConnected, t, uploadSelectedFiles],
+    [attachMedia, client, isConnected, t],
   );
 
   const handleRemoveAttachment = useCallback(
@@ -2448,8 +2451,7 @@ function ComposerContentImpl({
   // backdrop and rejects the drop atomically, instead of accepting a drop with no feedback.
   useFileDrop(
     {
-      onFiles: addImages,
-      onGenericFiles: handleGenericFilesDropped,
+      onDroppedItems: handleDroppedItems,
       onWorkspaceFile: handleWorkspaceFileDropped,
     },
     { disabled: isSubmitLoadingVisible },

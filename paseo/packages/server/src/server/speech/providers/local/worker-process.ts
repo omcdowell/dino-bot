@@ -251,7 +251,10 @@ async function createSession(
   trackTranscriptionSession(message.sessionId, session);
   await session.connect();
   sessions.set(message.sessionId, session);
-  return { requiredSampleRate: session.requiredSampleRate };
+  return {
+    requiredSampleRate: session.requiredSampleRate,
+    managesSegments: session.managesSegments === true,
+  };
 }
 
 function sendOk(requestId: string, result?: unknown): void {

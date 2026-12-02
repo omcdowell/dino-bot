@@ -646,7 +646,9 @@ export function resolveConfigFromPersisted(
     pluginRegistries: persisted.pluginRegistries,
     pluginRegistryUrl: env.PASEO_PLUGIN_REGISTRY,
     mcpDebug: env.MCP_DEBUG === "1",
-    isDev: resolvePaseoNodeEnv(env) === "development",
+    // PASEO_MOCK_PROVIDERS=1 offers the mock providers to test daemons without claiming a
+    // development runtime the way PASEO_NODE_ENV=development does.
+    isDev: resolvePaseoNodeEnv(env) === "development" || env.PASEO_MOCK_PROVIDERS === "1",
     agentStoragePath: path.join(paseoHome, "agents"),
     staticDir: "public",
     agentClients: {},

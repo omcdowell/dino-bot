@@ -106,6 +106,27 @@ describe("install.sh at a terminal (rich look)", { skip: !TTY }, () => {
   });
 });
 
+// The progress ticker reads the size of a .part that the download renames when it ends. When the
+// rename won the race, dash printed "install.sh: 290: cannot open …part: No such file" mid-screen
+// (a redirect's failure is the shell's, reported before a later 2>/dev/null applies): about 1 run
+// in 20 of the full suite, wider than the window, so the rich-look tests failed. Deterministic here.
+describe("install.sh file sizes: a file that vanished is silent", () => {
+  const sh = readFileSync(SH, "utf8");
+  it("size_of prints the size, or nothing (no shell error) for a file that is gone", () => {
+    const def = sh.match(/^ {2}size_of\(\) \{.*\}$/m)?.[0];
+    assert.ok(def, "size_of() in install.sh");
+    const d = tmp();
+    writeFileSync(join(d, "f.part"), "12345");
+    const r = spawnSync("sh", ["-c", `${def}\nsize_of "$1"; size_of "$2"`, "sh", join(d, "f.part"), join(d, "gone.part")], { encoding: "utf8" });
+    assert.equal(r.stdout, "5\n");
+    assert.equal(r.stderr, "");
+  });
+  it("every size read in install.sh goes through size_of", () => {
+    const raw = sh.split("\n").filter((l) => /wc -c\s*</.test(l) && !/^ {2}size_of\(\)/.test(l));
+    assert.deepEqual(raw, []);
+  });
+});
+
 describe("install.sh piped or TERM=dumb: the plain lines, as before", () => {
   it("piped: no step headers, no colour, no carriage returns", async () => {
     const d = tmp();

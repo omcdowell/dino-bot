@@ -157,6 +157,23 @@ export class DictationStreamSender {
     return this.segments.length;
   }
 
+  /** The captured audio, in seq order (saved by the dictation vault so it outlives the app). */
+  getSegments(): readonly string[] {
+    return this.segments;
+  }
+
+  /**
+   * Put back audio saved by an earlier run of the app. The next start asks the daemon to resume
+   * `dictationId`, so a daemon that already transcribed it answers from its cache.
+   */
+  restoreSegments(segments: readonly string[], dictationId: string): void {
+    if (this.segments.length > 0) {
+      throw new Error("Cannot restore dictation audio over buffered audio");
+    }
+    this.segments = [...segments];
+    this.resumeDictationId = segments.length > 0 ? dictationId : null;
+  }
+
   dispose(): void {
     this.setClient(null);
   }

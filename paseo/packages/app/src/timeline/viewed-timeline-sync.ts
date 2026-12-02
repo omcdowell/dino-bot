@@ -12,6 +12,8 @@ import {
 } from "@/stores/session-store";
 import { useCreateFlowStore } from "@/stores/create-flow-store";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
+import type { AssistantTextDigest } from "@getpaseo/protocol/assistant-text-digest";
+import { findAssistantTextMismatch } from "./assistant-text-check";
 import { getSendingClientMessageIds } from "@/composer/submission/model";
 import {
   getInitDeferred,
@@ -481,6 +483,13 @@ export type ViewedTimelineOwnerPorts = Omit<
 
 export interface ViewedTimelineOwner extends ViewedTimelineSync {
   applyTimelineResponse(payload: TimelineResponsePayload): void;
+  /**
+   * A turn finished: check the reply the app holds against the daemon's digest of the stored
+   * reply. On a mismatch, log it and replace the timeline with a fresh tail. Nothing is shown.
+   * A reply that finished while its chat was hidden is checked once the chat is next shown and
+   * caught up; only the latest digest per agent is kept.
+   */
+  checkAssistantText(agentId: string, digest: AssistantTextDigest): void;
   enqueueStreamEvent(agentId: string, event: AgentStreamReducerEvent): void;
   flushStreamAgent(agentId: string): void;
 }
@@ -493,22 +502,58 @@ export function createViewedTimelineOwner(input: {
   ports: ViewedTimelineOwnerPorts;
 }): ViewedTimelineOwner {
   const forcedTailReplacements = new Set<string>();
+  async function fetchReplacingTail(
+    agentId: string,
+    options?: TimelineFetchOptions,
+  ): Promise<TimelinePageResult> {
+    forcedTailReplacements.add(agentId);
+    try {
+      return await input.ports.fetchLatestTail(agentId, options);
+    } finally {
+      forcedTailReplacements.delete(agentId);
+    }
+  }
   const sync = createViewedTimelineSync({
     ...input.ports,
-    fetchLatestTail: async (agentId, options) => {
-      forcedTailReplacements.add(agentId);
-      try {
-        return await input.ports.fetchLatestTail(agentId, options);
-      } finally {
-        forcedTailReplacements.delete(agentId);
-      }
-    },
+    fetchLatestTail: fetchReplacingTail,
     prepare: (agentId) => input.replica.prepare(agentId),
     readCursor: (agentId) => input.replica.readCursor(agentId) ?? input.ports.readCursor(agentId),
     replaceDemandedAgentIds: input.replaceDemandedAgentIds,
-    onCatchUpEnded: (agentId) =>
-      useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId }),
+    onCatchUpEnded: (agentId) => {
+      useCreateFlowStore.getState().clearByAgent({ serverId: input.serverId, agentId });
+      runPendingCheck(agentId);
+    },
   });
+  const pendingChecks = new Map<string, AssistantTextDigest>();
+  /** Check a held digest once the chat is visible and current. */
+  function runPendingCheck(agentId: string): void {
+    const digest = pendingChecks.get(agentId);
+    if (!digest || !sync.isAgentVisible(agentId)) return;
+    if (sync.getAgentTimelineStatus(agentId) !== "ready") return;
+    if (checkHeldText(agentId, digest)) pendingChecks.delete(agentId);
+  }
+  /** Returns false when the app holds no authoritative history to check yet. */
+  function checkHeldText(agentId: string, digest: AssistantTextDigest): boolean {
+    // Apply any deltas still queued, so the check sees everything that arrived before the turn end.
+    streamQueue.flushAgent(agentId);
+    const session = useSessionStore.getState().sessions[input.serverId];
+    if (!session || session.agentAuthoritativeHistoryApplied.get(agentId) !== true) return false;
+    const items = [
+      ...(session.agentStreamTail.get(agentId) ?? []),
+      ...(session.agentStreamHead.get(agentId) ?? []),
+    ];
+    const mismatch = findAssistantTextMismatch(items, digest);
+    if (!mismatch) return true;
+    console.warn("[Timeline] assistant text differs from the daemon's; refetching", {
+      serverId: input.serverId,
+      agentId,
+      ...mismatch,
+    });
+    fetchReplacingTail(agentId).catch((error: unknown) => {
+      console.warn("[Timeline] assistant text refetch failed", { agentId, error });
+    });
+    return true;
+  }
   const streamQueue = createSessionAgentStreamReducerQueue({
     serverId: input.serverId,
     setAgentStreamState: (...args) => useSessionStore.getState().setAgentStreamState(...args),
@@ -544,14 +589,21 @@ export function createViewedTimelineOwner(input: {
       const before = sync.visibleAgentIds();
       sync.replaceVisibleAgentIds(sourceId, agentIds);
       for (const agentId of before) trimIfHidden(agentId);
+      // A chat shown without a catch-up (already current) is checked now; others when it ends.
+      for (const agentId of agentIds) runPendingCheck(agentId);
     },
     enqueueStreamEvent(agentId, event) {
       streamQueue.enqueue(agentId, event);
+    },
+    checkAssistantText(agentId, digest) {
+      pendingChecks.set(agentId, digest);
+      runPendingCheck(agentId);
     },
     flushStreamAgent(agentId) {
       streamQueue.flushAgent(agentId);
     },
     dispose() {
+      pendingChecks.clear();
       streamQueue.dispose({ flush: true });
       sync.dispose();
     },

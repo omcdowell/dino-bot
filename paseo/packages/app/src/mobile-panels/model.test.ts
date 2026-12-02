@@ -2,10 +2,12 @@ import { describe, expect, it } from "vitest";
 import type { MobilePanelView } from "@/stores/panel-store";
 import {
   canBeginMobilePanelGesture,
+  clampMobilePanelPosition,
   createMobilePanelMotionState,
   getMobilePanelFrame,
   isMobilePanelActive,
   isMobilePanelGestureCurrent,
+  resolveMobilePanelGestureTarget,
   transitionMobilePanel,
   type MobilePanelCommit,
   type MobilePanelEvent,
@@ -276,5 +278,15 @@ describe("mobile panel ownership", () => {
       rightBackdropOpacity: 0.25,
       rightTranslateX: 600,
     });
+  });
+
+  it("keeps a layout without the compact drawer from showing any of it", () => {
+    expect(clampMobilePanelPosition(-0.09, false)).toBe(0);
+    expect(clampMobilePanelPosition(1.4, false)).toBe(1);
+    expect(clampMobilePanelPosition(-0.09, true)).toBe(-0.09);
+    expect(clampMobilePanelPosition(-1.4, true)).toBe(-1);
+    expect(resolveMobilePanelGestureTarget("agent-list", false)).toBe("agent");
+    expect(resolveMobilePanelGestureTarget("agent-list", true)).toBe("agent-list");
+    expect(resolveMobilePanelGestureTarget("file-explorer", false)).toBe("file-explorer");
   });
 });

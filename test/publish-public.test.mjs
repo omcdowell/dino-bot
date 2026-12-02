@@ -82,12 +82,16 @@ function setup() {
   return { dir, src, fake, remote: join(fake, "remote.git") };
 }
 
+// The caller's TAG / PREFLIGHT_DIR must not leak in: build/preflight-release.sh runs this suite
+// with TAG=vX exported, and a TAG makes every --for-real run want a preflight pass and push a tag.
+const { TAG: _tag, PREFLIGHT_DIR: _pf, ...BASE_ENV } = process.env;
+
 function publish(s, args = [], env = {}) {
   return spawnSync("bash", [join(s.src, "build", "publish-public.sh"), ...args], {
     cwd: s.src,
     encoding: "utf8",
     env: {
-      ...process.env, PATH: `${join(s.fake, "bin")}:${process.env.PATH}`, FAKE: s.fake, PUSH_URL: s.remote,
+      ...BASE_ENV, PATH: `${join(s.fake, "bin")}:${process.env.PATH}`, FAKE: s.fake, PUSH_URL: s.remote,
       GITLEAKS: join(s.fake, "bin", "gitleaks"), DINOBOT_PUBLIC_CHECK_LOCAL: "0", DINOBOT_PRIVATE_PATTERNS: join(s.dir, "none"),
       DINOBOT_PUBLIC_CHECK_ALLOW: join(s.dir, "none"), DINOBOT_PRIVATE_GUARD: "zz-private-name", ...env,
     },

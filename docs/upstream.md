@@ -38,9 +38,11 @@ git subtree pull --prefix=paseo --squash https://github.com/getpaseo/paseo.git v
 build/publish-public.sh --dry-run          # public-check, private-guard, gitleaks
 ```
 
-Watch for: `paseo/package.json` `prepare` (lefthook runs only in a standalone paseo checkout) and
-`allowScripts.lefthook: false`. Keep both: inside this repo lefthook's install would overwrite this
-repo's (or a global `core.hooksPath`'s) git hooks.
+Watch for: `paseo/package.json` `prepare` (`scripts/install-git-hooks.mjs`: lefthook installs only
+when paseo is the root of its own checkout, no core.hooksPath points outside it, and neither
+`LEFTHOOK=0` nor `CI` is set) and `allowScripts.lefthook: false`. Keep both if upstream rewrites
+`prepare`: lefthook writes through symlinked hooks, so a global `core.hooksPath` dispatcher gets
+overwritten for every repo on the machine (21 Nov 2026).
 
 `plugins/bots` and `addons/paseo-apns` link `paseo/packages/plugin` (and bots `protocol`) as `file:`
 dependencies, so they typecheck and test against the SDK pulled here (their dist: `npm run

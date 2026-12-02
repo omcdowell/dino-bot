@@ -1,6 +1,7 @@
 import type { Page } from "@playwright/test";
 import type { UsageReportEntry } from "@getpaseo/protocol/messages";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { connectPlainJson } from "./plain-json-socket";
 
 export interface UsageListRequest {
   forceRefresh: boolean;
@@ -135,7 +136,7 @@ export async function installUsageReportsFixture(
   const route =
     options.port === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(`${options.port}`);
   await page.routeWebSocket(route, (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
 
     ws.onMessage((message) => {
       const request = getSessionMessage(message);

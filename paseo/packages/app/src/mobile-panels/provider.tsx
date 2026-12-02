@@ -22,6 +22,7 @@ import {
 } from "react-native-reanimated";
 import { scheduleOnRN, scheduleOnUI } from "react-native-worklets";
 import { isNative } from "@/constants/platform";
+import { supportsCompactSidebar } from "@/constants/layout";
 import {
   usePanelStore,
   type MobilePanelSelection,
@@ -29,9 +30,11 @@ import {
 } from "@/stores/panel-store";
 import {
   canBeginMobilePanelGesture,
+  clampMobilePanelPosition,
   createMobilePanelMotionState,
   getMobilePanelAnchor,
   isMobilePanelGestureCurrent,
+  resolveMobilePanelGestureTarget,
   transitionMobilePanel,
   type MobilePanelCommit,
   type MobilePanelMotionState,
@@ -39,6 +42,7 @@ import {
 } from "./model";
 
 const ANIMATION_DURATION = 220;
+const HAS_COMPACT_SIDEBAR = supportsCompactSidebar();
 const ANIMATION_EASING = Easing.bezier(0.25, 0.1, 0.25, 1);
 
 interface MobilePanelsRuntime {
@@ -187,7 +191,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
       if (!isMobilePanelGestureCurrent(motionState.value, startedRevision)) {
         return false;
       }
-      position.value = Math.max(-1, Math.min(1, nextPosition));
+      position.value = clampMobilePanelPosition(nextPosition, HAS_COMPACT_SIDEBAR);
       return true;
     },
     [motionState, position],
@@ -201,7 +205,7 @@ export function MobilePanelsProvider({ children }: { children: ReactNode }) {
         type: "gesture.finish",
         startedRevision,
         success,
-        target,
+        target: resolveMobilePanelGestureTarget(target, HAS_COMPACT_SIDEBAR),
       });
       if (transition.state === currentState) {
         return null;

@@ -38,7 +38,7 @@ describe("product names (one place)", () => {
     assert.equal(PRODUCT, "DinoBot");
     assert.equal(PRODUCT_ID, p.id);
     assert.match(VERSION, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
-    assert.equal(VERSION, "0.1.17");
+    assert.equal(VERSION, "0.1.18");
     // Self-builders sign the app with their own Apple account: the id is a build setting (5 Nov).
     assert.equal(p.bundleId, undefined);
     assert.doesNotMatch(readFileSync(join(HERE, "lib", "product.json"), "utf8"), /com\.dinobot\./);
@@ -235,9 +235,24 @@ describe("second person on one Mac: own tailscaled (R4)", () => {
     });
   });
   it("freePort probes the daemon's own address too (a port held on one address is skipped)", async () => {
-    const base = 47000 + Math.floor(Math.random() * 1000);
-    const srv = net.createServer();
-    await new Promise((r) => srv.listen(base, "127.0.0.1", r));
+    // A base port held here whose next port is free right now. Below Linux's ephemeral range
+    // (32768+): a random port in 47000-47999 was sometimes taken by another test's connection
+    // (EADDRINUSE, 1 full run in 20). Busy ones are skipped, never assumed free.
+    const bindable = (port, host) =>
+      new Promise((r) => {
+        const s = net.createServer();
+        s.once("error", () => r(false));
+        s.listen(port, host, () => s.close(() => r(true)));
+      });
+    let base, srv;
+    for (let i = 0; i < 50 && !srv; i++) {
+      base = 20000 + Math.floor(Math.random() * 10000);
+      const s = net.createServer();
+      const held = await new Promise((r) => s.once("error", () => r(false)).listen(base, "127.0.0.1", () => r(true)));
+      if (held && (await bindable(base + 1, "127.0.0.1")) && (await bindable(base + 1, "0.0.0.0"))) srv = s;
+      else if (held) await new Promise((r) => s.close(r));
+    }
+    assert.ok(srv, "no free pair of ports in 20000-29999");
     try {
       assert.equal(await freePort(base, ["127.0.0.1", "0.0.0.0"]), base + 1);
       assert.equal(await freePort(base, "127.0.0.1"), base + 1);

@@ -58,6 +58,19 @@ describe("server config", () => {
     expect(loadConfig(paseoHome, { env: {} }).browserToolsEnabled).toBe(true);
   });
 
+  test("offers the mock providers for PASEO_MOCK_PROVIDERS=1 without a development runtime", async () => {
+    const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-mock-providers-"));
+    roots.push(paseoHome);
+    const snapshot = loadPersistedConfig(paseoHome);
+    const resolve = (env: NodeJS.ProcessEnv) =>
+      resolveConfigFromPersisted(paseoHome, snapshot, { env }).isDev;
+
+    expect(resolve({})).toBe(false);
+    expect(resolve({ PASEO_MOCK_PROVIDERS: "0" })).toBe(false);
+    expect(resolve({ PASEO_MOCK_PROVIDERS: "1" })).toBe(true);
+    expect(resolve({ PASEO_NODE_ENV: "development" })).toBe(true);
+  });
+
   test("records mutable and startup launch overrides by persisted leaf", async () => {
     const paseoHome = await mkdtemp(path.join(os.tmpdir(), "paseo-config-overrides-"));
     roots.push(paseoHome);

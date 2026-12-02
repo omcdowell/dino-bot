@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { digestAssistantText } from "@getpaseo/protocol/assistant-text-digest";
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import { AgentManager, type AgentManagerEvent } from "./agent-manager.js";
 import { AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS } from "./agent-stream-coalescer.js";
@@ -1370,6 +1371,74 @@ describe("target coalesced behavior", () => {
       expect(streamEvents[3]).toMatchObject({
         type: "agent_stream",
         event: { type: "turn_completed", provider: "codex", turnId: "turn-1" },
+      });
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  test("turn_completed carries a digest of the whole stored reply", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    try {
+      const { agentId, session } = await createManagedSession(harness);
+      const reply = "…without rebuilding, also\n\nfailed 3/5. 👩‍👩‍👧‍👦";
+      session.pushEvent(reasoning("thinking", "codex", "turn-1"));
+      // Chunks arrive inside one coalescing window; turn_completed must flush them first.
+      for (const piece of [reply.slice(0, 5), reply.slice(5, 23), reply.slice(23)]) {
+        session.pushEvent(
+          timelineEvent(
+            { type: "assistant_message", text: piece, messageId: "a-1-0" },
+            "codex",
+            "turn-1",
+          ),
+        );
+      }
+      session.pushEvent(terminalEvent("turn_completed", "turn-1"));
+      await waitForSessionEventQueue();
+
+      const completed = getStreamEvents(harness.events, agentId).find(
+        (event) => event.type === "agent_stream" && event.event.type === "turn_completed",
+      );
+      expect(completed).toMatchObject({
+        event: { assistantText: { messageId: "a-1-0", ...digestAssistantText(reply) } },
+      });
+    } finally {
+      harness.cleanup();
+    }
+  });
+
+  test("the turn_completed digest covers a reply that tool rows split, from its first row", async () => {
+    vi.useFakeTimers();
+    const harness = createHarness();
+    try {
+      const { agentId, session } = await createManagedSession(harness);
+      const part = (text: string) =>
+        timelineEvent({ type: "assistant_message", text, messageId: "a-1-0" }, "codex", "turn-1");
+      session.pushEvent(part("Reading the file "));
+      session.pushEvent(timelineEvent(toolCall({ status: "running" }), "codex", "turn-1"));
+      await vi.advanceTimersByTimeAsync(100);
+      session.pushEvent(part("now, then "));
+      session.pushEvent(timelineEvent(toolCall({ status: "completed" }), "codex", "turn-1"));
+      await vi.advanceTimersByTimeAsync(100);
+      session.pushEvent(part("done."));
+      session.pushEvent(terminalEvent("turn_completed", "turn-1"));
+      await waitForSessionEventQueue();
+
+      const rows = await harness.manager.getTimelineRows(agentId);
+      const firstReplyRow = rows.find((row) => row.item.type === "assistant_message");
+      const completed = getStreamEvents(harness.events, agentId).find(
+        (event) => event.type === "agent_stream" && event.event.type === "turn_completed",
+      );
+      expect(completed).toMatchObject({
+        event: {
+          assistantText: {
+            messageId: "a-1-0",
+            ...digestAssistantText("Reading the file now, then done."),
+            seqStart: firstReplyRow?.seq,
+            epoch: harness.manager.fetchTimeline(agentId).epoch,
+          },
+        },
       });
     } finally {
       harness.cleanup();

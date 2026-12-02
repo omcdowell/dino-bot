@@ -77,6 +77,21 @@ export function setMobilePanelTarget(
   return { target, revision: selection.revision + 1 };
 }
 
+/**
+ * The store's one way to select a compact panel. A layout without the compact left drawer (phones)
+ * cannot select it: the selection stays as it was.
+ */
+export function selectMobilePanel(
+  selection: MobilePanelSelection,
+  target: MobilePanelView,
+  layout: { hasCompactSidebar: boolean },
+): MobilePanelSelection {
+  if (target === "agent-list" && !layout.hasCompactSidebar) {
+    return selection;
+  }
+  return setMobilePanelTarget(selection, target);
+}
+
 function resolveExplorerTabFromCheckout(
   state: PanelCoreState,
   checkout: ExplorerCheckoutContext,

@@ -58,6 +58,22 @@ So arrival sets a _target_ and the reveal rate is derived from the backlog inste
   through that hook; the web viewport once skipped it and history hosts of a live tool group went
   stale. A new field on `StreamLayoutItem` must be added to `areLayoutItemsEquivalent`, or sharing
   silently stops.
+- **The text the app holds must equal the text the daemon stored.** `turn_completed` carries a digest
+  of the turn's last reply (`assistant-text-digest.ts` in the protocol): every stored row of that
+  message, tool rows skipped, from `seqStart`. The app compares it with what it assembled and, on a
+  mismatch, logs and refetches the tail with nothing shown to the user. A chat hidden at turn end is
+  checked when it is next shown. Place daemon text by row, never by comparing text: assistant items
+  keep `textRows` (the offset where each row starts), and a projected entry splices in at the
+  offset of its first source seq. A store window can begin mid-reply, so an entry may hold only the
+  reply's tail; a `startsWith` test would let that tail replace the whole reply.
+  `text-integrity.fuzz.test.ts` drives the reducer through drops, duplicates, reorders, replays,
+  disconnects, tool rows inside a reply and store windows that begin mid-reply, and checks every
+  visible character survives the Markdown block split. Set `TEXT_INTEGRITY_FUZZ_RUNS` for a longer
+  run or `TEXT_INTEGRITY_FUZZ_SEED` to replay one case.
+- **On iOS a text view lays out every line whatever its frame height.** A non-scrolling `UITextView`
+  sets its container height to its frame and drops a whole last line when the frame comes out a
+  fraction of a point short. The text is in the store and the line's space is left, but its words
+  are gone. The `react-native-uitextview` patch gives it a container that never takes a finite height.
 
 ## Measuring
 

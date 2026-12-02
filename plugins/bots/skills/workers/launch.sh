@@ -39,7 +39,7 @@
 # (worker-skills.txt next to this script: folders next to this skill's folder) plus
 # WORKER_SKILLS: not the bot's skills, not the user's global ones, not this one.
 #   WORKER_COMPACT_EXT  pi extension that caps the worker's context (default
-#                 ~/.agents/pi-extensions/worker-compact-cap.ts; loaded only when the file exists;
+#                 worker-compact-cap.ts next to this script; loaded only when the file exists;
 #                 empty: none)
 #   PI_WORKER_COMPACT_AT  that extension's cap in tokens for this one worker (its own default
 #                 otherwise); set in the worker's pane, as an env prefix on pi would not reach it
@@ -111,6 +111,14 @@ if herdr agent get "$NAME" >/dev/null 2>&1; then
   fail "a live worker is already named $NAME; pick another name"
 fi
 
+# This launch's id and start time, taken before the engine starts and given to bot-worker add
+# (--launch-id, --since): the registry record is written only after the first prompt arrived, and a
+# first turn can fail before that (bad login, wrong model, no credit); its error must still count.
+read -r LAUNCH_SINCE LAUNCH_RAND <<EOF_LAUNCH
+$(node -e 'process.stdout.write(new Date().toISOString()+" "+require("crypto").randomBytes(5).toString("hex"))')
+EOF_LAUNCH
+LAUNCH_ID="$NAME-$LAUNCH_RAND"
+
 # Workspace per project: reuse the one labelled $PROJECT, else create it and use its first tab.
 WS=$(herdr workspace list | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{const w=(JSON.parse(s).result?.workspaces??[]).find((x)=>x.label===process.argv[1]);process.stdout.write(w?w.workspace_id:"")})' "$PROJECT")
 if [ -n "$WS" ]; then
@@ -144,7 +152,7 @@ if [ -n "${PI_WORKER_COMPACT_AT:-}" ]; then
   sleep 1
 fi
 set -- --no-skills --session-id "$SESSION_ID" --name "$NAME"
-COMPACT_EXT=${WORKER_COMPACT_EXT-$HOME/.agents/pi-extensions/worker-compact-cap.ts}
+COMPACT_EXT=${WORKER_COMPACT_EXT-$(cd "$(dirname "$0")" && pwd)/worker-compact-cap.ts}
 [ -z "$COMPACT_EXT" ] || [ ! -f "$COMPACT_EXT" ] || set -- "$@" --extension "$COMPACT_EXT"
 # Bundled shortlist first (unless WORKER_SKILLS has `none`), then WORKER_SKILLS.
 case ":${WORKER_SKILLS:-}:" in
@@ -172,7 +180,7 @@ OUT=$(herdr agent start "$NAME" --kind pi --pane "$PANE" --timeout 60000 -- "$@"
 SESSION_FILE=$(printf '%s' "$OUT" | get result.agent.agent_session.value)
 fi
 
-PROMPT="Read and carry out $BRIEF (about $MINUTES min). When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\""
+PROMPT="Read and carry out $BRIEF (about $MINUTES min). When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
 arrived() { [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ] && grep -qF "$BRIEF" "$SESSION_FILE"; }
 if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked --timeout 60000 >/dev/null; then
   # agent_prompt_stalled / timeout: the prompt may still have arrived (the session file is the
@@ -188,11 +196,14 @@ if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked
 fi
 
 # --session: the session file, so `bot-worker list` can tell a stall from it (herdr reports none for Claude Code).
-# Without it (an older bot-worker), the record still goes in and the check falls back to the pane.
-bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} >/dev/null 2>&1 ||
+# --launch-id/--since: this launch (see above); --engine/--session-id: what a resume needs.
+# An older bot-worker refuses the newer flags: the record still goes in with fewer of them.
+bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} \
+  --launch-id "$LAUNCH_ID" --since "$LAUNCH_SINCE" --engine "$ENGINE" --session-id "$SESSION_ID" >/dev/null 2>&1 ||
+  bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} >/dev/null 2>&1 ||
   bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" >/dev/null || echo "launch: bot-worker add failed; run it yourself: bot-worker add $NAME" >&2
 
-INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,...(engine==="cc"?{engine,cc_dir:cc}:{})}))' \
-  "$NAME" "$BOT" "$PROJECT" "$WS" "$TAB" "$PANE" "$CWD" "$BRIEF" "$MINUTES" "$MODEL" "$SESSION_ID" "$SESSION_FILE" "$ENGINE" "${CCDIR:-}")
+INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc,launch_id,since]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,launch_id,since,...(engine==="cc"?{engine,cc_dir:cc}:{})}))' \
+  "$NAME" "$BOT" "$PROJECT" "$WS" "$TAB" "$PANE" "$CWD" "$BRIEF" "$MINUTES" "$MODEL" "$SESSION_ID" "$SESSION_FILE" "$ENGINE" "${CCDIR:-}" "$LAUNCH_ID" "$LAUNCH_SINCE")
 printf '%s\n' "$INFO" >"${BRIEF%.md}.launch.json"
 printf '%s\n' "$INFO"

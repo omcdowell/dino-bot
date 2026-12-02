@@ -1,5 +1,6 @@
 import type { AgentMessage } from "./agent-message.js";
 import type { AgentAttachment } from "./messages.js";
+import type { AssistantTextDigest } from "./assistant-text-digest.js";
 
 export type AgentProvider = string;
 
@@ -440,7 +441,14 @@ export type AgentTimelineItem =
 export type AgentStreamEvent =
   | { type: "thread_started"; sessionId: string; provider: AgentProvider }
   | { type: "turn_started"; provider: AgentProvider; turnId?: string }
-  | { type: "turn_completed"; provider: AgentProvider; usage?: AgentUsage; turnId?: string }
+  | {
+      type: "turn_completed";
+      provider: AgentProvider;
+      usage?: AgentUsage;
+      turnId?: string;
+      /** Digest of the turn's last reply as stored; daemons before text-integrity omit it. */
+      assistantText?: AssistantTextDigest;
+    }
   | { type: "usage_updated"; provider: AgentProvider; usage: AgentUsage; turnId?: string }
   | {
       type: "mode_changed";

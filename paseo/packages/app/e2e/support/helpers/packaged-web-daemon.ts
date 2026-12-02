@@ -64,7 +64,7 @@ export async function startPackagedWebDaemon(input: {
     USERPROFILE: home,
     CI: "true",
     NODE_ENV: "development",
-    PASEO_NODE_ENV: "development",
+    PASEO_MOCK_PROVIDERS: "1",
     PASEO_SERVER_ID: serverId,
   };
 

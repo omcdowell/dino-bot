@@ -7,6 +7,7 @@ import { useToast } from "./toast";
 import { useRevealedText } from "@/hooks/use-revealed-text";
 import { DictationOverlay, usePluginDictation } from "./lazy-dictation";
 import { SvgXml, haptic, pickImage } from "./lazy-native";
+import { usePluginDraft, usePluginOutbox } from "./lazy-outbox";
 
 export const pluginReactNativeRuntime = {
   Icon,
@@ -19,6 +20,8 @@ export const pluginReactNativeRuntime = {
   useToast,
   usePluginDictation,
   DictationOverlay,
+  usePluginOutbox,
+  usePluginDraft,
   pickImage,
   haptic,
   SvgXml,

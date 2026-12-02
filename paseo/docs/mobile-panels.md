@@ -2,12 +2,25 @@
 
 Compact layouts have three mutually exclusive destinations:
 
-- `agent-list` on the left
+- `agent-list` on the left (the sidebar as a drawer; compact web only)
 - `agent` in the center
 - `file-explorer` on the right
 
 They are one interaction, not two independent drawers. The implementation lives in
 `packages/app/src/mobile-panels/`.
+
+Phones have no left drawer. A chat there goes Back to the home (the menu button and the swipe right
+from the left edge), and the home's menu carries the sidebar's entries. The old drawer showed a
+phone the stale workspace screen whenever the home record was still loading, so it is removed at
+three points, all keyed on `supportsCompactSidebar()` in `constants/layout.ts`:
+
+- `panel-store` refuses an `agent-list` selection, so no toggle, shortcut or command reaches it.
+- The worklet clamps the position to `[0, 1]` and resolves a released drag away from `agent-list`
+  (`clampMobilePanelPosition`, `resolveMobilePanelGestureTarget`), so no strip of it shows.
+- App chrome never mounts the sidebar in a compact phone layout.
+
+The swipe is decided by the platform, not by whether the home has loaded: falling back to the drawer
+while the home hydrates is the bug this replaced. `app/no-compact-sidebar.test.ts` guards all three.
 
 ## Ownership
 
@@ -25,7 +38,7 @@ Compact panel selection is not persisted; a cold start begins at `agent`.
 
 The UI worklet owns transient motion:
 
-- one normalized position (`-1` left, `0` center, `1` right)
+- one normalized position (`-1` left, `0` center, `1` right; `0` to `1` on phones)
 - the current motion target
 - the active gesture's starting revision
 - the last settled target
@@ -85,7 +98,7 @@ definition, no longer eligible to begin.
 - Keep `SidebarModelProvider` outside `MobileGestureWrapper`. The provider shares sidebar derivation
   across consumers, while Gesture Handler requires the wrapper's direct child to be a native `View`
   so its injected `collapsable={false}` reaches Android/Fabric.
-- Mobile sidebars render through `MobilePanelOverlay`; do not duplicate overlay lifecycle or motion
+- Compact sidebars render through `MobilePanelOverlay`; do not duplicate overlay lifecycle or motion
   styles in sidebar components.
 - The desktop left sidebar is retained too. App chrome owns separate mounted and visible decisions:
   closing it or yielding its width marks it inactive and applies `display: none` without conditionally

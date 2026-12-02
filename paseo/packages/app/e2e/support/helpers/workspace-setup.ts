@@ -2,11 +2,8 @@ import { realpathSync } from "node:fs";
 import { expect, type Page } from "@playwright/test";
 import type { DaemonClient as InternalDaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { parseHostWorkspaceRouteFromPathname } from "../../../src/utils/host-routes";
-import { gotoAppShell } from "./app";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { getServerId } from "./server-id";
 import { withProjectOwnership } from "./project-ownership";
-import { switchWorkspaceViaSidebar } from "./workspace-ui";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 
 type WorkspaceSetupDaemonClient = Pick<
@@ -77,42 +74,6 @@ export function projectNameFromPath(repoPath: string): string {
   return repoPath.replace(/\/+$/, "").split("/").findLast(Boolean) ?? repoPath;
 }
 
-export async function openHomeWithProject(page: Page, repoPath: string): Promise<void> {
-  await gotoAppShell(page);
-  await expect(
-    page
-      .locator('[data-testid^="sidebar-project-row-"]')
-      .filter({ hasText: projectNameFromPath(repoPath) })
-      .first(),
-  ).toBeVisible({ timeout: 30_000 });
-}
-
-function createWorkspaceButton(page: Page, repoPath: string) {
-  return page.getByRole("button", {
-    name: `Create a new workspace for ${projectNameFromPath(repoPath)}`,
-  });
-}
-
-async function revealWorkspaceButton(page: Page, repoPath: string): Promise<void> {
-  await page
-    .locator('[data-testid^="sidebar-project-row-"]')
-    .filter({ hasText: projectNameFromPath(repoPath) })
-    .first()
-    .hover();
-}
-
-export async function createWorkspaceFromSidebar(page: Page, repoPath: string): Promise<void> {
-  const button = createWorkspaceButton(page, repoPath);
-  await revealWorkspaceButton(page, repoPath);
-  await expect(button).toBeVisible({ timeout: 30_000 });
-  await expect(button).toBeEnabled({ timeout: 30_000 });
-  await button.click();
-  await expect(page).toHaveURL(/\/new\?/, { timeout: 30_000 });
-  await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeVisible({
-    timeout: 30_000,
-  });
-}
-
 export async function getCurrentWorkspaceIdFromRoute(page: Page): Promise<string> {
   await expect
     .poll(
@@ -128,90 +89,6 @@ export async function getCurrentWorkspaceIdFromRoute(page: Page): Promise<string
   }
 
   return workspaceId;
-}
-
-function workspaceSetupDialog(page: Page) {
-  return page.getByTestId("workspace-setup-dialog");
-}
-
-export async function createChatAgentFromWorkspaceSetup(
-  page: Page,
-  input: { message: string },
-): Promise<void> {
-  const messageInput = page.getByRole("textbox", { name: "Message agent..." }).first();
-  await expect(messageInput).toBeVisible({ timeout: 15_000 });
-  await messageInput.fill(input.message);
-  await messageInput.press("Enter");
-}
-
-/**
- * @deprecated The new workspace screen no longer has a standalone terminal button.
- * Use the daemon API to create a workspace, then open a terminal from the launcher.
- */
-export async function createStandaloneTerminalFromWorkspaceSetup(page: Page): Promise<void> {
-  await workspaceSetupDialog(page)
-    .getByRole("button", { name: /^Terminal Create the workspace/i })
-    .click();
-}
-
-export async function waitForWorkspaceSetupDialogToClose(
-  page: Page,
-  timeoutMs = 45_000,
-): Promise<void> {
-  const dialog = workspaceSetupDialog(page);
-
-  try {
-    await expect(dialog).toHaveCount(0, { timeout: timeoutMs });
-  } catch (error) {
-    const dialogText = (await dialog.textContent().catch(() => null))?.replace(/\s+/g, " ").trim();
-    throw new Error(
-      dialogText
-        ? `Workspace setup dialog stayed open. Visible text: ${dialogText}`
-        : `Workspace setup dialog did not close within ${timeoutMs}ms`,
-      { cause: error },
-    );
-  }
-}
-
-export async function expectSetupPanel(page: Page): Promise<void> {
-  // If the setup panel is already visible (auto-opened), we're done.
-  const panel = page.getByTestId("workspace-setup-panel");
-  if (await panel.isVisible().catch(() => false)) {
-    return;
-  }
-  // Otherwise open it manually via workspace header actions menu.
-  // Use the specific testID to avoid matching the sidebar kebab which shares
-  // the same "Workspace actions" accessibility label.
-  const actionsButton = page.getByTestId("workspace-header-menu-trigger");
-  await expect(actionsButton).toBeVisible({ timeout: 10_000 });
-  await actionsButton.click();
-  const showSetup = page.getByTestId("workspace-header-show-setup");
-  await expect(showSetup).toBeVisible({ timeout: 5_000 });
-  await showSetup.click();
-  await expect(panel).toBeVisible({ timeout: 30_000 });
-}
-
-export async function expectSetupStatus(
-  page: Page,
-  status: "Running" | "Completed" | "Failed",
-): Promise<void> {
-  await expect(page.getByTestId("workspace-setup-status")).toContainText(status, {
-    timeout: 30_000,
-  });
-}
-
-export async function expectSetupLogContains(page: Page, text: string): Promise<void> {
-  await expect(page.getByTestId("workspace-setup-log")).toContainText(text, {
-    timeout: 30_000,
-  });
-}
-
-export async function expectNoSetupMessage(page: Page): Promise<void> {
-  await expect(
-    page.getByText("No setup commands ran for this workspace.", { exact: true }),
-  ).toBeVisible({
-    timeout: 30_000,
-  });
 }
 
 export async function createWorkspaceThroughDaemon(
@@ -271,35 +148,6 @@ export async function fetchWorkspaceById(
     throw new Error(`Workspace not found: ${workspaceId}`);
   }
   return workspace;
-}
-
-export async function navigateToWorkspaceViaSidebar(
-  page: Page,
-  workspaceId: string,
-): Promise<void> {
-  await switchWorkspaceViaSidebar({
-    page,
-    serverId: getServerId(),
-    workspaceId,
-  });
-}
-
-export async function leaveWorkspaceViaHistory(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "History", exact: true }).click();
-  await expect(page).toHaveURL(/\/sessions$/, { timeout: 30_000 });
-}
-
-export async function openWorkspaceScriptsMenu(page: Page): Promise<void> {
-  await page.getByTestId("workspace-scripts-button").click();
-  await expect(page.getByTestId("workspace-scripts-menu")).toBeVisible({ timeout: 10_000 });
-}
-
-export async function startWorkspaceScriptFromMenu(page: Page, scriptName: string): Promise<void> {
-  await page.getByTestId(`workspace-scripts-start-${scriptName}`).click();
-}
-
-export async function closeWorkspaceScriptsMenu(page: Page): Promise<void> {
-  await page.getByTestId("workspace-scripts-menu-backdrop").click();
 }
 
 export async function waitForWorkspaceSetupProgress(

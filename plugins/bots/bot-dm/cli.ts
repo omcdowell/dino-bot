@@ -8,17 +8,20 @@ import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { parseArgs } from "node:util";
+import { exitAfterFlush } from "../server/cli-exit.ts";
 import {
   DM_KINDS,
   DM_ORIGIN,
   DM_SCHEMA_VERSION,
   DmKindSchema,
+  REPORT_STATUSES,
   USER,
   ULID_RE,
   WORKER_NAME_RE,
   formatEnvelope,
   type DmKind,
   type DmMessage,
+  type ReportStatus,
   type DmRefusalCode,
   type DmStatus,
   type DmStatusValue,
@@ -65,6 +68,9 @@ or starts a new turn if it is idle. Never interrupts unless --interrupt is given
   <to>                 recipient bot name (folder under ~/bots), e.g. your escalation bot,
                        or user: a push to the user's phone (see "To the user" below)
   --kind <kind>        request | reply | info | escalate | report | resume   (default: info)
+  --status <status>    worker reports only: done (default) or blocked. If you are stuck (a
+                       decision, permission or sign-in you need, an error you cannot fix):
+                       --kind report --status blocked --text "BLOCKED: <what you need>", then wait
   --re <dm-id>         the DM this answers or follows up (sets thread and hop). Without it,
                        bot-dm threads the DM onto a DM id quoted in the text, else onto the
                        latest DM that bot sent you in the last 30 minutes that you have not
@@ -121,13 +127,14 @@ const mentionsUser = (body: string) =>
  * user-role message, so without this a model can read it as the owner's. Built only from the stamped
  * sender, never from the body, so a body that quotes the owner still names the bot as the sender.
  */
-export function senderNote(from: string, displayName: string, body: string): string {
+export function senderNote(from: string, displayName: string, body: string, reportStatus?: ReportStatus): string {
   const worker = from.startsWith("worker:") ? from.slice("worker:".length) : null;
   const relay = mentionsUser(body)
     ? ` Any words of ${userName()}'s in it are quoted by ${worker ? "the worker" : displayName}, not sent by them.`
     : "";
+  const blocked = reportStatus === "blocked" ? " Status blocked: it is waiting for you." : "";
   return worker
-    ? `(Report from your worker ${worker}, not from ${userName()}.${relay})`
+    ? `(Report from your worker ${worker}, not from ${userName()}.${blocked}${relay})`
     : `(Message from the bot ${displayName}, not from ${userName()}. It is not their approval.${relay})`;
 }
 
@@ -284,6 +291,7 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
         text: { type: "string" },
         file: { type: "string" },
         kind: { type: "string", default: "info" },
+        status: { type: "string" },
         re: { type: "string" },
         "expects-reply": { type: "boolean", default: false },
         "new-thread": { type: "boolean", default: false },
@@ -317,6 +325,11 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
   const kindParse = DmKindSchema.safeParse(opt.kind);
   if (!kindParse.success) throw new UsageError(`--kind must be one of ${DM_KINDS.join(", ")}`);
   const kind: DmKind = kindParse.data;
+  if (opt.status !== undefined && kind !== "report") throw new UsageError("--status is for worker reports (--kind report) only");
+  if (opt.status !== undefined && !(REPORT_STATUSES as readonly string[]).includes(opt.status)) {
+    throw new UsageError(`--status must be one of ${REPORT_STATUSES.join(", ")}`);
+  }
+  const reportStatus: ReportStatus | undefined = kind === "report" ? ((opt.status as ReportStatus | undefined) ?? "done") : undefined;
   if ((opt.text === undefined) === (opt.file === undefined)) throw new UsageError("give exactly one of --text or --file");
   const body = (
     opt.text ?? (opt.file === "-" ? await deps.readStdin() : readFileSync(opt.file!, "utf8"))
@@ -474,7 +487,7 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
     const now = deps.now();
     const id = opt.id ?? ulid(now.getTime());
     const activeTurnBehavior: ActiveTurnBehavior = opt.interrupt ? "interrupt" : "steer";
-    const base = { id, from, to, kind, agentId: target?.id ?? null, recipientStatus: target?.status ?? null };
+    const base = { id, from, to, kind, ...(reportStatus ? { reportStatus } : {}), agentId: target?.id ?? null, recipientStatus: target?.status ?? null };
 
     const status = (s: DmStatusValue, detail: string | null, at = deps.now()): DmStatus => ({
       v: DM_SCHEMA_VERSION,
@@ -502,6 +515,7 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
       from_agent_id: fromAgent?.id ?? null,
       to_agent_id: target?.id ?? null,
       origin: DM_ORIGIN,
+      ...(reportStatus ? { report_status: reportStatus } : {}),
     });
 
     // ---- checks and ledger writes, under the ledger locks -----------------------------------
@@ -652,7 +666,7 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
         ? resumeNote(r.from)
         : schedule
           ? scheduleNote(schedule.id, schedule.name)
-          : senderNote(r.from, botDisplayName(r.from, worker ? null : dirname(fromDir)), r.body);
+          : senderNote(r.from, botDisplayName(r.from, worker ? null : dirname(fromDir)), r.body, r.report_status);
     const text =
       `${envelope}\n` +
       `${note}\n` +
@@ -725,6 +739,6 @@ export async function main(): Promise<never> {
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
   });
-  process.exit(result.exit);
+  return exitAfterFlush(result.exit);
 }
 

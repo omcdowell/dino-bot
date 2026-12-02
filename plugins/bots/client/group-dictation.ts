@@ -44,6 +44,8 @@ export interface DictationOverlayProps {
 export interface DictationApi {
   usePluginDictation(options: {
     serverId: string;
+    /** The composer; text dictated before a remount lands in the next mount with this key. */
+    key?: string;
     onTranscript(text: string): void;
     onError?(error: Error): void;
   }): HostDictation;
@@ -80,4 +82,27 @@ export function insertDictation(draft: string, cursor: number, spoken: string): 
   const tail = after && !/^\s/.test(after) ? " " : "";
   const insert = lead + words + tail;
   return { text: before + insert + after, cursor: at + lead.length + words.length };
+}
+
+/**
+ * Composer drafts by group, kept on the JS global so they outlive this bundle. The app
+ * re-evaluates the plugin (and so remounts the group screen) after a reconnect on another route
+ * or a plugin reload; module state and React state go with it, and a dictation that had just
+ * landed in the draft went too. Lost when the app closes, like any unsent draft.
+ */
+const DRAFTS_KEY = "__dinobotGroupDrafts";
+
+export function keptDrafts(scope: object = globalThis): Map<string, string> {
+  const holder = scope as Record<string, unknown>;
+  const existing = holder[DRAFTS_KEY];
+  if (existing instanceof Map) return existing as Map<string, string>;
+  const drafts = new Map<string, string>();
+  holder[DRAFTS_KEY] = drafts;
+  return drafts;
+}
+
+export function keepDraft(groupId: string, text: string, scope: object = globalThis): void {
+  const drafts = keptDrafts(scope);
+  if (text) drafts.set(groupId, text);
+  else drafts.delete(groupId);
 }

@@ -1,12 +1,8 @@
 import { expect, test } from "../support/fixtures";
-import { gotoAppShell } from "../support/helpers/app";
+import { gotoWorkspace } from "../support/helpers/launcher";
 import { waitForWorkspaceInReplicaCache } from "../support/helpers/replica-cache-storage";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
-import {
-  expectWorkspaceAbsentFromSidebar,
-  selectWorkspaceInSidebar,
-} from "../support/helpers/sidebar";
-import { waitForSidebarHydration } from "../support/helpers/workspace-ui";
+import { expectWorkspaceArchived } from "../support/helpers/workspace-ui";
 
 async function archiveWorkspaceOutsideTheApp(workspace: SeededWorkspace): Promise<void> {
   const result = await workspace.client.archiveWorkspace(workspace.workspaceId);
@@ -18,14 +14,12 @@ test.describe("Workspace archive cache coherence", () => {
     const workspace = await seedWorkspace({ repoPrefix: "archive-cache-" });
 
     try {
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
-      await selectWorkspaceInSidebar(page, workspace.workspaceId);
+      await gotoWorkspace(page, workspace.workspaceId);
       await waitForWorkspaceInReplicaCache(page, workspace.workspaceId);
 
       await archiveWorkspaceOutsideTheApp(workspace);
 
-      await expectWorkspaceAbsentFromSidebar(page, workspace.workspaceId);
+      await expectWorkspaceArchived(workspace.workspaceId);
       await expect(page.getByText("Workspace unavailable", { exact: true })).toBeVisible({
         timeout: 30_000,
       });

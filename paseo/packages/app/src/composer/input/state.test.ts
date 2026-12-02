@@ -3,6 +3,7 @@ import {
   applyDictationTranscript,
   takeDictation,
   computeCanStartDictation,
+  handleVoicePressImpl,
   resolveActiveSendBehavior,
   resolveAgentSendBehavior,
   resolveSubmitTurnBehavior,
@@ -368,5 +369,29 @@ describe("per-agent send behaviour", () => {
         daemonQueue: true,
       }),
     ).toBe("interrupt");
+  });
+});
+
+describe("handleVoicePressImpl", () => {
+  const ctx = (isDictating: boolean) => ({
+    isRealtimeVoiceForCurrentAgent: false,
+    voice: null,
+    isDictating,
+    confirmDictation: vi.fn(),
+    startDictationIfAvailable: vi.fn(async () => {}),
+  });
+
+  it("a tap on the mic while recording keeps the dictation (confirm, not cancel)", async () => {
+    const recording = ctx(true);
+    await handleVoicePressImpl(recording);
+    expect(recording.confirmDictation).toHaveBeenCalledTimes(1);
+    expect(recording.startDictationIfAvailable).not.toHaveBeenCalled();
+  });
+
+  it("a tap on the mic while idle starts a dictation", async () => {
+    const idle = ctx(false);
+    await handleVoicePressImpl(idle);
+    expect(idle.startDictationIfAvailable).toHaveBeenCalledTimes(1);
+    expect(idle.confirmDictation).not.toHaveBeenCalled();
   });
 });

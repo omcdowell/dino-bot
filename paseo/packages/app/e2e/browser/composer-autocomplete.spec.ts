@@ -4,6 +4,7 @@ import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-
 import { expectWorkspaceTabVisible } from "../support/helpers/archive-tab";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { expectMobileAgentSidebarVisible } from "../support/helpers/sidebar";
+import { connectPlainJson } from "../support/helpers/plain-json-socket";
 
 const TEST_COMMANDS = [
   {
@@ -101,7 +102,7 @@ async function getTopTestIdAtPoint(page: Page, x: number, y: number) {
 
 async function installListCommandsStub(page: Page): Promise<void> {
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
 
     ws.onMessage((message) => {
       server.send(message);
@@ -506,7 +507,9 @@ test.describe("Composer autocomplete", () => {
     const agent = await openReadyMockAgent(page);
 
     try {
-      await expect(page.getByTestId("sidebar-sessions")).toBeVisible({ timeout: 30_000 });
+      await expect(page.locator('[data-testid="sidebar-search"]:visible')).toBeVisible({
+        timeout: 30_000,
+      });
       const input = composerLocator(page);
       await expect(input).toBeEditable({ timeout: 30_000 });
 

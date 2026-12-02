@@ -1,15 +1,8 @@
 import type { Page } from "@playwright/test";
-import { loadSessionMessageReaders } from "./new-workspace";
 import { daemonWsRoutePattern, wsRoutePatternForPort } from "./daemon-port";
+import { connectPlainJson } from "./plain-json-socket";
 
 type WebSocketMessage = string | Buffer;
-
-interface CreatedAgentTimelineGate {
-  release(): void;
-  waitForCreatedAgent(): Promise<string>;
-  waitForDelayedResponse(): Promise<void>;
-  waitForForwardedResponse(): Promise<void>;
-}
 
 export interface AgentTimelineResponseGate {
   release(): void;
@@ -45,7 +38,7 @@ export async function trackPromptJumpRequests(
 ): Promise<PromptJumpRequestTracker> {
   const seen: Array<{ cursorSeq: number | null; limit: number | null; mergeWindow: boolean }> = [];
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
       if (
@@ -166,7 +159,7 @@ export async function holdDaemonHydration(page: Page): Promise<DaemonHydrationGa
   const delayedForwards: Array<() => void> = [];
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       if (released) {
@@ -200,7 +193,7 @@ export async function holdRewindCompletion(
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
@@ -246,91 +239,6 @@ export async function holdRewindCompletion(
   };
 }
 
-export async function delayCreatedAgentInitialTailResponse(
-  page: Page,
-): Promise<CreatedAgentTimelineGate> {
-  const frames = await loadSessionMessageReaders();
-  let createdAgentId: string | null = null;
-  let releaseRequested = false;
-  let delayedResponseSeen = false;
-  const delayedForwards: Array<() => void> = [];
-  let resolveCreatedAgent: ((agentId: string) => void) | null = null;
-  let resolveDelayedResponse: (() => void) | null = null;
-  let resolveForwardedResponse: (() => void) | null = null;
-  const createdAgentSeen = new Promise<string>((resolve) => {
-    resolveCreatedAgent = resolve;
-  });
-  const delayedResponse = new Promise<void>((resolve) => {
-    resolveDelayedResponse = resolve;
-  });
-  const forwardedResponse = new Promise<void>((resolve) => {
-    resolveForwardedResponse = resolve;
-  });
-
-  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
-    const forwardToClient = (message: WebSocketMessage) => {
-      ws.send(message);
-      resolveForwardedResponse?.();
-    };
-
-    ws.onMessage((message) => {
-      server.send(message);
-    });
-
-    server.onMessage((message) => {
-      const sessionMessage = frames.server(message);
-      let createdId: unknown;
-      if (sessionMessage?.type === "agent.create.response") {
-        createdId = sessionMessage.payload.agent?.id;
-      } else if (
-        sessionMessage?.type === "status" &&
-        sessionMessage.payload.status === "agent_created"
-      ) {
-        createdId = sessionMessage.payload.agentId;
-      }
-      if (typeof createdId === "string") {
-        createdAgentId = createdId;
-        resolveCreatedAgent?.(createdId);
-      }
-
-      if (sessionMessage?.type === "fetch_agent_timeline_response") {
-        const agentId = sessionMessage.payload.agentId;
-        const direction = sessionMessage.payload.direction;
-        if (
-          !delayedResponseSeen &&
-          typeof agentId === "string" &&
-          agentId === createdAgentId &&
-          direction === "tail"
-        ) {
-          delayedResponseSeen = true;
-          resolveDelayedResponse?.();
-          if (releaseRequested) {
-            forwardToClient(message);
-            return;
-          }
-          delayedForwards.push(() => forwardToClient(message));
-          return;
-        }
-      }
-
-      ws.send(message);
-    });
-  });
-
-  return {
-    release() {
-      releaseRequested = true;
-      for (const forward of delayedForwards.splice(0)) {
-        forward();
-      }
-    },
-    waitForCreatedAgent: () => createdAgentSeen,
-    waitForDelayedResponse: () => delayedResponse,
-    waitForForwardedResponse: () => forwardedResponse,
-  };
-}
-
 export async function delayAgentOlderTimelineResponse(
   page: Page,
   agentId: string,
@@ -363,7 +271,7 @@ export async function holdAgentOlderTimelinePages(
   const routePattern =
     daemonPort === undefined ? daemonWsRoutePattern() : wsRoutePatternForPort(String(daemonPort));
   await page.routeWebSocket(routePattern, (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
       if (
@@ -446,7 +354,7 @@ export async function delayAgentBootstrapTailResponse(
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
@@ -497,7 +405,7 @@ async function delayAgentTimelineResponse(
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => {
       server.send(message);
     });
@@ -547,7 +455,7 @@ export async function holdAssistantStream(page: Page, agentId: string) {
   });
 
   await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
-    const server = ws.connectToServer();
+    const server = connectPlainJson(ws);
     ws.onMessage((message) => server.send(message));
     server.onMessage((message) => {
       const session = getSessionMessage(message);

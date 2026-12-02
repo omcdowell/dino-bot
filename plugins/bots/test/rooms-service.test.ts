@@ -638,3 +638,36 @@ test("finalReply / isPass / mainChatLine / deliveryText helpers", () => {
   assert.match(text, /^\[room g to a msgs=1 hop=1\]/);
   assert.match(text, /X  16:41Z b: line1\n    line2/);
 });
+
+// DS2: the app outbox retries a group post with the same clientMessageId until the host answers. A retry of a post
+// the room already wrote (answer lost on a dropped socket, or the app died before it heard) must not post twice
+// or wake the leads again.
+test("rooms.post: a retried clientMessageId is answered from the ledger, written and woken once", async () => {
+  const s = setup();
+  try {
+    s.main.set("wallace", { status: "idle", lastActivityAt: "2026-10-13T16:02:00.000Z" });
+    const first = await s.service.post(s.fake.paseo, "alarm-clock", "ship it today?", { clientMessageId: "m-1" });
+    const changesAfterFirst = s.changes.length;
+    const again = await s.service.post(s.fake.paseo, "alarm-clock", "ship it today?", { clientMessageId: "m-1" });
+    assert.deepEqual(again, { id: first.id, to: first.to, assigned: [], refused: [], duplicate: true });
+    const lines = (await s.ledger()).filter((m) => m.from === "user");
+    assert.equal(lines.length, 1);
+    assert.equal(lines[0]!.cid, "m-1");
+    assert.equal(s.fake.created.length, 1, "the lead is woken once");
+    assert.equal(s.changes.length, changesAfterFirst, "no second change event");
+
+    // Same text under another id is a new message (the user sent it twice on purpose).
+    const other = await s.service.post(s.fake.paseo, "alarm-clock", "ship it today?", { clientMessageId: "m-2" });
+    assert.notEqual(other.id, first.id);
+    assert.equal((await s.ledger()).filter((m) => m.from === "user").length, 2);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("rooms.post input takes the outbox clientMessageId (optional for older apps)", () => {
+  assert.ok(roomsPostRpc.input.safeParse({ groupId: "alarm-clock", text: "hi", clientMessageId: "m-1" }).success);
+  assert.ok(roomsPostRpc.input.safeParse({ groupId: "alarm-clock", text: "hi" }).success);
+  const parsed = roomsPostRpc.input.parse({ groupId: "alarm-clock", text: "hi", clientMessageId: "m-1" });
+  assert.equal(parsed.clientMessageId, "m-1");
+});

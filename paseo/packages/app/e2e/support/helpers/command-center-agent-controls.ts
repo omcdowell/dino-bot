@@ -66,20 +66,6 @@ export async function expectFocusedAgentControls(
   }
 }
 
-export async function submitDraftAgent(page: Page, prompt: string): Promise<void> {
-  const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
-  await expect(composer).toBeEditable({ timeout: 30_000 });
-  await composer.fill(prompt);
-  await composer.press("Enter");
-  await expect(page.getByText(prompt, { exact: true }).first()).toBeVisible({ timeout: 30_000 });
-}
-
-export async function waitForDraftComposer(page: Page): Promise<void> {
-  await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toBeEditable({
-    timeout: 30_000,
-  });
-}
-
 export async function expectWorkspaceAgentConfiguration(
   workspace: Pick<SeededWorkspace, "client" | "workspaceId">,
   expected: { id?: string; provider: string; model: string | null; modeId: string | null },

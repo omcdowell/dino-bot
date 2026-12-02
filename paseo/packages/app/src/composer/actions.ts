@@ -124,6 +124,28 @@ export async function pickAndPersistImages(input: {
   );
 }
 
+/**
+ * Attaches what a pick or a drop produced, the one way the composer does it: images persisted and
+ * added as images, every other file (videos included) uploaded to the host under its size cap.
+ * The + button's photo pick and a drop on the chat both end here.
+ */
+export async function attachPickedMedia(input: {
+  images: PickedImageAttachmentInput[];
+  files: SelectedFile[];
+  persister: Parameters<typeof pickAndPersistImages>[0]["persister"];
+  addImages: (images: AttachmentMetadata[]) => void;
+  uploadFiles: (files: SelectedFile[]) => Promise<void>;
+}): Promise<void> {
+  if (input.images.length > 0) {
+    const persisted = await pickAndPersistImages({
+      pickImages: async () => input.images,
+      persister: input.persister,
+    });
+    if (persisted.length > 0) input.addImages(persisted);
+  }
+  if (input.files.length > 0) await input.uploadFiles(input.files);
+}
+
 export async function uploadFileAttachments(input: {
   client: ComposerSendClient;
   files: SelectedFile[];

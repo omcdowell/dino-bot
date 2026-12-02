@@ -133,6 +133,8 @@ export type RoomMessage = {
    * session. `re` is then the room message it answers (the task), and hop is that message's hop + 1.
    */
   via?: "main";
+  /** Owner posts from the app outbox: its clientMessageId, the same on every retry, so a retry is recognised. */
+  cid?: string;
 };
 
 export const RoomMessageSchema = z.object({
@@ -149,6 +151,8 @@ export const RoomMessageSchema = z.object({
   assigned: z.object({ bot: z.string(), agentId: z.string() }).optional(),
   task: z.boolean().optional(),
   via: z.literal("main").optional(),
+  /** Owner posts: the app's clientMessageId, so a retried post is recognised. */
+  cid: z.string().optional(),
 });
 
 // ---------- router state (router.json) and result ----------

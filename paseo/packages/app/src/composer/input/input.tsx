@@ -83,6 +83,8 @@ import {
   runMessageInputKeyboardAction,
   stopRealtimeVoice,
   takeDictation,
+  handleVoicePressImpl,
+  agentDictationKey,
 } from "./state";
 
 const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["Enter"]];
@@ -898,26 +900,6 @@ async function startDictationIfAvailableImpl(ctx: StartDictationContext): Promis
   await ctx.startDictation();
 }
 
-interface VoicePressContext {
-  isRealtimeVoiceForCurrentAgent: boolean;
-  voice: { toggleMute: () => void } | null | undefined;
-  isDictating: boolean;
-  cancelDictation: () => Promise<void> | void;
-  startDictationIfAvailable: () => Promise<void>;
-}
-
-async function handleVoicePressImpl(ctx: VoicePressContext): Promise<void> {
-  if (ctx.isRealtimeVoiceForCurrentAgent && ctx.voice) {
-    ctx.voice.toggleMute();
-    return;
-  }
-  if (ctx.isDictating) {
-    await ctx.cancelDictation();
-    return;
-  }
-  await ctx.startDictationIfAvailable();
-}
-
 interface SendMessageContext {
   value: string;
   attachments: ComposerAttachment[];
@@ -1405,6 +1387,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       discardFailedDictation,
     } = useDictation({
       client,
+      ...agentDictationKey(voiceServerId, voiceAgentId),
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
@@ -1444,24 +1427,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [canStartDictation, dictationUnavailableMessage, startDictation, toast],
     );
 
-    const handleVoicePress = useCallback(
-      () =>
-        handleVoicePressImpl({
-          isRealtimeVoiceForCurrentAgent,
-          voice,
-          isDictating,
-          cancelDictation,
-          startDictationIfAvailable,
-        }),
-      [
-        cancelDictation,
-        isDictating,
-        isRealtimeVoiceForCurrentAgent,
-        startDictationIfAvailable,
-        voice,
-      ],
-    );
-
     const handleCancelRecording = useCallback(async () => {
       await cancelDictation();
     }, [cancelDictation]);
@@ -1470,6 +1435,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       sendAfterTranscriptRef.current = false;
       await confirmDictation();
     }, [confirmDictation]);
+
+    const handleVoicePress = useCallback(
+      () =>
+        handleVoicePressImpl({
+          isRealtimeVoiceForCurrentAgent,
+          voice,
+          isDictating,
+          confirmDictation: handleAcceptRecording,
+          startDictationIfAvailable,
+        }),
+      [
+        handleAcceptRecording,
+        isDictating,
+        isRealtimeVoiceForCurrentAgent,
+        startDictationIfAvailable,
+        voice,
+      ],
+    );
 
     const handleAcceptAndSendRecording = useCallback(async () => {
       sendAfterTranscriptRef.current = true;

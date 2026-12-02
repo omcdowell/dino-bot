@@ -23,7 +23,7 @@ import {
   PanelPersistedStateSchema,
   selectIsAgentListOpen,
   selectIsCompactFileExplorerOpen,
-  setMobilePanelTarget,
+  selectMobilePanel,
   type DesktopSidebarState,
   type MobilePanelView,
   type MobilePanelSelection,
@@ -31,6 +31,7 @@ import {
   type SortOption,
 } from "./state";
 import { isWeb } from "@/constants/platform";
+import { supportsCompactSidebar } from "@/constants/layout";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
 export type { ExplorerTab } from "../explorer-tab-memory";
 export type { ExplorerCheckoutContext } from "../explorer-checkout-context";
@@ -115,7 +116,10 @@ function setMobilePanelTargetPatch(
   state: PanelState,
   target: MobilePanelView,
 ): PanelState | Pick<PanelState, "mobilePanel"> {
-  const mobilePanel = setMobilePanelTarget(state.mobilePanel, target);
+  // Every compact selection passes here. Phones have no left drawer, so nothing can select it.
+  const mobilePanel = selectMobilePanel(state.mobilePanel, target, {
+    hasCompactSidebar: supportsCompactSidebar(),
+  });
   return mobilePanel === state.mobilePanel ? state : { mobilePanel };
 }
 

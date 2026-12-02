@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { createOnboarding } from "../lib/phone-signin.mjs";
+import { availableModels, createOnboarding } from "../lib/phone-signin.mjs";
 import { clearPhoneSteps, daemonClaudeEnv, markPhoneStep, phoneProgress, phoneStepsPath, readPhoneSteps, waitForPhone } from "../lib/phone-ready.mjs";
 import { qrPngPath } from "../lib/qr.mjs";
 import { layout } from "../lib/util.mjs";
@@ -157,5 +157,17 @@ exit 0
     assert.equal(readPhoneSteps(L).models, undefined);
     await Promise.resolve(ob.models({})).catch(() => null); // pi lists nothing here; the step is noted anyway
     assert.ok(readPhoneSteps(L).models);
+  });
+
+  it("a pi that exits without reading its input is an answer, not an uncaught EPIPE", async () => {
+    // The request went to pi's stdin with no 'error' listener: when pi had already closed it, EPIPE
+    // threw out of the caller (about every other call with this pi; 1 full root run in 20).
+    const { L } = rig();
+    mkdirSync(L.bin, { recursive: true });
+    writeFileSync(join(L.bin, "pi"), "#!/bin/sh\nexec 0<&-\nexit 0\n");
+    chmodSync(join(L.bin, "pi"), 0o755);
+    const r = await Promise.all(Array.from({ length: 16 }, () => availableModels(L).then(() => "ok", () => "refused")));
+    assert.equal(r.length, 16);
+    await new Promise((res) => setImmediate(res)); // a late 'error' would land here
   });
 });

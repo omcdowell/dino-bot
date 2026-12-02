@@ -23,7 +23,7 @@ import { aliasesOnly, CC_EFFORTS, CcModels, effortOption, modelSource, withModel
 import { ccToolDetail } from "./tool-detail";
 import { parseTaskNotification, taskNotificationItem } from "./task-notification";
 import { CcUsageLedger } from "./usage";
-import { afterView, isBotTraffic } from "./deliver";
+import { isBotTraffic, plainPrompt } from "./deliver";
 import { skillCommandText, skillPrompt, type CcSkill } from "./skills";
 import { addHidden, ccPersistence, hiddenOf, listCcSessions, rewindRange, shown, type Hidden } from "./sessions";
 import { OPTCHAT_COMMAND, optchatCommand, withProfileLock } from "./profile-tools";
@@ -237,6 +237,8 @@ interface Session {
   steered: Set<string>;
   /** Stop was pressed while these were being typed: each turn gets Esc as soon as Claude Code takes it. */
   stopping: Set<string>;
+  /** Messages given up (undelivered, a failed turn and an error notice): one the TUI took after all clears them. */
+  undelivered: Set<string>;
   current: string | null;
   step: number;
   /** The permission card for a prompt held in the bot's terminal, until the bot moves on or the owner dismisses it. */
@@ -326,7 +328,8 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
 
   const startTui = (s: Session) =>
     deps.launcher
-      .ensure(s.bot, { cwd: s.cwd, stateDir: deps.host.botDir(s.bot), env: s.env, model: s.model, effort: s.effort })
+      // quiet: a TUI on older bot code (after an update) is started again only when the engine has nothing in it.
+      .ensure(s.bot, { cwd: s.cwd, stateDir: deps.host.botDir(s.bot), env: s.env, model: s.model, effort: s.effort, quiet: () => s.engine.quiet?.() ?? false, note: warn })
       .catch((error: Error) => {
         warn(`cc ${s.bot}: ${error.message}`);
         emit({ type: "session.notice", sessionId: s.id, notice: { id: `tui-${Date.now()}`, severity: "error", title: "Claude Code did not start", description: error.message } });
@@ -413,7 +416,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
      * `sentAs`: the inbox item's id when it was one Paseo sent before this session (a daemon restart): its clientMessageId.
      */
     const submitted = (raw: string, origin: string | undefined, id: string, sentAs?: string) => {
-      const text = afterView(raw);
+      const text = plainPrompt(raw);
       const notice = parseTaskNotification(text) ?? (origin === "task-notification" ? { taskId: null, toolUseId: null, status: null, summary: text.slice(0, 300) || null, outputFile: null } : null);
       item(notice ? taskNotificationItem(notice, id) : { type: "user_message", id: `u-${id}`, text, ...(sentAs ? { clientMessageId: sentAs } : {}), revertToken: { turn: id } });
     };
@@ -424,7 +427,12 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         s.step = 0;
         s.waiting = s.waiting.filter((id) => id !== e.id);
         if (e.id !== null && s.stopping.delete(e.id)) void deps.launcher.interrupt(s.bot).catch(() => {});
-        if (e.id !== null && s.steered.delete(e.id)) {
+        if (e.id !== null && s.undelivered.delete(e.id)) {
+          // Given up, then taken after all (a late ack): its notice goes, and its turn runs again; that turn's end
+          // clears the chat's error (Paseo ignores an end for the failed turn itself). Its row is shown already.
+          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", dismissed: true } });
+          emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "started" });
+        } else if (e.id !== null && s.steered.delete(e.id)) {
           // A steered message, shown when it was sent: its turn starts now.
           emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "started" });
         } else if (!ours) {
@@ -468,6 +476,11 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       case "merged":
         // Answered inside the turn that was running: its own turn ends with it.
         s.stopping.delete(e.id);
+        if (s.undelivered.delete(e.id)) {
+          // Given up, then taken into the running turn after all: its notice goes; that turn's end clears the error.
+          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", dismissed: true } });
+          return;
+        }
         if (s.steered.delete(e.id)) return;
         // Sent before this session (kept in the inbox through a daemon restart): its row was never shown here.
         if (!s.waiting.includes(e.id)) return void submitted(e.text, undefined, e.id, e.id);
@@ -476,6 +489,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         return;
       case "undelivered":
         s.stopping.delete(e.id);
+        s.undelivered.add(e.id);
         if (s.steered.delete(e.id)) {
           emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", description: `${e.reason}.` } });
           return;
@@ -539,6 +553,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       waiting: [],
       steered: new Set(),
       stopping: new Set(),
+      undelivered: new Set(),
       current: null,
       step: 0,
       blocked: null,

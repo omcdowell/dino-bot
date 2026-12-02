@@ -1,15 +1,18 @@
 import type { AgentTimelineItem } from "@getpaseo/protocol/agent-types";
 import type { AgentStreamEventPayload } from "@getpaseo/protocol/messages";
 import { selectAgentTimelineState, useSessionStore } from "@/stores/session-store";
-import type { AssistantMessageItem, StreamItem, TodoEntry } from "@/types/stream";
+import type { AssistantMessageItem, StreamItem, TimelinePosition, TodoEntry } from "@/types/stream";
 import type { TurnLivenessTransition } from "@/timeline/turn-liveness";
 import {
   applyStreamEvent,
+  assistantTextOffsetAt,
+  concatTextRows,
   flushHeadToTail,
   hydrateStreamState,
   isAgentToolCallItem,
   mergeAgentToolCallItem,
   replaceWithCanonicalStream,
+  openRepliesFor,
   reduceStreamUpdate,
   streamTimelineItemIdentity,
   upsertUserMessageAcrossStream,
@@ -414,7 +417,7 @@ function mergeTimelineWindow(args: {
   toHydratedEvents: (units: TimelineUnit[]) => Array<{
     event: AgentStreamEventPayload;
     timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
+    timelineCursor: TimelinePosition;
   }>;
 }): TimelinePathResult {
   const { timelineUnits, payload, currentTail, currentHead, currentCursor, toHydratedEvents } =
@@ -451,6 +454,11 @@ function mergeTimelineWindow(args: {
     {
       source: "canonical",
       reservedItemIds,
+      openReplyIds: new Set(
+        [...retainedTail, ...retainedHead].flatMap((item) =>
+          item.kind === "assistant_message" && item.messageId ? [item.messageId] : [],
+        ),
+      ),
     },
   );
   const reconciled = reconcilePromptWindowItems({
@@ -726,6 +734,7 @@ function mergePrependedCanonicalTail(olderTail: StreamItem[], currentTail: Strea
   const mergedAssistant: AssistantMessageItem = {
     ...currentFirst,
     text: `${olderLast.text}${currentFirst.text}`,
+    textRows: concatTextRows(olderLast, currentFirst),
   };
   if (mergedAssistant.messageId === undefined && olderLast.messageId !== undefined) {
     mergedAssistant.messageId = olderLast.messageId;
@@ -778,31 +787,118 @@ function mergeOlderTimelinePage(input: {
   return [...retainedBefore, ...mergePrependedCanonicalTail(input.page, currentAtOrAfterPage)];
 }
 
+function unitStartSeq(unit: TimelineUnit): number {
+  return unit.sourceSeqRanges[0]?.startSeq ?? unit.seq;
+}
+
+function projectedAssistantOf(unit: TimelineUnit) {
+  return unit.event.type === "timeline" && unit.event.item.type === "assistant_message"
+    ? unit.event.item
+    : null;
+}
+
+/**
+ * Lay a projected assistant entry over a held item by source rows: the held text up to the row the
+ * entry starts at, then the entry's text. The two are matched by message id and seq range, never by
+ * comparing text, so an entry holding only the end of a reply (a store window that begins
+ * mid-message) replaces only that end. Null when they are not the same reply, the entry is older
+ * than the held text, or the held item does not know where that row starts.
+ */
+function spliceProjectedAssistant(
+  held: StreamItem,
+  unit: TimelineUnit,
+  epoch: string,
+  legacy: LegacyAssistantMatch,
+): AssistantMessageItem | null {
+  const projected = projectedAssistantOf(unit);
+  if (!projected || held.kind !== "assistant_message") return null;
+  if (
+    projected.messageId !== undefined &&
+    held.messageId !== undefined &&
+    projected.messageId !== held.messageId
+  ) {
+    return null;
+  }
+  if (!held.textRows) return spliceLegacyAssistant(held, unit, epoch, legacy);
+  const heldEnd = held.timelineCursor;
+  const startSeq = unitStartSeq(unit);
+  if (heldEnd?.epoch !== epoch || unit.seqEnd < heldEnd.seq || startSeq > heldEnd.seq + 1) {
+    return null;
+  }
+  const offset = assistantTextOffsetAt(held, epoch, startSeq);
+  if (offset === null) return null;
+  const messageId = projected.messageId ?? held.messageId;
+  return {
+    ...held,
+    ...(messageId !== undefined ? { messageId } : {}),
+    text: `${held.text.slice(0, offset)}${projected.text}`,
+    textRows: [
+      ...(held.textRows ?? []).filter((row) => row.seq < startSeq),
+      { seq: startSeq, offset },
+    ],
+    timestamp: unit.timestamp,
+    timelineCursor: { epoch, seq: unit.seqEnd },
+  };
+}
+
+/**
+ * An item with no row offsets was built from seq-less events (an old daemon) or before this field
+ * existed. With nothing to match by position this keeps the earlier rule: an entry overlapping the
+ * cursor matches by message id, and otherwise the entry must extend the held text.
+ * COMPAT(assistantTextRows): added in v0.11.3, remove after 2027-03-01 once cached streams and
+ * seq-less daemons are gone.
+ */
+type LegacyAssistantMatch = "message-id" | "text-extends";
+
+function spliceLegacyAssistant(
+  held: AssistantMessageItem,
+  unit: TimelineUnit,
+  epoch: string,
+  legacy: LegacyAssistantMatch,
+): AssistantMessageItem | null {
+  const projected = projectedAssistantOf(unit);
+  if (!projected) return null;
+  if (held.timelineCursor && held.timelineCursor.epoch !== epoch) return null;
+  const sameReply =
+    legacy === "message-id" && projected.messageId !== undefined && held.messageId !== undefined
+      ? projected.messageId === held.messageId
+      : projected.text.startsWith(held.text);
+  if (!sameReply) return null;
+  const messageId = projected.messageId ?? held.messageId;
+  return {
+    ...held,
+    ...(messageId !== undefined ? { messageId } : {}),
+    text: projected.text,
+    textRows: [{ seq: unitStartSeq(unit), offset: 0 }],
+    timestamp: unit.timestamp,
+    timelineCursor: { epoch, seq: unit.seqEnd },
+  };
+}
+
+/** The held item is this entry's reply and overlaps it, but has no offset for the entry's start. */
+function overlapsWithoutOffset(held: StreamItem, unit: TimelineUnit, epoch: string): boolean {
+  const projected = projectedAssistantOf(unit);
+  return (
+    projected?.messageId !== undefined &&
+    held.kind === "assistant_message" &&
+    held.messageId === projected.messageId &&
+    held.timelineCursor?.epoch === epoch &&
+    held.timelineCursor.seq >= unitStartSeq(unit)
+  );
+}
+
 function replaceLiveAssistantWithProjectedText(params: {
   head: StreamItem[];
-  event: AgentStreamEventPayload;
-  timestamp: Date;
-  timelineCursor: { epoch: string; seq: number };
+  unit: TimelineUnit;
+  epoch: string;
 }): StreamItem[] | null {
-  const { head, event, timestamp, timelineCursor } = params;
-  if (event.type !== "timeline" || event.item.type !== "assistant_message") {
-    return null;
-  }
-  const index = head.findLastIndex((item) => item.kind === "assistant_message");
-  const current = head[index];
-  if (!current || current.kind !== "assistant_message") {
-    return null;
-  }
-  if (!event.item.text.startsWith(current.text)) {
-    return null;
-  }
-  const next = [...head];
-  next[index] = {
-    ...current,
-    text: event.item.text,
-    timestamp,
-    timelineCursor,
-  };
+  const index = params.head.findLastIndex((item) => item.kind === "assistant_message");
+  const current = params.head[index];
+  if (!current) return null;
+  const replacement = spliceProjectedAssistant(current, params.unit, params.epoch, "text-extends");
+  if (!replacement) return null;
+  const next = [...params.head];
+  next[index] = replacement;
   return next;
 }
 
@@ -813,10 +909,9 @@ function reconcileOverlappingProjectedAssistant(params: {
   epoch: string;
   currentEndSeq: number;
 }): { tail: StreamItem[]; head: StreamItem[]; reconciled: boolean } {
-  const { unit } = params;
+  const { unit, epoch } = params;
   if (
-    unit.event.type !== "timeline" ||
-    unit.event.item.type !== "assistant_message" ||
+    !projectedAssistantOf(unit) ||
     !unit.sourceSeqRanges.some(
       (range) => range.startSeq <= params.currentEndSeq && range.endSeq > params.currentEndSeq,
     )
@@ -824,53 +919,27 @@ function reconcileOverlappingProjectedAssistant(params: {
     return { tail: params.tail, head: params.head, reconciled: false };
   }
 
-  const projectedText = unit.event.item.text;
-  const projectedMessageId = unit.event.item.messageId;
-  const matches = (item: StreamItem) => {
-    if (item.kind !== "assistant_message") return false;
-    if (projectedMessageId && item.messageId) return item.messageId === projectedMessageId;
-    return projectedText.startsWith(item.text);
-  };
-  const findMatch = (items: StreamItem[]) => {
-    const index = items.findLastIndex(matches);
-    const current = items[index];
-    return current?.kind === "assistant_message" ? { current, index } : null;
+  const replaceIn = (items: StreamItem[]): StreamItem[] | null => {
+    for (let index = items.length - 1; index >= 0; index -= 1) {
+      const replacement = spliceProjectedAssistant(items[index]!, unit, epoch, "message-id");
+      if (!replacement) continue;
+      const next = [...items];
+      next[index] = replacement;
+      return next;
+    }
+    return null;
   };
 
-  const headMatch = findMatch(params.head);
-  const tailMatch = headMatch ? null : findMatch(params.tail);
-  const match = headMatch ?? tailMatch;
-  if (!match) {
-    return { tail: params.tail, head: params.head, reconciled: false };
-  }
-
-  const messageId = projectedMessageId ?? match.current.messageId;
-  const replacement: AssistantMessageItem = {
-    kind: "assistant_message",
-    id: match.current.id,
-    ...(messageId !== undefined ? { messageId } : {}),
-    text: projectedText,
-    timestamp: unit.timestamp,
-    timelineCursor: { epoch: params.epoch, seq: unit.seqEnd },
-  };
-  const replaceMatch = (items: StreamItem[], index: number) => {
-    const next = [...items];
-    next[index] = replacement;
-    return next;
-  };
-
-  if (headMatch) {
-    return {
-      tail: params.tail,
-      head: replaceMatch(params.head, headMatch.index),
-      reconciled: true,
-    };
-  }
-  return {
-    tail: replaceMatch(params.tail, match.index),
-    head: params.head,
-    reconciled: true,
-  };
+  const nextHead = replaceIn(params.head);
+  if (nextHead) return { tail: params.tail, head: nextHead, reconciled: true };
+  const nextTail = replaceIn(params.tail);
+  if (nextTail) return { tail: nextTail, head: params.head, reconciled: true };
+  // Same reply, but the entry starts inside a row this item merged: there is no offset to splice
+  // at. Keep the held text rather than append the overlap twice; the turn-end check refetches.
+  const heldOverlaps = [...params.head, ...params.tail].some((item) =>
+    overlapsWithoutOffset(item, unit, epoch),
+  );
+  return { tail: params.tail, head: params.head, reconciled: heldOverlaps };
 }
 
 function reconcileOverlappingProjectedReasoning(params: {
@@ -957,7 +1026,7 @@ function applyCanonicalForwardUnit(params: {
   epoch: string;
 }): { tail: StreamItem[]; head: StreamItem[]; acknowledgedClientMessageIds: string[] } {
   const { event, timestamp, seqEnd } = params.unit;
-  const timelineCursor = { epoch: params.epoch, seq: seqEnd };
+  const timelineCursor = { epoch: params.epoch, seq: seqEnd, startSeq: unitStartSeq(params.unit) };
   if (event.type === "timeline" && event.item.type === "user_message") {
     const applied = applyStreamEvent({
       tail: params.tail,
@@ -985,9 +1054,8 @@ function applyCanonicalForwardUnit(params: {
   }
   const replacedHead = replaceLiveAssistantWithProjectedText({
     head: params.head,
-    event,
-    timestamp,
-    timelineCursor,
+    unit: params.unit,
+    epoch: params.epoch,
   });
   if (replacedHead) {
     return { tail: params.tail, head: replacedHead, acknowledgedClientMessageIds: [] };
@@ -1008,6 +1076,7 @@ function applyCanonicalForwardUnit(params: {
       head: reduceStreamUpdate([], event, timestamp, {
         source: "canonical",
         timelineCursor,
+        openReplyIds: openRepliesFor([...params.tail, ...params.head], event),
       }),
       acknowledgedClientMessageIds: [],
     };
@@ -1156,10 +1225,10 @@ function applyAcceptedTimelinePage(input: {
     });
   }
   const olderTail = hydrateStreamState(
-    acceptedUnits.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
+    acceptedUnits.map((unit) => ({
+      event: unit.event,
+      timestamp: unit.timestamp,
+      timelineCursor: { epoch: payload.epoch, seq: unit.seqEnd, startSeq: unitStartSeq(unit) },
     })),
     {
       source: "canonical",
@@ -1301,12 +1370,12 @@ export function processTimelineResponse(
   ): Array<{
     event: AgentStreamEventPayload;
     timestamp: Date;
-    timelineCursor: { epoch: string; seq: number };
+    timelineCursor: TimelinePosition;
   }> =>
-    units.map(({ event, timestamp, seqEnd }) => ({
-      event,
-      timestamp,
-      timelineCursor: { epoch: payload.epoch, seq: seqEnd },
+    units.map((unit) => ({
+      event: unit.event,
+      timestamp: unit.timestamp,
+      timelineCursor: { epoch: payload.epoch, seq: unit.seqEnd, startSeq: unitStartSeq(unit) },
     }));
 
   // ------------------------------------------------------------------

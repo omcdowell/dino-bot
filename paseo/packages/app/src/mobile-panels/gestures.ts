@@ -3,6 +3,7 @@ import { Gesture } from "react-native-gesture-handler";
 import { useSharedValue } from "react-native-reanimated";
 import { scheduleOnRN } from "react-native-worklets";
 import { isWeb } from "@/constants/platform";
+import { supportsCompactSidebar } from "@/constants/layout";
 import { useHorizontalScrollOptional } from "@/contexts/horizontal-scroll-context";
 import { usePanelStore } from "@/stores/panel-store";
 import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model";
@@ -41,7 +42,12 @@ function useRevisionCommit(action: () => void) {
   );
 }
 
-export function useOpenAgentListGesture(enabled: boolean) {
+/**
+ * The swipe right from the content. Compact web: pulls in the drawer. Phones have no drawer: the
+ * swipe goes Back to the home and never moves the panels; with no home (or on the home) there is
+ * no swipe at all.
+ */
+export function useLeftEdgeSwipeGesture(enabled: boolean) {
   const {
     beginGesture,
     finishGesture,
@@ -56,11 +62,11 @@ export function useOpenAgentListGesture(enabled: boolean) {
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const showMobileAgentList = usePanelStore((state) => state.showMobileAgentList);
   const commit = useRevisionCommit(showMobileAgentList);
-  // Phones with a plugin home: the swipe goes Back to it instead of pulling out the drawer, and
-  // does nothing on the home itself.
   const mobileHome = useMobileHome();
   const onMobileHome = useIsOnMobileHome();
-  const swipesHome = mobileHome !== null;
+  // Decided by the platform, never by whether the home has loaded yet: a phone whose home record
+  // is still hydrating must not fall back to dragging a drawer.
+  const swipesHome = !supportsCompactSidebar();
   const chatOverHome = useIsChatOverMobileHome();
   const goHome = useCallback(() => {
     if (mobileHome) goToMobileHome(mobileHome);
@@ -70,7 +76,7 @@ export function useOpenAgentListGesture(enabled: boolean) {
     () =>
       Gesture.Pan()
         .withRef(leftOpenGestureRef)
-        .enabled(enabled && !(swipesHome && onMobileHome))
+        .enabled(enabled && (!swipesHome || (mobileHome !== null && !onMobileHome)))
         .manualActivation(true)
         .onTouchesDown((event) => {
           const touch = event.changedTouches[0];
@@ -145,6 +151,7 @@ export function useOpenAgentListGesture(enabled: boolean) {
       finishGesture,
       horizontalScroll?.isAnyScrolledRight,
       leftOpenGestureRef,
+      mobileHome,
       motionState,
       openGesturesBlocked,
       position,

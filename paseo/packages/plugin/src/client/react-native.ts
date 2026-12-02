@@ -81,6 +81,12 @@ export type PluginDictationStatus = "idle" | "recording" | "uploading" | "failed
 export interface PluginDictationOptions {
   /** The host that transcribes (the screen's `host.id`). */
   serverId: string;
+  /**
+   * Which composer this is, e.g. `group:<id>`. A dictation outlives the screen: when the screen
+   * unmounts mid-dictation (navigation, plugin reload, a reconnect that remounts it) the app
+   * finishes it and calls `onTranscript` on the next mount with the same key. Default "default".
+   */
+  key?: string;
   /** Called once per confirmed recording with the transcribed text. */
   onTranscript(text: string): void;
   /** Defaults to an error toast. */
@@ -132,6 +138,72 @@ export interface DictationOverlayProps {
 export declare function usePluginDictation(options: PluginDictationOptions): PluginDictation;
 /** The agent composer's recording bar (cancel, level, timer, insert, insert + send). Renders nothing while idle. */
 export declare const DictationOverlay: ComponentType<DictationOverlayProps>;
+
+export interface PluginOutboxOptions {
+  /** The host the plugin's server runs on (the screen's `host.id`). */
+  serverId: string;
+  /** Which composer, e.g. `group:<id>`. Messages for one key are delivered in order. */
+  key: string;
+}
+
+export interface PluginOutboxMessage {
+  /** The clientMessageId the plugin's method receives on every attempt. */
+  id: string;
+  text: string;
+  /** sending: saved, on its way (retried until the host answers). sent: the method answered. */
+  state: "sending" | "sent" | "failed";
+  /** The last attempt's error (a failed message, or a retry waiting for the host). */
+  error: string | null;
+  /** What the method answered, once sent. */
+  output: unknown;
+  createdAt: number;
+}
+
+export interface PluginOutbox {
+  /** This composer's messages not yet settled, oldest first. */
+  messages: readonly PluginOutboxMessage[];
+  /**
+   * Saves the message on the device, then calls the plugin's RPC `method` with `input` plus
+   * `clientMessageId`, retrying across disconnects, plugin reloads and app restarts. Resolves with
+   * the id once saved (clear the composer then). The method must answer a repeated
+   * `clientMessageId` without acting twice.
+   */
+  send(input: {
+    method: string;
+    input: Record<string, unknown>;
+    text: string;
+    dictated?: boolean;
+  }): Promise<string>;
+  /** Try a waiting message now, or send a failed one again under a new id. */
+  retry(id: string): Promise<void>;
+  /** Drop a message that is not sent yet (one already on the wire may still land). */
+  remove(id: string): Promise<void>;
+  /** The plugin's own view shows the sent message: forget the outbox copy. */
+  settle(id: string): Promise<void>;
+}
+
+/**
+ * The app's message outbox (the agent composer's) for a plugin composer. Missing on apps older
+ * than this API: feature-detect it on the module namespace.
+ */
+export declare function usePluginOutbox(options: PluginOutboxOptions): PluginOutbox;
+
+export interface PluginDraftOptions {
+  serverId: string;
+  /** Which composer, e.g. `group:<id>`. */
+  key: string;
+}
+
+export interface PluginDraft {
+  text: string;
+  setText(text: string): void;
+}
+
+/**
+ * A composer's unsent text, saved on the device like an agent composer's draft: it survives a
+ * remount, a plugin reload and an app restart. Missing on older apps: feature-detect it.
+ */
+export declare function usePluginDraft(options: PluginDraftOptions): PluginDraft;
 
 export interface PluginPickImageOptions {
   /** Crop to a square in the picker (where the platform supports it). Default true. */

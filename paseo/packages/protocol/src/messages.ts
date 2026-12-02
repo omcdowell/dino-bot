@@ -750,6 +750,16 @@ export const AgentStreamEventPayloadSchema = z.discriminatedUnion("type", [
     provider: AgentProviderSchema,
     turnId: z.string().optional(),
     usage: AgentUsageSchema.optional(),
+    // Optional: daemons before text-integrity omit it, and apps that predate it ignore it.
+    assistantText: z
+      .object({
+        messageId: z.string().optional(),
+        length: z.number(),
+        hash: z.string(),
+        seqStart: z.number().optional(),
+        epoch: z.string().optional(),
+      })
+      .optional(),
   }),
   z.object({
     type: z.literal("turn_failed"),

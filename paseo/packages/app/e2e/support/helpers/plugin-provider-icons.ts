@@ -5,7 +5,7 @@ import { expect, test as base, type Page } from "../fixtures";
 import { gotoAppShell, openSettings } from "./app";
 import { openModelPicker } from "./agent-profiles";
 import { openAgentRoute } from "./mock-agent";
-import { connectNewWorkspaceDaemonClient, openGlobalNewWorkspaceComposer } from "./new-workspace";
+import { connectNewWorkspaceDaemonClient } from "./new-workspace";
 import { copyPluginExample } from "./plugin-fixture";
 import { seedWorkspace, type SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
@@ -40,14 +40,6 @@ async function expectProviderIcon(surface: Locator, paths: string[]): Promise<vo
   await expect
     .poll(() => surface.locator("svg").evaluateAll(readIconDrawings))
     .toContainEqual(paths);
-}
-
-async function selectPluginModel(page: Page): Promise<void> {
-  await openModelPicker(page);
-  await page.getByRole("button", { name: "Back", exact: true }).click();
-  await page.getByText("Direct provider example", { exact: true }).click();
-  await page.getByText("Example 1", { exact: true }).click();
-  await expect(page.getByRole("button", { name: MODEL_LABEL, exact: true })).toBeVisible();
 }
 
 async function capture(page: Page, testInfo: TestInfo, name: string): Promise<void> {
@@ -115,41 +107,6 @@ export async function verifyProviderSettings({
   });
 }
 
-export async function verifyNewWorkspaceModelIcon({
-  page,
-  iconPaths,
-  testInfo,
-}: ProviderIconJourney): Promise<void> {
-  await test.step("new workspace keeps the picker icon on its selected model button", async () => {
-    await openGlobalNewWorkspaceComposer(page);
-    await selectPluginModel(page);
-    await openModelPicker(page);
-    await expectProviderIcon(page.getByTestId("model-row-direct-example-example-1"), iconPaths);
-    await capture(page, testInfo, "new-workspace-picker");
-    await page.keyboard.press("Escape");
-    await expectProviderIcon(
-      page.getByRole("button", { name: MODEL_LABEL, exact: true }),
-      iconPaths,
-    );
-    await capture(page, testInfo, "new-workspace-selected-model");
-  });
-}
-
-export async function verifyCompactModelIcon({
-  page,
-  iconPaths,
-  testInfo,
-}: ProviderIconJourney): Promise<void> {
-  await test.step("compact composer preserves the same provider icon", async () => {
-    await page.setViewportSize(COMPACT);
-    await expectProviderIcon(
-      page.getByRole("button", { name: MODEL_LABEL, exact: true }),
-      iconPaths,
-    );
-    await capture(page, testInfo, "compact-selected-model");
-  });
-}
-
 export async function verifyExistingAgentModelIcon({
   page,
   iconPaths,
@@ -171,5 +128,24 @@ export async function verifyExistingAgentModelIcon({
       iconPaths,
     );
     await capture(page, testInfo, "agent-selected-model");
+    await openModelPicker(page);
+    await expectProviderIcon(page.getByTestId("model-row-direct-example-example-1"), iconPaths);
+    await capture(page, testInfo, "agent-model-picker");
+    await page.keyboard.press("Escape");
+  });
+}
+
+export async function verifyCompactModelIcon({
+  page,
+  iconPaths,
+  testInfo,
+}: ProviderIconJourney): Promise<void> {
+  await test.step("compact composer preserves the same provider icon", async () => {
+    await page.setViewportSize(COMPACT);
+    await expectProviderIcon(
+      page.getByRole("button", { name: MODEL_LABEL, exact: true }),
+      iconPaths,
+    );
+    await capture(page, testInfo, "compact-selected-model");
   });
 }

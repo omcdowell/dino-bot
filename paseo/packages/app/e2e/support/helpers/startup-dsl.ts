@@ -2,6 +2,8 @@ import type { Route } from "@playwright/test";
 import { expect, type Page } from "../fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "./daemon-registry";
 import { wsRoutePatternForPort } from "./daemon-port";
+import { expectAppRoute } from "./route-assertions";
+import { buildSettingsHostSectionRoute } from "@/utils/host-routes";
 
 const DISABLE_DEFAULT_SEED_ONCE_KEY = "@paseo:e2e-disable-default-seed-once";
 const SEED_NONCE_KEY = "@paseo:e2e-seed-nonce";
@@ -156,14 +158,15 @@ class StartupAssertions {
     this.page = page;
   }
 
-  async expectsSavedHostShell(input: { serverId: string; label: string }): Promise<this> {
-    await this.page.getByRole("button", { name: "Open menu", exact: true }).click();
-    await this.page.getByTestId("sidebar-hosts-trigger").click();
-    const hostRow = this.page.getByTestId(`sidebar-host-row-${input.serverId}`);
-    await expect(hostRow).toBeVisible({ timeout: 15_000 });
-    await expect(hostRow).toContainText(input.label);
-    await expect(this.page.getByTestId("sidebar-add-project")).toBeVisible();
-    await expect(this.page.getByTestId("sidebar-settings")).toBeVisible();
+  /**
+   * With no workspace to restore, the host index lands on the saved host's Plugins settings
+   * (resolveHostIndexRoute); the sidebar shell and its /open-project home were deleted.
+   */
+  async expectsSavedHostShell(input: { serverId: string }): Promise<this> {
+    await expectAppRoute(this.page, buildSettingsHostSectionRoute(input.serverId, "plugins"), {
+      timeout: 30_000,
+    });
+    await expect(this.page.getByText("Plugins", { exact: true }).first()).toBeVisible();
     await expect(this.page.getByTestId("welcome-screen")).toHaveCount(0);
     return this;
   }
@@ -186,12 +189,6 @@ class StartupAssertions {
     await expect(this.page.getByTestId("startup-splash")).toBeVisible({
       timeout: 15_000,
     });
-    return this;
-  }
-
-  async expectsSidebarHidden(): Promise<this> {
-    await expect(this.page.locator('[data-testid="sidebar-settings"]:visible')).toHaveCount(0);
-    await expect(this.page.locator('[data-testid="sidebar-project-list"]:visible')).toHaveCount(0);
     return this;
   }
 

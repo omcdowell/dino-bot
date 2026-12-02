@@ -33,16 +33,24 @@ import {
   type TextInputKeyPressEventData,
 } from "react-native";
 import { HOP_CAP, LEAD_ASSIGN_CAP, leadsFirst, type Group, type RoomMessage } from "../shared/rooms/schema";
-import { ROOM_POST_MAX } from "../shared/rooms/rpc";
+import { ROOM_POST_MAX, roomsPostRpc } from "../shared/rooms/rpc";
 import type { RoomMemberState, RoomSummary } from "./group-types";
 import { botsOpenRpc, type Bot } from "../shared/rpc";
 import { BotAvatar, type AvatarSource } from "./bot-avatar";
 import { BOTS_QUERY_KEY, useBotsData } from "./bot-data";
 import { useKeyboardInset } from "./keyboard-inset";
 import { useSwipeDownDismiss } from "./swipe-dismiss";
-import { hostDictation, insertDictation, showsDictationOverlay, type HostDictation } from "./group-dictation";
+import {
+  hostDictation,
+  insertDictation,
+  keepDraft,
+  keptDrafts,
+  showsDictationOverlay,
+  type HostDictation,
+} from "./group-dictation";
 import { useGroupInfoRequests } from "./group-header";
 import { pendingArrived, startPending, type PendingPost } from "./group-pending";
+import { groupOutboxKey, hostOutbox, outboxBubbles, outboxLine, postedRefusals, type HostDraft, type HostOutbox } from "./group-outbox";
 import { openChatPatiently, startingLabel } from "./bot-open";
 import { AvatarRow, GroupAvatar } from "./group-avatar";
 import { accentFill, accentOn, accentText } from "./accent";
@@ -171,7 +179,26 @@ function useOpenMain(navigation: Navigation, bots: readonly Bot[]) {
 
 // ---------- transcript ----------
 
-function UserBubble({ msg, delivery, ctx, pending }: { msg: { text: string }; delivery: string; ctx: Ctx; pending?: boolean }) {
+/** A bubble the outbox still holds: shown greyed; a failed one offers Retry and Delete. */
+type PendingBubble = { key: string; text: string; delivery: string; failed?: boolean; onRetry?(): void; onRemove?(): void };
+
+function UserBubble({
+  msg,
+  delivery,
+  ctx,
+  pending,
+  failed,
+  onRetry,
+  onRemove,
+}: {
+  msg: { text: string };
+  delivery: string;
+  ctx: Ctx;
+  pending?: boolean;
+  failed?: boolean;
+  onRetry?(): void;
+  onRemove?(): void;
+}) {
   const { c } = ctx;
   return (
     <View style={{ alignItems: "flex-end" }}>
@@ -202,8 +229,22 @@ function UserBubble({ msg, delivery, ctx, pending }: { msg: { text: string }; de
         <View style={subtle}>
           <Icon name="ArrowRight" size={12} color={c.foregroundMuted} />
         </View>
-        <Text style={[{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16 }, subtle]}>{delivery}</Text>
+        <Text style={[{ color: failed ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 16 }, subtle]}>{delivery}</Text>
       </View>
+      {failed ? (
+        <View style={{ flexDirection: "row", gap: 16, marginTop: 4 }}>
+          {onRetry ? (
+            <Pressable testID="group-pending-retry" accessibilityRole="button" onPress={onRetry} hitSlop={8}>
+              <Text style={{ color: accentText(c), fontSize: 13, fontWeight: "600" }}>Retry</Text>
+            </Pressable>
+          ) : null}
+          {onRemove ? (
+            <Pressable testID="group-pending-delete" accessibilityRole="button" onPress={onRemove} hitSlop={8}>
+              <Text style={{ color: c.foregroundMuted, fontSize: 13 }}>Delete</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
     </View>
   );
 }
@@ -326,7 +367,7 @@ function Transcript({
   ctx: Ctx;
   messages: RoomMessage[];
   members: RoomMemberState[];
-  pending: { text: string; delivery: string } | null;
+  pending: readonly PendingBubble[];
   isLoading: boolean;
   error: unknown;
   now: number;
@@ -378,7 +419,7 @@ function Transcript({
       <View style={{ paddingTop: 16, gap: 14 }}>
       {isLoading ? <ActivityIndicator color={c.foregroundMuted} /> : null}
       {error ? <Text style={{ color: c.statusDanger }}>{errorText(error)}</Text> : null}
-      {!isLoading && !error && !items.length && !pending ? (
+      {!isLoading && !error && !items.length && !pending.length ? (
         <Text style={{ color: c.foregroundMuted, textAlign: "center", marginTop: 24, fontSize: 14 }}>
           No messages yet. Every message goes to {leadsLabel(ctx.group, ctx.names)}; @name wakes others too.
         </Text>
@@ -400,7 +441,18 @@ function Transcript({
             return <SystemLine key={item.key} text={item.text} icon={item.icon} c={c} />;
         }
       })}
-      {pending ? <UserBubble msg={pending} delivery={pending.delivery} ctx={ctx} pending /> : null}
+      {pending.map((p) => (
+        <UserBubble
+          key={p.key}
+          msg={p}
+          delivery={p.delivery}
+          ctx={ctx}
+          pending
+          failed={p.failed}
+          onRetry={p.onRetry}
+          onRemove={p.onRemove}
+        />
+      ))}
       {quiet ? <SystemLine text={quiet} icon="check" c={c} /> : null}
       </View>
     </InsetScrollView>
@@ -514,7 +566,15 @@ function LeadTag({ c }: { c: Colors }) {
 
 // The app's dictation, fixed for the life of the bundle, so the hook below is always (or never) called.
 const DICTATION = hostDictation(pluginReactNative);
-const useMic: (options: { serverId: string; onTranscript(text: string): void }) => HostDictation | null =
+// The app's outbox and saved drafts (group-outbox.ts); fixed for the bundle like the mic.
+const OUTBOX = hostOutbox(pluginReactNative);
+const useGroupOutbox: (options: { serverId: string; key: string }) => HostOutbox | null = OUTBOX
+  ? OUTBOX.usePluginOutbox
+  : () => null;
+const useSavedDraft: (options: { serverId: string; key: string }) => HostDraft | null = OUTBOX
+  ? OUTBOX.usePluginDraft
+  : () => null;
+const useMic: (options: { serverId: string; key: string; onTranscript(text: string): void }) => HostDictation | null =
   DICTATION ? DICTATION.usePluginDictation : () => null;
 
 function Composer({
@@ -539,7 +599,15 @@ function Composer({
   onSend(text: string, opts: { assign: boolean }): Promise<boolean>;
 }) {
   const { c, group, names } = ctx;
-  const [draft, setDraft] = useState("");
+  // Saved by the app (survives a remount, a plugin reload and an app kill). Older apps: kept outside the bundle
+  // for the session only (a remount keeps it, an app kill does not).
+  const saved = useSavedDraft({ serverId, key: groupOutboxKey(group.id) });
+  const [localDraft, setLocalDraft] = useState(() => keptDrafts().get(group.id) ?? "");
+  useEffect(() => {
+    if (!saved) keepDraft(group.id, localDraft);
+  }, [saved, group.id, localDraft]);
+  const draft = saved ? saved.text : localDraft;
+  const setDraft = saved ? saved.setText : setLocalDraft;
   /** Assign toggle: off by default, shown only while the draft @names a member, reset after each send. */
   const [assignOn, setAssignOn] = useState(false);
   const [cursor, setCursor] = useState(0);
@@ -555,6 +623,7 @@ function Composer({
   const sendAfterTranscript = useRef(false);
   const mic = useMic({
     serverId,
+    key: `group:${group.id}`,
     onTranscript: (spoken) => {
       const next = insertDictation(latest.current.draft, latest.current.cursor, spoken);
       setDraft(next.text);
@@ -1252,6 +1321,7 @@ export function GroupScreen({
   useGroupInfoRequests(groupId, setInfoOpen);
   const [panelOpen, setPanelOpen] = useState(true);
   const [pending, setPending] = useState<PendingPost | null>(null);
+  const outbox = useGroupOutbox({ serverId: host.id, key: groupOutboxKey(groupId) });
 
   const group = useMemo(() => (summary ? toGroup(summary) : null), [summary]);
   const names = useMemo(() => namesFor(summary, bots), [summary, bots]);
@@ -1263,6 +1333,25 @@ export function GroupScreen({
   useEffect(() => {
     if (arrived) setPending(null);
   }, [arrived]);
+  // Outbox messages the thread shows are settled; the rest keep a bubble until then.
+  const bubbles = useMemo(() => outboxBubbles(outbox?.messages ?? [], thread.messages), [outbox?.messages, thread.messages]);
+  const settleKey = bubbles.settle.join(",");
+  useEffect(() => {
+    for (const id of bubbles.settle) void outbox?.settle(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [settleKey]);
+  // The refusal notice the direct send gave, once per message, when the host's answer arrives.
+  const toldRefused = useRef(new Set<string>());
+  useEffect(() => {
+    for (const msg of outbox?.messages ?? []) {
+      if (msg.state !== "sent" || toldRefused.current.has(msg.id)) continue;
+      toldRefused.current.add(msg.id);
+      const refused = postedRefusals(msg.output);
+      if (refused.length) {
+        toast.show(`Not passed to ${refused.map((r) => displayName(r.bot, names)).join(", ")}`, { variant: "warning" });
+      }
+    }
+  }, [outbox?.messages, names, toast]);
 
   if (!group) {
     return (
@@ -1292,6 +1381,20 @@ export function GroupScreen({
   const send = async (text: string, opts: { assign: boolean } = { assign: false }): Promise<boolean> => {
     const hint = composerHint(text, group, names, { assign: opts.assign });
     const delivery = hint[1]?.text ?? "";
+    if (outbox) {
+      // Saved on the device before the composer clears; the app delivers it (same id every retry).
+      try {
+        await outbox.send({
+          method: roomsPostRpc.name,
+          input: { groupId, text, ...(opts.assign ? { assign: true } : {}) },
+          text,
+        });
+        return true;
+      } catch (cause) {
+        toast.error(`Not saved: ${errorText(cause)}`);
+        return false;
+      }
+    }
     setPending(startPending(text, `Sending to ${delivery}…`, thread.messages));
     try {
       const result = await post(text, { assign: opts.assign });
@@ -1317,7 +1420,17 @@ export function GroupScreen({
         ctx={ctx}
         messages={thread.messages}
         members={thread.members}
-        pending={arrived ? null : pending}
+        pending={[
+          ...(arrived || !pending ? [] : [{ key: "direct", text: pending.text, delivery: pending.delivery }]),
+          ...bubbles.show.map((msg) => ({
+            key: msg.id,
+            text: msg.text,
+            delivery: outboxLine(msg, composerHint(msg.text, group, names, {})[1]?.text ?? ""),
+            failed: msg.state === "failed",
+            onRetry: () => void outbox?.retry(msg.id),
+            onRemove: () => void outbox?.remove(msg.id),
+          })),
+        ]}
         isLoading={thread.isLoading}
         error={thread.error}
         now={now}

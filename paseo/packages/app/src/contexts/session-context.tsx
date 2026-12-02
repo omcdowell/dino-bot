@@ -450,6 +450,9 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
         epoch,
         timestamp: parsedTimestamp,
       });
+      if (event.type === "turn_completed" && event.assistantText) {
+        sync.checkAssistantText(agentId, event.assistantText);
+      }
 
       // NOTE: We don't update lastActivityAt on every stream event to prevent
       // cascading rerenders. The agent_update handler updates agent.lastActivityAt

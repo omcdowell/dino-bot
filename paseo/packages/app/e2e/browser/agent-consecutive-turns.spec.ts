@@ -1,14 +1,7 @@
 import type { Page } from "@playwright/test";
 import { expect, test as baseTest } from "../support/fixtures";
 import { expectAgentIdle } from "../support/helpers/agent-stream";
-import {
-  attachImageFromMenu,
-  expectAttachmentPill,
-  expectComposerVisible,
-  submitMessage,
-} from "../support/helpers/composer";
-import { clickNewChat, gotoWorkspace } from "../support/helpers/launcher";
-import { seedWorkspace } from "../support/helpers/seed-client";
+import { submitMessage } from "../support/helpers/composer";
 import {
   openAgentRoute,
   seedMockAgentWorkspace,
@@ -73,15 +66,6 @@ interface ActivityOracleState {
 }
 
 type RunningReleaseOrder = "turn-before-response" | "response-before-turn" | "snapshot-before-turn";
-
-const FIRST_PROMPT_IMAGE = {
-  name: "first-prompt.png",
-  mimeType: "image/png",
-  buffer: Buffer.from(
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-    "base64",
-  ),
-};
 
 declare global {
   interface Window {
@@ -442,70 +426,6 @@ function formatFrames(frames: TurnFrame[], centers: number | number[]): string {
     .join("\n");
 }
 
-function submittedRowContentTop(frame: TurnFrame | undefined): number | undefined {
-  const viewportTop = frame?.userRow.rect?.top;
-  const scrollTop = frame?.scroll.scrollTop;
-  return viewportTop == null || scrollTop == null ? undefined : viewportTop + scrollTop;
-}
-
-function expectRowContinuity(frames: TurnFrame[]): void {
-  const first = frames.findIndex((frame) => hasPaintedLayout(frame.userRow));
-  const baselineFrame = frames[first];
-  const baselineContentTop = submittedRowContentTop(baselineFrame);
-  const disappeared = frames.findIndex(
-    (frame, index) => index > first && !hasPaintedLayout(frame.userRow),
-  );
-  const reappeared = frames.findIndex(
-    (frame, index) => index > disappeared && disappeared >= 0 && hasPaintedLayout(frame.userRow),
-  );
-  const contentShifted = frames.findIndex((frame, index) => {
-    const contentTop = submittedRowContentTop(frame);
-    return (
-      index > first &&
-      hasPaintedLayout(frame.userRow) &&
-      baselineContentTop !== undefined &&
-      contentTop !== undefined &&
-      Math.abs(contentTop - baselineContentTop) > 1
-    );
-  });
-  const viewportChanged = frames.findIndex(
-    (frame, index) =>
-      index > first &&
-      [
-        geometryChanged(frame.scroll.rect?.top, baselineFrame?.scroll.rect?.top),
-        geometryChanged(frame.scroll.rect?.height, baselineFrame?.scroll.rect?.height),
-        geometryChanged(frame.scroll.clientHeight, baselineFrame?.scroll.clientHeight),
-      ].some(Boolean),
-  );
-  const attachmentMissing = frames.findIndex(
-    (frame, index) => index >= first && !hasPaintedLayout(frame.attachment),
-  );
-  const violations = [
-    ...(first < 0 ? ["submitted row never became visible"] : []),
-    ...(disappeared >= 0
-      ? [
-          `submitted row disappeared for ${Math.max(0, reappeared - disappeared)} recorded frames (${Math.max(0, (frames[reappeared]?.at ?? frames.at(-1)?.at ?? 0) - frames[disappeared].at).toFixed(1)}ms) before authoritative recovery`,
-        ]
-      : []),
-    ...(contentShifted >= 0
-      ? [
-          `submitted row moved in scroll content from ${baselineContentTop?.toFixed(1)} to ${submittedRowContentTop(frames[contentShifted])?.toFixed(1)}`,
-        ]
-      : []),
-    ...(viewportChanged >= 0 ? ["scroll viewport geometry changed"] : []),
-    ...(attachmentMissing >= 0 ? ["submitted image attachment left the painted layout"] : []),
-  ];
-  let failure = Math.max(0, first);
-  if (attachmentMissing >= 0) failure = attachmentMissing;
-  if (viewportChanged >= 0) failure = viewportChanged;
-  if (contentShifted >= 0) failure = contentShifted;
-  if (disappeared >= 0) failure = disappeared;
-  expect(
-    violations,
-    `transition violations:\n${formatFrames(frames, [failure, Math.max(failure, reappeared)])}`,
-  ).toEqual([]);
-}
-
 interface FrameViolation {
   frame: number;
   reason: string;
@@ -694,45 +614,6 @@ function expectSubmittedMessageHeightStable(frames: TurnFrame[]): void {
   expect(changes, `submitted message geometry changed:\n${changes.join("\n")}`).toEqual([]);
 }
 
-function expectAtomicFirstPromptTransition(frames: TurnFrame[]): void {
-  expectRowContinuity(frames);
-  const first = frames.findIndex((frame) => hasPaintedLayout(frame.userRow));
-  const transition = frames.slice(first);
-  const violations: FrameViolation[] = [];
-  for (const [offset, frame] of transition.entries()) {
-    const index = first + offset;
-    violations.push(
-      ...violationsForChecks(index, [
-        {
-          passes: hasPaintedLayout(frame.footerRow),
-          reason: "footer was not painted with the first prompt",
-        },
-        {
-          passes: hasPaintedLayout(frame.spinner),
-          reason: "working spinner was not painted with the first prompt",
-        },
-        {
-          passes: hasPaintedLayout(frame.composer) && frame.composer.value === "",
-          reason: "composer was not painted and empty with the first prompt",
-        },
-        {
-          passes: !frame.agentTab.mounted || hasPaintedLayout(frame.tabProgress),
-          reason: "created agent tab appeared without running state",
-        },
-        {
-          passes: !frame.agentTab.mounted || hasPaintedLayout(frame.interruptControl),
-          reason: "created agent appeared without its interrupt control",
-        },
-      ]),
-    );
-  }
-  const failure = violations[0]?.frame ?? Math.max(first, 0);
-  expect(
-    violations,
-    `transition violations:\n${violations.map(({ frame, reason }) => `frame ${frame}: ${reason}`).join("\n")}\n\nframe record:\n${formatFrames(frames, failure)}`,
-  ).toEqual([]);
-}
-
 async function recordDelayedRunningTransition(
   page: Page,
   agent: MockAgentWorkspace,
@@ -809,51 +690,6 @@ async function recordDelayedRunningTransition(
     gate.setAgentStreamSuppressed(false);
   }
 }
-
-// The first prompt of a brand new agent is submitted before the agent exists, so the
-// authoritative timeline arrives after the row is already on screen. That is the only
-// path where hydration can move an already-visible message.
-test("keeps the first prompt of a new agent in place through authoritative hydration", async ({
-  page,
-}) => {
-  const workspace = await seedWorkspace({ repoPrefix: "new-agent-first-prompt-" });
-  try {
-    await page.addInitScript(() => {
-      localStorage.setItem(
-        "@paseo:create-agent-preferences",
-        JSON.stringify({
-          provider: "mock",
-          providerPreferences: {
-            mock: { mode: "load-test", model: "ten-second-stream" },
-          },
-        }),
-      );
-    });
-    const gate = await installDaemonWebSocketGate(page);
-    await gotoWorkspace(page, workspace.workspaceId);
-    await clickNewChat(page);
-    await expectComposerVisible(page);
-
-    const prompt = "Delay synthetic user message by 300ms.";
-    gate.holdNextServerMessage("fetch_agent_timeline_response");
-    gate.setAgentStreamEventSuppressed("timeline", true);
-    await attachImageFromMenu(page, FIRST_PROMPT_IMAGE);
-    await expectAttachmentPill(page, "composer-image-attachment-pill");
-    await recordTurnFrames(page, prompt);
-    await submitMessage(page, prompt);
-
-    const submittedRow = page.getByTestId("user-message").filter({ hasText: prompt }).first();
-    await expect(submittedRow).toBeVisible();
-    await gate.waitForHeldServerMessage("fetch_agent_timeline_response");
-    gate.truncateHeldTimelineAfterLast("user_message");
-    gate.releaseHeldServerMessage("fetch_agent_timeline_response");
-    await expect(submittedRow.getByTestId("rewind-menu-trigger")).toBeVisible();
-    await recordPaintsFor(page, 80);
-    expectAtomicFirstPromptTransition(await stopTurnFrameRecording(page));
-  } finally {
-    await workspace.cleanup();
-  }
-});
 
 test("keeps follow-up activity continuous when turn starts before response", async ({
   page,

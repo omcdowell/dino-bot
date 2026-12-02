@@ -11,7 +11,6 @@ import {
   expectWorkspaceTabVisible,
   openWorkspaceWithAgents,
 } from "../support/helpers/archive-tab";
-import { clickNewChat } from "../support/helpers/launcher";
 import { expectComposerVisible } from "../support/helpers/composer";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace } from "../support/helpers/seed-client";
@@ -22,20 +21,16 @@ import {
   expectWorkspaceTabsAbsent,
 } from "../support/helpers/workspace-tabs";
 import {
-  expectSidebarWorkspaceSelected,
   expectWorkspaceHeader,
   expectWorkspaceHeaderAbsent,
   expectMenuButtonVisible,
   expectHostConnectingOrOffline,
   expectReconnectingToastVisible,
   expectReconnectingToastGone,
-  switchWorkspaceViaSidebar,
-  waitForSidebarHydration,
-  waitForWorkspaceInSidebar,
+  switchWorkspace,
   workspaceDeckEntryLocator,
   expectWorkspaceDeckEntryCount,
 } from "../support/helpers/workspace-ui";
-import { clickSettingsBackToWorkspace } from "../support/helpers/settings";
 import { getServerId } from "../support/helpers/server-id";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
@@ -73,24 +68,6 @@ async function expectNoLoadingWorkspacePane(
 
 async function expectNoLoadingPane(page: Page): Promise<void> {
   await expect(page.getByText(LOADING_WORKSPACE_TEXT_PATTERN)).toHaveCount(0);
-}
-
-async function getVisibleDraftTabCount(page: Page): Promise<number> {
-  return page.locator('[data-testid^="workspace-tab-draft"]').filter({ visible: true }).count();
-}
-
-async function closeFirstVisibleDraftTab(page: Page): Promise<void> {
-  const tab = page
-    .locator('[data-testid^="workspace-tab-draft"]')
-    .filter({ visible: true })
-    .first();
-  await expect(tab).toBeVisible({ timeout: 30_000 });
-  await tab.hover();
-  const closeButton = page.locator('[data-testid^="workspace-draft-close-"]').filter({
-    visible: true,
-  });
-  await expect(closeButton.first()).toBeVisible({ timeout: 30_000 });
-  await closeButton.first().click();
 }
 
 test.describe("Workspace navigation regression", () => {
@@ -147,8 +124,6 @@ test.describe("Workspace navigation regression", () => {
         title: `workspace-reconnect-${Date.now()}`,
       });
 
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
       await page.goto(buildHostAgentDetailRoute(serverId, agent.id, agent.workspaceId));
       await page.waitForURL(
         (url) => url.pathname.includes("/workspace/") && !url.searchParams.has("open"),
@@ -221,17 +196,14 @@ test.describe("Workspace navigation regression", () => {
         label: "Inactive host",
         port: secondaryHost.port,
       });
-      await waitForWorkspaceInSidebar(page, {
-        serverId: secondaryHost.serverId,
-        workspaceId: secondaryWorkspace.workspaceId,
-      });
-      await switchWorkspaceViaSidebar({
+      await switchWorkspace({
         page,
         serverId: secondaryHost.serverId,
         workspaceId: secondaryWorkspace.workspaceId,
+        name: secondaryWorkspace.workspaceName,
       });
       await waitForWorkspaceTabsVisible(page);
-      await switchWorkspaceViaSidebar({
+      await switchWorkspace({
         page,
         serverId: getServerId(),
         workspaceId: primaryWorkspace.workspaceId,
@@ -268,7 +240,7 @@ test.describe("Workspace navigation regression", () => {
     await expect(page).toHaveURL(/\/settings\/general$/);
   });
 
-  test("cold workspace URL keeps sidebar workspace navigation functional", async ({ page }) => {
+  test("cold workspace URL keeps in-app workspace navigation functional", async ({ page }) => {
     const serverId = getServerId();
 
     const firstWorkspace = await seedWorkspace({ repoPrefix: "workspace-cold-url-a-" });
@@ -276,27 +248,18 @@ test.describe("Workspace navigation regression", () => {
 
     try {
       await page.goto(buildHostWorkspaceRoute(serverId, firstWorkspace.workspaceId));
-      await waitForSidebarHydration(page);
       await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, firstWorkspace.workspaceId), {
         timeout: 30_000,
       });
 
-      const secondRow = page.getByTestId(
-        `sidebar-workspace-row-${serverId}:${secondWorkspace.workspaceId}`,
-      );
-      await expect(secondRow).toBeVisible({ timeout: 30_000 });
-      await secondRow.click();
-
-      await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, secondWorkspace.workspaceId), {
-        timeout: 30_000,
-      });
+      await switchWorkspace({ page, serverId, workspaceId: secondWorkspace.workspaceId });
     } finally {
       await secondWorkspace.cleanup();
       await firstWorkspace.cleanup();
     }
   });
 
-  test("sidebar navigation and reload keep workspace selection and tabs aligned", async ({
+  test("workspace navigation and reload keep workspace selection and tabs aligned", async ({
     page,
   }) => {
     const serverId = getServerId();
@@ -316,8 +279,6 @@ test.describe("Workspace navigation regression", () => {
         title: `workspace-nav-b-${Date.now()}`,
       });
 
-      await gotoAppShell(page);
-      await waitForSidebarHydration(page);
       await openWorkspaceWithAgents(page, [firstAgent, secondAgent]);
 
       const firstDeckEntry = workspaceDeckEntryLocator(page, serverId, firstWorkspace.workspaceId);
@@ -327,7 +288,7 @@ test.describe("Workspace navigation regression", () => {
         secondWorkspace.workspaceId,
       );
 
-      await switchWorkspaceViaSidebar({
+      await switchWorkspace({
         page,
         serverId,
         workspaceId: firstWorkspace.workspaceId,
@@ -335,17 +296,6 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, firstWorkspace.workspaceId), {
         timeout: 30_000,
-      });
-      await expectSidebarWorkspaceSelected({
-        page,
-        serverId,
-        workspaceId: firstWorkspace.workspaceId,
-      });
-      await expectSidebarWorkspaceSelected({
-        page,
-        serverId,
-        workspaceId: secondWorkspace.workspaceId,
-        selected: false,
       });
       await expectWorkspaceHeader(page, {
         title: firstWorkspace.workspaceName,
@@ -359,7 +309,7 @@ test.describe("Workspace navigation regression", () => {
       ]);
       await expect(firstDeckEntry).toBeVisible({ timeout: 30_000 });
 
-      await switchWorkspaceViaSidebar({
+      await switchWorkspace({
         page,
         serverId,
         workspaceId: secondWorkspace.workspaceId,
@@ -367,17 +317,6 @@ test.describe("Workspace navigation regression", () => {
       await waitForWorkspaceTabsVisible(page);
       await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, secondWorkspace.workspaceId), {
         timeout: 30_000,
-      });
-      await expectSidebarWorkspaceSelected({
-        page,
-        serverId,
-        workspaceId: secondWorkspace.workspaceId,
-      });
-      await expectSidebarWorkspaceSelected({
-        page,
-        serverId,
-        workspaceId: firstWorkspace.workspaceId,
-        selected: false,
       });
       await expectWorkspaceHeader(page, {
         title: secondWorkspace.workspaceName,
@@ -424,7 +363,7 @@ test.describe("Workspace navigation regression", () => {
       await expect(firstDeckEntry).toBeHidden();
       await expectWorkspaceDeckEntryCount(page, 2);
 
-      await switchWorkspaceViaSidebar({
+      await switchWorkspace({
         page,
         serverId,
         workspaceId: firstWorkspace.workspaceId,
@@ -439,15 +378,9 @@ test.describe("Workspace navigation regression", () => {
       await expectWorkspaceDeckEntryCount(page, 2);
 
       await page.reload();
-      await waitForSidebarHydration(page);
       await waitForWorkspaceTabsVisible(page);
       await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, firstWorkspace.workspaceId), {
         timeout: 30_000,
-      });
-      await expectSidebarWorkspaceSelected({
-        page,
-        serverId,
-        workspaceId: firstWorkspace.workspaceId,
       });
       await expectWorkspaceHeader(page, {
         title: firstWorkspace.workspaceName,

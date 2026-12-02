@@ -56,14 +56,18 @@ function installed(d, { sha256 = "old" } = {}) {
 }
 
 /** update() in a child (it prints to stdout), with stand-ins for the restart. `ready`: answers of waitForReady in turn. */
-function runUpdate(L, opts, { ready = [true], env = {} } = {}) {
+function runUpdate(L, opts, { ready = [true], env = {}, daemonUp = true, idle = { code: 0 }, realWait = false, free = null, appBytes = null } = {}) {
   const code = `import { update } from ${JSON.stringify(join(HERE, "lib", "update.mjs"))};
-    const answers = ${JSON.stringify(ready)}; const calls = [];
+    const answers = ${JSON.stringify(ready)}; const calls = []; let waits = 0;
     const r = await update(${JSON.stringify(L)}, ${JSON.stringify(opts)}, {
       startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); return []; },
       waitForReady: async () => ({ ready: answers.length > 1 ? answers.shift() : answers[0] }),
+      daemonUp: async () => ${JSON.stringify(daemonUp)},
+      ${realWait ? "" : `waitIdle: async () => (waits++, ${JSON.stringify(idle)}),`}
+      ${free === null ? "freeBytes: () => null," : `freeBytes: () => ${free},`}
+      ${appBytes === null ? "" : `appBytes: () => ${appBytes},`}
     });
-    console.log("RESULT" + JSON.stringify({ ...r, calls }));`;
+    console.log("RESULT" + JSON.stringify({ ...r, calls, waits }));`;
   const c = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: L.home, DINOBOT_ALLOW_UNSIGNED: "1", DINOBOT_NO_PATH_LINK: "1", ...env }, timeout: 120_000 });
   const m = /RESULT(.*)/.exec(c.stdout);
   return { r: m ? JSON.parse(m[1]) : { crashed: c.stderr }, out: c.stdout + c.stderr };
@@ -173,7 +177,7 @@ describe("update: over the network", () => {
     const url = `http://127.0.0.1:${srv.address().port}/${tar.split("/").pop()}`;
     const L = installed(d);
     const code = `import { update } from ${JSON.stringify(join(HERE, "lib", "update.mjs"))};
-      const r = await update(${JSON.stringify(L)}, { url: ${JSON.stringify(url)} }, { startServices: async () => [], waitForReady: async () => ({ ready: true }) });
+      const r = await update(${JSON.stringify(L)}, { url: ${JSON.stringify(url)} }, { startServices: async () => [], waitForReady: async () => ({ ready: true }), waitIdle: async () => ({ code: 0 }) });
       console.log("RESULT" + JSON.stringify(r));`;
     const out = await new Promise((resolve) => {
       const c = spawn(process.execPath, ["--input-type=module", "-e", code], { env: { PATH: process.env.PATH, HOME: L.home, DINOBOT_ALLOW_UNSIGNED: "1", DINOBOT_NO_PATH_LINK: "1" } });
@@ -202,5 +206,129 @@ describe("update: download helpers", () => {
   it("progressLine: a bar with percent and MB; MB only when the size is unknown", () => {
     assert.equal(progressLine(32 * 1048576, 128 * 1048576), `Downloading  [#####---------------]  25%  32/128 MB`);
     assert.equal(progressLine(5 * 1048576, null), "Downloading  5 MB");
+  });
+});
+
+// UP2: `dinobot update` used to restart the daemon as soon as the download was in, cutting off any bot mid-turn.
+describe("update: waits until no bot is mid-turn (bot-restart wait-idle), --now skips it", () => {
+  /** A fake bot-restart in the install's bin: logs its argv and the installed build, says `lines` on stderr, exits `code`. */
+  function fakeBotRestart(L, { code = 0, stderr = "", stdout = '{"ok":true}' } = {}) {
+    mkdirSync(L.bin, { recursive: true });
+    const log = join(L.home, "bot-restart.log");
+    writeFileSync(
+      join(L.bin, "bot-restart"),
+      `#!/bin/sh\necho "$* built=$(sed 's/.*"built":"\\([^"]*\\)".*/\\1/' "${join(L.app, "MANIFEST.json")}")" >> "${log}"\n${stderr ? `echo '${stderr}' >&2\n` : ""}echo '${stdout}'\nexit ${code}\n`,
+    );
+    chmodSync(join(L.bin, "bot-restart"), 0o755);
+    return () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : []);
+  }
+
+  it("waits with bot-restart wait-idle BEFORE the swap and restart, shows who is busy, then updates", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    const calls = fakeBotRestart(L, { stderr: "bot-restart: waiting until no bot is mid-turn; busy now: Emmet(running)" });
+    const { r, out } = runUpdate(L, { tarball: tar }, { realWait: true });
+    assert.equal(r.ok, true, out);
+    assert.deepEqual(calls(), ["wait-idle --timeout 20m built=old"], "one shared idle check, run while the old version is still in place");
+    assert.match(out, /Waiting until no bot is mid-turn, so the restart cuts no reply off \(up to 20 minutes\)/);
+    assert.match(out, /update --now` restarts without waiting/);
+    assert.match(out, /busy now: Emmet\(running\)/);
+    assert.ok(out.indexOf("Waiting until no bot") < out.indexOf("Updated DinoBot"));
+    assert.deepEqual(r.calls, ["start none restart"]);
+    assert.equal(builtOf(L), "new");
+    assert.match(out, /Claude Code bots start their terminals again on 0\.1\.9 as soon as each is idle/);
+  });
+
+  it("bots stay busy (exit 5): nothing swapped or restarted, says who and how to go on", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    fakeBotRestart(L, { code: 5, stdout: '{"ok":false,"error":"timed out after 1200s; still busy: Emmet(running), cc-yoda(working); nothing done"}' });
+    const { r, out } = runUpdate(L, { tarball: tar }, { realWait: true });
+    assert.equal(r.ok, false, out);
+    assert.equal(r.busy, true);
+    assert.match(out, /Bots stayed mid-turn for 20 minutes \(Emmet\(running\), cc-yoda\(working\)\)\. Run `dinobot update` again when they are done, or `dinobot update --now`\. Nothing changed\./);
+    assert.deepEqual(r.calls, [], "no restart");
+    assert.equal(builtOf(L), "old");
+    assert.ok(!existsSync(join(L.root, "app.new")), "the unpacked update is removed");
+    assert.ok(!existsSync(join(L.root, "app.old")), "nothing was swapped");
+    assert.equal(JSON.parse(readFileSync(L.state, "utf8")).tarballSha256, "old");
+  });
+
+  it("refused in a bot's session (3), another restart running (4), the check failing: nothing changed, each says why", () => {
+    for (const [code, want] of [[3, /inside a bot's own session.*from a terminal/], [4, /Another restart \(bot-restart\) is running/], [1, /Could not check whether a bot is mid-turn.*update --now` to restart anyway/]]) {
+      const d = mkdtempSync(join(TMP, "u-"));
+      const tar = release(d, { version: "0.1.9", built: "new" });
+      const L = installed(d);
+      const { r, out } = runUpdate(L, { tarball: tar }, { idle: { code, result: null } });
+      assert.equal(r.ok, false, out);
+      assert.match(out, want);
+      assert.match(out, /Nothing changed\./);
+      assert.deepEqual(r.calls, []);
+      assert.equal(builtOf(L), "old");
+    }
+    // No bot-restart in the install at all: not a silent restart either.
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    const { r, out } = runUpdate(L, { tarball: tar }, { realWait: true });
+    assert.equal(r.idleUnknown, true, out);
+    assert.match(out, /no .*bot-restart/);
+    assert.deepEqual(r.calls, []);
+  });
+
+  it("--now: no wait, says a bot mid-turn is cut off; a stopped daemon needs no wait either", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    const { r, out } = runUpdate(L, { tarball: tar, now: true }, { idle: { code: 5 } });
+    assert.equal(r.ok, true, out);
+    assert.equal(r.waits, 0);
+    assert.match(out, /--now: restarting without waiting for bots; any bot mid-turn is cut off\./);
+    assert.deepEqual(r.calls, ["start none restart"]);
+    const d2 = mkdtempSync(join(TMP, "u-"));
+    const tar2 = release(d2, { version: "0.1.9", built: "new" });
+    const L2 = installed(d2);
+    const down = runUpdate(L2, { tarball: tar2 }, { daemonUp: false, idle: { code: 5 } });
+    assert.equal(down.r.ok, true, down.out);
+    assert.equal(down.r.waits, 0);
+    assert.match(down.out, /The daemon is not running, so no bot is mid-turn\./);
+  });
+});
+
+// UP2: the update needs ~0.6 GB (download + unpacked app beside the current one) and never looked first.
+describe("update: free disk space is checked before the download", () => {
+  it("too little room: says how much is needed and what app.old would free; nothing downloaded or changed", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    mkdirSync(join(L.root, "app.old"), { recursive: true });
+    const { r, out } = runUpdate(L, { tarball: tar }, { free: 300 * 1048576, appBytes: 500 * 1048576 });
+    assert.equal(r.ok, false, out);
+    assert.deepEqual(r.noSpace, { need: 856 * 1048576, free: 300 * 1048576 });
+    assert.match(out, /Not enough free disk space for the update: it needs about 856 MB in .*, and 300 MB is free\. Nothing changed\. Removing the previous version \(.*app\.old\) frees 500 MB\./);
+    assert.ok(!existsSync(join(L.root, "download")), "nothing downloaded");
+    assert.equal(r.waits, 0);
+    assert.equal(builtOf(L), "old");
+  });
+
+  it("enough room: goes on", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    const { r, out } = runUpdate(L, { tarball: tar }, { free: 900 * 1048576, appBytes: 500 * 1048576 });
+    assert.equal(r.ok, true, out);
+  });
+
+  it("spaceNeeded and dirBytes", async () => {
+    const { dirBytes, spaceNeeded } = await import("../lib/update.mjs");
+    assert.equal(spaceNeeded(0), 256 * 1048576);
+    const d = mkdtempSync(join(TMP, "sz-"));
+    mkdirSync(join(d, "a", "b"), { recursive: true });
+    writeFileSync(join(d, "a", "b", "f"), "x".repeat(1000));
+    writeFileSync(join(d, "g"), "y".repeat(24));
+    assert.equal(dirBytes(d), 1024);
+    assert.equal(dirBytes(join(d, "missing")), 0);
   });
 });

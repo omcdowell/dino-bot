@@ -7,7 +7,9 @@ import { ScreenHeader } from "./screen-header";
 import { ScreenTitle } from "./screen-title";
 import { HeaderToggleButton, headerIconSlotStyle } from "./header-toggle-button";
 import { selectIsAgentListOpen, usePanelStore } from "@/stores/panel-store";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { supportsCompactSidebar, useIsCompactFormFactor } from "@/constants/layout";
+import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
+import { builtinSidebarNavLabelKey } from "@/sidebar-nav/model";
 import { getShortcutOs } from "@/utils/shortcut-platform";
 import { useHasWindowChromeObstruction, useOwnsWindowChromeCorner } from "@/utils/desktop-window";
 import { iconButtonChromeGlyphSize } from "@/components/ui/icon-button-chrome";
@@ -16,7 +18,7 @@ import type { MobileHome } from "@/plugins/mobile-home";
 
 const NO_SHORTCUT: never[] = [];
 
-/** Phones with a plugin home: Back to it, in place of the main-menu (drawer) button. */
+/** Phones with a plugin home: Back to it. Phones have no drawer to open. */
 function BackToHomeButton({
   home,
   resolvedStyle,
@@ -41,6 +43,34 @@ function BackToHomeButton({
       accessibilityLabel={t("common.back")}
     >
       <ChevronLeft size={24} strokeWidth={2} color={theme.colors.foreground} />
+    </HeaderToggleButton>
+  );
+}
+
+/**
+ * Phones before their home is known (or with no home plugin): the menu opens the command center
+ * (search, schedules, settings, workspaces). Never a drawer: phones have none.
+ */
+function PhoneMenuButton({ resolvedStyle }: { resolvedStyle: StyleProp<ViewStyle> }) {
+  const { theme } = useUnistyles();
+  const { t } = useTranslation();
+  const setCommandCenterOpen = useKeyboardShortcutsStore((state) => state.setCommandCenterOpen);
+  const handlePress = useCallback(() => setCommandCenterOpen(true), [setCommandCenterOpen]);
+  const label = t(builtinSidebarNavLabelKey("search"));
+  return (
+    <HeaderToggleButton
+      onPress={handlePress}
+      tooltipLabel={label}
+      tooltipKeys={NO_SHORTCUT}
+      tooltipSide="right"
+      testID="menu-button"
+      nativeID="menu-button"
+      style={resolvedStyle}
+      accessible
+      accessibilityRole="button"
+      accessibilityLabel={label}
+    >
+      <MobileMenuIcon color={theme.colors.foregroundMuted} />
     </HeaderToggleButton>
   );
 }
@@ -148,8 +178,12 @@ export function SidebarMenuToggle({ style, ...props }: SidebarMenuToggleProps = 
   );
 
   const mobileHome = useMobileHome();
-  if (isMobile && mobileHome) {
-    return <BackToHomeButton home={mobileHome} resolvedStyle={resolvedStyle} />;
+  if (isMobile && !supportsCompactSidebar()) {
+    return mobileHome ? (
+      <BackToHomeButton home={mobileHome} resolvedStyle={resolvedStyle} />
+    ) : (
+      <PhoneMenuButton resolvedStyle={resolvedStyle} />
+    );
   }
 
   if (!isMobile && !ownsTopLeft) {

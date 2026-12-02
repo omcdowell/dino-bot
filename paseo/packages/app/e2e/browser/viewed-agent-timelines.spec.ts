@@ -5,7 +5,7 @@ import { seedWorkspace, type SeedDaemonClient } from "../support/helpers/seed-cl
 import { getServerId } from "../support/helpers/server-id";
 import { observeTimelineSubscriptions } from "../support/helpers/timeline-delivery";
 import { waitForWorkspaceTabsVisible } from "../support/helpers/workspace-tabs";
-import { selectWorkspaceInSidebar } from "../support/helpers/sidebar";
+import { switchWorkspace } from "../support/helpers/workspace-ui";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
 import { runWorkspaceActionFromCommandCenter } from "../support/helpers/command-center-workspace-actions";
 import {
@@ -260,12 +260,12 @@ test.describe("Viewed agent timelines", () => {
     const subscriptions = observeTimelineSubscriptions(page);
     const scenario = await seedRestoredLayoutScenario();
     try {
-      // One document load, then sidebar and tab clicks — the way a user reaches these chats.
+      // One document load, then command center and tab clicks — the way a user reaches these chats.
       // A `page.goto` per chat would restart the app and empty the session's set each time.
       const [first, second, third, fourth] = scenario.chats;
       await openAgent(page, first!, first!.agentId);
       await selectAgent(page, second!.title);
-      await selectWorkspaceInSidebar(page, third!.workspaceId);
+      await switchWorkspace({ page, serverId: getServerId(), workspaceId: third!.workspaceId });
       await selectAgent(page, third!.title);
       await selectAgent(page, fourth!.title);
       await subscriptions.waitForSubscribedAgents(scenario.chats.map((chat) => chat.agentId));

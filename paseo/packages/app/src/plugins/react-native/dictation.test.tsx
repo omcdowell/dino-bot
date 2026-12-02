@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
   unavailable: null as string | null,
   toast: { show: vi.fn(), error: vi.fn() },
   dictationOptions: null as null | {
+    serverId: string;
+    target: string;
     onTranscript: (text: string, meta: { requestId: string }) => void;
     onError?: (error: Error) => void;
     canStart?: () => boolean;
@@ -72,6 +74,18 @@ describe("usePluginDictation", () => {
     mocks.unavailable = null;
     mocks.dictationOptions = null;
     vi.clearAllMocks();
+  });
+
+  it("keys a dictation to its host and composer so a remount gets the text back", () => {
+    renderHook(() =>
+      usePluginDictation({ serverId: "host-1", key: "group:g1", onTranscript: () => {} }),
+    );
+    expect(mocks.dictationOptions).toMatchObject({
+      serverId: "host-1",
+      target: "plugin:host-1:group:g1",
+    });
+    renderHook(() => usePluginDictation({ serverId: "host-1", onTranscript: () => {} }));
+    expect(mocks.dictationOptions?.target).toBe("plugin:host-1:default");
   });
 
   it("is ready and starts the app's dictation when the host can dictate", async () => {

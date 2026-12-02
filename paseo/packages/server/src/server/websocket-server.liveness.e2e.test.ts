@@ -1,9 +1,11 @@
 import { expect, test } from "vitest";
 import { WebSocket, type RawData } from "ws";
+import { DaemonClient } from "./test-utils/daemon-client.js";
 import { createTestPaseoDaemon, type TestPaseoDaemon } from "./test-utils/index.js";
 import { WSOutboundMessageSchema, type WSOutboundMessage } from "./messages.js";
 
-const LARGE_REQUEST_BYTES = 512 * 1024;
+// Together the updates exceed MAX_PHYSICAL_SOCKET_BUFFERED_BYTES (64 MiB).
+const LARGE_LABEL_BYTES = 3 * 1024 * 1024;
 const BURST_MESSAGE_COUNT = 32;
 const TEST_TIMEOUT_MS = 30_000;
 
@@ -37,29 +39,34 @@ class ResumedPhysicalSocketSession {
   async broadcastUntilOriginalCloses(): Promise<SocketClose> {
     const replacement = this.requireReplacement();
     const originalClose = waitForClose(this.original);
-    const finalRequestId = largeRequestId(BURST_MESSAGE_COUNT - 1);
-    const finalResponse = waitForMessage(replacement, (message) => {
+    // A pong is a reply owned by the requesting socket, so it never reaches the stale sibling.
+    // Agent updates fan out to every socket subscribed to the agent list.
+    const admin = new DaemonClient({ url: `ws://127.0.0.1:${this.daemon.port}/ws` });
+    await admin.connect();
+    const agent = await admin.createAgent({
+      provider: "codex",
+      cwd: this.daemon.staticDir,
+      title: "Liveness burst agent",
+    });
+    const finalLabel = largeLabel(BURST_MESSAGE_COUNT - 1);
+    const finalUpdate = waitForMessage(replacement, (message) => {
       return (
         message.type === "session" &&
-        message.message.type === "pong" &&
-        message.message.payload.requestId === finalRequestId
+        message.message.type === "agent_update" &&
+        message.message.payload.kind === "upsert" &&
+        message.message.payload.agent.labels?.burst === finalLabel
       );
     });
 
-    for (let index = 0; index < BURST_MESSAGE_COUNT; index += 1) {
-      replacement.send(
-        JSON.stringify({
-          type: "session",
-          message: {
-            type: "ping",
-            requestId: largeRequestId(index),
-            clientSentAt: index,
-          },
-        }),
-      );
+    try {
+      for (let index = 0; index < BURST_MESSAGE_COUNT; index += 1) {
+        await this.daemon.daemon.agentManager.setLabels(agent.id, { burst: largeLabel(index) });
+      }
+    } finally {
+      await admin.close();
     }
 
-    await finalResponse;
+    await finalUpdate;
     this.original.resume();
     return originalClose;
   }
@@ -128,11 +135,24 @@ async function connectSocket(port: number, clientId: string): Promise<WebSocket>
       message.message.payload.status === "server_info",
   );
   await sendAndWait(socket, { type: "ping" }, (message) => message.type === "pong");
+  // Subscribe like the app's agent list does, so agent updates fan out to this socket.
+  const requestId = `${clientId}-agents`;
+  await sendAndWait(
+    socket,
+    {
+      type: "session",
+      message: { type: "fetch_agents_request", requestId, includeBackground: true, subscribe: {} },
+    },
+    (message) =>
+      message.type === "session" &&
+      message.message.type === "fetch_agents_response" &&
+      message.message.payload.requestId === requestId,
+  );
   return socket;
 }
 
-function largeRequestId(index: number): string {
-  return `${index}:`.padEnd(LARGE_REQUEST_BYTES, "x");
+function largeLabel(index: number): string {
+  return `${index}:`.padEnd(LARGE_LABEL_BYTES, "x");
 }
 
 function sendAndWait(

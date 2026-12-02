@@ -242,7 +242,7 @@ export class LocalSpeechWorkerClient {
   async createSession(
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
-  ): Promise<{ sessionId: string; requiredSampleRate: number }> {
+  ): Promise<{ sessionId: string; requiredSampleRate: number; managesSegments: boolean }> {
     const sessionId = randomUUID();
     this.activeSessionIds.add(sessionId);
     this.sessionEmitters.set(sessionId, emitter);
@@ -253,7 +253,11 @@ export class LocalSpeechWorkerClient {
         sessionId,
         kind,
       });
-      return { sessionId, requiredSampleRate: result.requiredSampleRate };
+      return {
+        sessionId,
+        requiredSampleRate: result.requiredSampleRate,
+        managesSegments: result.managesSegments === true,
+      };
     } catch (err) {
       this.activeSessionIds.delete(sessionId);
       this.sessionEmitters.delete(sessionId);
@@ -653,6 +657,7 @@ class WorkerBackedTranscriptionSession
   implements StreamingTranscriptionSession
 {
   public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
+  public managesSegments = false;
   private connectedSessionId: string | null = null;
   private connecting: Promise<void> | null = null;
 
@@ -678,6 +683,7 @@ class WorkerBackedTranscriptionSession
       const result = await this.client.createSession(this.kind, this);
       this.connectedSessionId = result.sessionId;
       this.requiredSampleRate = result.requiredSampleRate;
+      this.managesSegments = result.managesSegments;
     } finally {
       this.connecting = null;
     }

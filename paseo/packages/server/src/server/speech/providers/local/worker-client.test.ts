@@ -177,6 +177,18 @@ describe("LocalSpeechWorkerClient", () => {
     expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3, 4]));
   });
 
+  it("tells the dictation manager when the worker session cuts its own blocks", async () => {
+    const { client, workers } = createClient();
+    const session = new WorkerBackedSpeechToTextProvider(client, "dictationStt").createSession({
+      logger: pino({ level: "silent" }),
+    });
+    expect(session.managesSegments).toBe(false);
+    const connect = session.connect();
+    workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000, managesSegments: true });
+    await connect;
+    expect(session.managesSegments).toBe(true);
+  });
+
   it("forwards STT session audio and transcript events through IPC", async () => {
     const { client, workers } = createClient();
     const provider = new WorkerBackedSpeechToTextProvider(client, "voiceStt");
