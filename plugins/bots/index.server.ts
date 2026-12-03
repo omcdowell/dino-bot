@@ -22,10 +22,13 @@ import { Extensions } from "./server/extensions";
 import { HerdrInstance } from "./server/herdr-instance";
 import { CcHost } from "./server/cc/engine";
 import { CcModels } from "./server/cc/models";
+import { ViewCacheShim } from "./server/cc/view-cache";
 import { CcLauncher, ccModsDir, claudeLogin, claudePlanReady, claudeSignedIn, resetClaudeAuthCache } from "./server/cc/launch";
 import { setWorkerDefault, workerDefault } from "./server/worker-default";
 import { pluginSkillsDirFor } from "./server/cc/skills";
 import { CC_PROVIDER, createCcProvider } from "./server/cc/provider";
+import { CcRuntimes } from "./server/cc/runtime";
+import { SdkRuntime } from "./server/cc/sdk-runtime";
 import { createCcUsageSource } from "./server/cc/usage-source";
 import { BotPrompts, onPath } from "./server/bot-prompt";
 import { stripProfiles } from "./server/bot-dm-block";
@@ -125,11 +128,24 @@ export default function contribute(server: PluginServerContext) {
     });
   });
   const ccHost = new CcHost(join(root, ".cc"));
+  // Cache marks in the view for bots that ask (cc.viewCache / DINOBOT_CC_VIEW_CACHE=1): started on the first one; off by default.
+  const viewCache = new ViewCacheShim({ stateDir: join(root, ".cc"), warn: (line) => console.warn(line) });
   const ccMods = ccModsDir(process.env);
+  // Each bot's Claude Code runs on the Claude Agent SDK in this daemon (the default) or as the TUI in herdr: cc.runtime
+  // in its .bot.json, else DINOBOT_CC_RUNTIME (server/cc/runtime.ts). Rollback: DINOBOT_CC_RUNTIME=tui and a restart.
+  const ccRuntimes = new CcRuntimes(
+    new CcLauncher({
+      herdrEnv: () => herdr.env,
+      herdrBin: process.env.PASEO_BOTS_HERDR,
+      script: join(ccMods, "start-bot.sh"),
+      viewCache,
+    }),
+    new SdkRuntime({ script: join(ccMods, "start-bot.sh"), viewCache, warn: (line) => console.warn(line) }),
+  );
   server.registerProvider(
     createCcProvider({
       host: ccHost,
-      launcher: new CcLauncher({ herdrEnv: () => herdr.env, herdrBin: process.env.PASEO_BOTS_HERDR, script: join(ccMods, "start-bot.sh") }),
+      launcher: ccRuntimes,
       skillsDir: pluginSkillsDirFor(ccMods),
       botsRoot: root,
       optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
@@ -625,6 +641,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     void ccHost.close();
+    viewCache.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);
     workerNotify?.stop();

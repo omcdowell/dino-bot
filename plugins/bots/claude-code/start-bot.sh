@@ -9,6 +9,11 @@
 # PATH), CC_PROXY=1 (env.sh carries the owner's Anthropic API proxy: launch.ts ccProxyFor), CC_BOTS_WORKSPACE (the herdr
 # workspace label, default "bots"; the release smoke test, scripts/cc-smoke.ts, uses its own). Prints one JSON line
 # {pane, tab, session_file}. Exit 0 started (or already running), 1 a step failed.
+#
+# CC_RUNTIME=sdk (the SDK runtime, server/cc/sdk-runtime.ts): no herdr and no pane; the same settings.json and claude
+# arguments are written and printed as one JSON line {plan: {args, configDir}} (launch-cc.sh CC_PLAN_ONLY), and the
+# daemon runs that claude itself through the Claude Agent SDK. No trigger mod there (the daemon sends /compact) and
+# slash commands stay on (/compact is one; inbox text never opens with `/`: deliver.ts guardLeading).
 set -eu
 fail() {
   echo "start-bot: $*" >&2
@@ -24,11 +29,14 @@ WS_LABEL=${CC_BOTS_WORKSPACE:-bots}
 [ -f "$CCDIR/env.sh" ] || fail "no $CCDIR/env.sh"
 [ -z "${CLAUDE_DIR:-}" ] || PATH="$CLAUDE_DIR:$PATH"
 command -v claude >/dev/null 2>&1 || fail "Claude Code (claude) is not installed"
-if herdr agent get "$NAME" >/dev/null 2>&1; then
+SDK=
+[ "${CC_RUNTIME:-}" != sdk ] || SDK=1
+if [ -z "$SDK" ] && herdr agent get "$NAME" >/dev/null 2>&1; then
   printf '{"running":true}\n'
   exit 0
 fi
 
+if [ -z "$SDK" ]; then
 WS=$(herdr workspace list | node -e 'let s="";process.stdin.on("data",(d)=>(s+=d)).on("end",()=>{const w=(JSON.parse(s).result?.workspaces??[]).find((x)=>x.label===process.argv[1]);process.stdout.write(w?w.workspace_id:"")})' "$WS_LABEL")
 if [ -n "$WS" ]; then
   OUT=$(herdr tab create --workspace "$WS" --cwd "$CWD" --label "$NAME" --no-focus)
@@ -50,6 +58,7 @@ else
   herdr pane run "$PANE" ". '$Q'" >/dev/null || fail "cannot load the bot's env in pane $PANE"
 fi
 sleep 1
+fi
 
 # A login made with `claude auth login` alone never saw the TUI's first-run screens (text style, notes), which would
 # hold an unattended bot: mark them done in that login's .claude.json (only that key and a theme are added).
@@ -81,10 +90,16 @@ CC_WORKER_TOOLS=${CC_WORKER_TOOLS:-Read,Edit,Write,Bash,Grep,Glob,WebSearch,WebF
 # workers (launch.sh) or the user's own Claude Code.
 CC_PLUGIN_DIRS="$HERE/view:$HERE/trigger:$HERE/inbox:$HERE/guard"
 CC_EXTRA_ARGS=--disable-slash-commands
+if [ -n "$SDK" ]; then
+  CC_PLUGIN_DIRS="$HERE/view:$HERE/inbox:$HERE/guard"
+  CC_EXTRA_ARGS=
+  CC_PLAN_ONLY=1
+fi
 # The plan login only (no ANTHROPIC_* in the pane), unless the owner chose a proxy (CC_PROXY=1, set above).
 if [ "${CC_PROXY:-}" = 1 ]; then unset CC_PLAN_LOGIN; else CC_PLAN_LOGIN=1; fi
 unset WORKER_BUDGET_USD
 printf 'Claude Code TUI of the DinoBot bot %s (no brief).\n' "$BOT" >"$BRIEF"
 CC_HERE=$(cd "$HERE/../skills/workers" && pwd)
 . "$CC_HERE/launch-cc.sh"
+[ -z "$SDK" ] || exit 0
 node -e 'const [pane,tab,session_file]=process.argv.slice(1);process.stdout.write(JSON.stringify({pane,tab,session_file})+"\n")' "$PANE" "$TAB" "$SESSION_FILE"

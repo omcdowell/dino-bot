@@ -209,4 +209,31 @@ describe("claude-code mods: a background task's notification", () => {
     // No request from the person: no previous exchange carried, just the view.
     assert.deepEqual(r, { messages: [{ role: "user", text: "<chat>\nv\n</chat>", toolUses: [] }] });
   });
+
+  it("view mod: Claude Code's record of a slash command (the SDK runtime's /compact) is neither logged nor a previous request", async () => {
+    const { hooks, calls, $ } = fakeMod(registerView, (method, path) =>
+      path === "/append" ? { ids: [1, 2], total: 2 } : path.startsWith("/view") ? { view: "<chat>\nv\n</chat>", total: 2, bytes: 10, previousExchange: true, previousExchangeBytes: 100_000 } : {},
+    );
+    const r = await hooks.get("session.compact")!(
+      $,
+      {
+        trigger: "manual",
+        messages: [
+          { role: "user", text: "<command-name>/compact</command-name>\n            <command-message>compact</command-message>\n            <command-args></command-args>", toolUses: [], handle: "c1" },
+          { role: "user", text: "<local-command-stdout>Compacted </local-command-stdout>", toolUses: [], handle: "c2" },
+          { role: "user", text: "What is <command-name>? 2+3?", toolUses: [], handle: "u1" },
+          { role: "assistant", text: "5", toolUses: [], handle: "a1" },
+        ],
+      },
+      async (e: unknown) => e,
+    );
+    const append = calls.find((c) => c.path === "/append")!;
+    assert.deepEqual(append.body.messages.map(({ kind, text }: any) => ({ kind, text })), [
+      { kind: "user", text: "What is <command-name>? 2+3?" },
+      { kind: "talk", text: "5" },
+    ]);
+    const back = JSON.stringify(r);
+    assert.ok(back.includes("What is <command-name>? 2+3?"), back);
+    assert.ok(!back.includes("/compact") && !back.includes("local-command-stdout"), back);
+  });
 });

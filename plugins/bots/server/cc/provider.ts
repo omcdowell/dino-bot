@@ -18,7 +18,8 @@ import {
   type ProviderCommand,
 } from "@getpaseo/plugin/server/provider";
 import type { CcEngine, CcEvent, CcHost } from "./engine";
-import { ccProxyFor, findClaude, type CcLauncher } from "./launch";
+import { ccProxyFor, findClaude } from "./launch";
+import type { CcLaunch } from "./runtime";
 import { aliasesOnly, CC_EFFORTS, CcModels, effortOption, modelSource, withModel, type CcModel } from "./models";
 import { ccToolDetail } from "./tool-detail";
 import { parseTaskNotification, taskNotificationItem } from "./task-notification";
@@ -68,7 +69,8 @@ const EFFORTS = CC_EFFORTS.map(effortOption);
 
 export interface CcProviderDeps {
   host: CcHost;
-  launcher: CcLauncher;
+  /** The bot's Claude Code: the TUI or the SDK session, per bot (runtime.ts CcRuntimes). */
+  launcher: CcLaunch;
   /** The bots root (~/bots): a bot is a folder there with an .optchat-profile. */
   botsRoot: string;
   /** OPTCHAT_HOME (~/.optchat): profiles live in its profiles/. */
@@ -243,6 +245,8 @@ interface Session {
   step: number;
   /** The permission card for a prompt held in the bot's terminal, until the bot moves on or the owner dismisses it. */
   blocked: string | null;
+  /** Tool calls of the SDK runtime waiting for the owner's Allow or Deny (their cards' ids). */
+  asks: Set<string>;
   /** The slash commands last sent to the app (JSON), so an unchanged list is not sent again. */
   commands: string;
   /** Log ranges this chat rewound past (sessions.ts); they ride in its persistence. */
@@ -329,7 +333,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
   const startTui = (s: Session) =>
     deps.launcher
       // quiet: a TUI on older bot code (after an update) is started again only when the engine has nothing in it.
-      .ensure(s.bot, { cwd: s.cwd, stateDir: deps.host.botDir(s.bot), env: s.env, model: s.model, effort: s.effort, quiet: () => s.engine.quiet?.() ?? false, note: warn })
+      .ensure(s.bot, { cwd: s.cwd, stateDir: deps.host.botDir(s.bot), env: s.env, model: s.model, effort: s.effort, quiet: () => s.engine.quiet?.() ?? false, note: warn, systemPrompt: () => s.engine.systemPrompt() })
       .catch((error: Error) => {
         warn(`cc ${s.bot}: ${error.message}`);
         emit({ type: "session.notice", sessionId: s.id, notice: { id: `tui-${Date.now()}`, severity: "error", title: "Claude Code did not start", description: error.message } });
@@ -408,7 +412,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
   function onEngine(s: Session, e: CcEvent) {
     if (owner.get(s.bot) !== s.id) return;
     // The bot moved on: what held it in the terminal was answered there.
-    if (e.type !== "blocked" && e.type !== "usage" && e.type !== "extra-usage" && e.type !== "session" && e.type !== "warning") unblock(s);
+    if (e.type !== "blocked" && e.type !== "usage" && e.type !== "extra-usage" && e.type !== "session" && e.type !== "warning" && e.type !== "permission" && e.type !== "permission-done" && e.type !== "rate-limits") unblock(s);
     type Item = Extract<ProviderEvent, { type: "timeline.item" }>["item"];
     const item = (it: Item) => emit({ type: "timeline.item", sessionId: s.id, item: it, timestamp: new Date().toISOString() });
     /**
@@ -516,6 +520,32 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
           },
         });
         return;
+      case "permission":
+        // The SDK runtime asks (canUseTool): Allow or Deny in the app, as for a pi bot's permission request.
+        s.asks.add(e.id);
+        emit({
+          type: "session.permission",
+          sessionId: s.id,
+          request: {
+            id: e.id,
+            name: e.tool,
+            kind: "tool",
+            title: e.title ?? `Allow ${e.tool}?`,
+            ...(e.description ? { description: e.description } : {}),
+            input: JSON.parse(JSON.stringify(e.input ?? {})),
+            actions: [
+              { id: "allow", label: "Allow", behavior: "allow", variant: "primary" },
+              { id: "deny", label: "Deny", behavior: "deny", variant: "danger" },
+            ],
+          },
+        });
+        return;
+      case "rate-limits":
+        ledger(s.bot).limits(e.rateLimits);
+        return;
+      case "permission-done":
+        if (s.asks.delete(e.id)) emit({ type: "session.permission_resolved", sessionId: s.id, permissionId: e.id });
+        return;
       case "warning":
         item({ type: "notification", id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, level: "error", message: e.text });
         return;
@@ -557,6 +587,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       current: null,
       step: 0,
       blocked: null,
+      asks: new Set(),
       commands: "",
       hidden: hiddenOf(input.persistence),
       stop: () => {},
@@ -693,6 +724,12 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         // Dismissed in the app: the prompt itself is answered in the terminal.
         const s = sessions.get(input.sessionId);
         if (s && s.blocked === input.permissionId) unblock(s);
+        // A tool call of the SDK runtime: the owner's answer goes to it (its permission-done clears the card).
+        else if (s && s.asks.has(input.permissionId)) {
+          const r = input.response;
+          const answered = deps.launcher.answer?.(s.bot, input.permissionId, r.behavior === "allow" ? { behavior: "allow", ...(r.updatedInput ? { updatedInput: r.updatedInput } : {}) } : { behavior: "deny", ...(r.message ? { message: r.message } : {}) });
+          if (!answered && s.asks.delete(input.permissionId)) emit({ type: "session.permission_resolved", sessionId: s.id, permissionId: input.permissionId });
+        }
         return;
       }
       case "session.interrupt": {

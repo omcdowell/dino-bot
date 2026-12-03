@@ -17,12 +17,12 @@ after(async () => {
   for (const c of cleanup) await c().catch(() => {});
 });
 
-async function open(name: string) {
+async function open(name: string, answer?: (bot: string, id: string, r: unknown) => boolean) {
   const root = join(TMP, name);
   mkdirSync(join(root, "kit"), { recursive: true });
   writeFileSync(join(root, "kit", ".optchat-profile"), "kit\n");
   const host = new CcHost(join(root, ".cc"));
-  const launcher = { ensure: async () => {}, interrupt: async () => {}, running: async () => true };
+  const launcher = { ensure: async () => {}, interrupt: async () => {}, running: async () => true, ...(answer ? { answer } : {}) };
   const provider = createCcProvider({ host, launcher: launcher as any, botsRoot: root, optchatHome: join(root, "oc") });
   const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "session.persistence", "permission"] });
   cleanup.push(async () => {
@@ -58,6 +58,36 @@ describe("cc provider: blocked in the terminal", () => {
     const { conn, engine, perms } = await open("p2");
     engine.emit({ type: "blocked", since: 9 });
     await conn.send({ type: "session.permission", sessionId: "s1", permissionId: "blocked-9", response: { behavior: "deny", message: "dismissed" } } as any);
+    await tick();
+    assert.deepEqual(perms().map((e) => e.type), ["session.permission", "session.permission_resolved"]);
+  });
+});
+
+describe("cc provider: a tool call of the SDK runtime asks the owner", () => {
+  it("Allow / Deny card; the answer goes to the bot's session; resolved when it moves on", async () => {
+    const answers: Array<[string, string, unknown]> = [];
+    const { conn, engine, perms } = await open("p3", (bot, id, r) => (answers.push([bot, id, r]), true));
+    engine.emit({ type: "permission", id: "tu1", tool: "Write", input: { file_path: "/x" }, title: "Write /x" });
+    const [req] = perms();
+    assert.equal(req.type, "session.permission");
+    assert.equal(req.request.id, "tu1");
+    assert.equal(req.request.kind, "tool");
+    assert.equal(req.request.title, "Write /x");
+    assert.deepEqual(req.request.input, { file_path: "/x" });
+    assert.deepEqual(req.request.actions.map((a: any) => a.behavior), ["allow", "deny"]);
+    await conn.send({ type: "session.permission", sessionId: "s1", permissionId: "tu1", response: { behavior: "allow" } } as any);
+    await tick();
+    assert.deepEqual(answers, [["kit", "tu1", { behavior: "allow" }]]);
+    assert.equal(perms().length, 1, "resolved by the session's permission-done, not by the answer");
+    engine.emit({ type: "permission-done", id: "tu1" });
+    engine.emit({ type: "permission-done", id: "tu1" });
+    assert.deepEqual(perms().slice(1).map((e) => `${e.type}|${e.permissionId}`), ["session.permission_resolved|tu1"]);
+  });
+
+  it("answered after its session ended: the card goes at once", async () => {
+    const { conn, engine, perms } = await open("p4", () => false);
+    engine.emit({ type: "permission", id: "tu2", tool: "Bash", input: {} });
+    await conn.send({ type: "session.permission", sessionId: "s1", permissionId: "tu2", response: { behavior: "deny", message: "no" } } as any);
     await tick();
     assert.deepEqual(perms().map((e) => e.type), ["session.permission", "session.permission_resolved"]);
   });

@@ -43,7 +43,7 @@ is up (20 minute limit).
 **To update, run `dinobot update`** (or the install command again; both keep sign-ins, pairing and
 bots). It first checks there is room on the disk, and before it restarts the daemon it waits (up to 20
 minutes) until no bot is mid-turn, so no reply is cut off; `dinobot update --now` does not wait.
-Claude Code bots start their terminals again on the new version once each is idle. `dinobot uninstall` is not a step of updating: it removes the sign-ins and the pairing (the
+Claude Code bots on the SDK start afresh with the daemon; those on the TUI start their terminals again on the new version once each is idle. `dinobot uninstall` is not a step of updating: it removes the sign-ins and the pairing (the
 phone scans a new code after a reinstall), so it says so and asks first.
 
 On Windows (WSL 2, [untested](windows.md)) also `wsl-autostart [--off]`.
@@ -100,18 +100,33 @@ and rooms. Only the engine differs.
 - **Which bots.** When setup chose no pi model and Claude Code is logged in with a plan, new bot chats start on
   Claude Code. One bot can also ask for it in its `.bot.json`: `"chat": {"provider": "optchat-cc"}` (or
   `optchat-cc/sonnet`).
-- **How it runs.** The bot's Claude Code is the ordinary interactive TUI. It runs in a herdr tab `cc-<bot>` (workspace
-  `bots` of DinoBot's herdr session), started by the same script as Claude Code workers (`skills/workers/launch-cc.sh`).
-  Three Claude Code mods from the bots plugin (`claude-code/`) do the rest:
+- **How it runs.** By default the bot's Claude Code runs on the Claude Agent SDK inside the daemon: one long-lived
+  session per bot, on the same `claude` and the same Claude login (or proxy) as the TUI. The other runtime is the
+  ordinary interactive TUI in a herdr tab `cc-<bot>` (workspace `bots` of DinoBot's herdr session). Both are started
+  by the same script as Claude Code workers (`skills/workers/launch-cc.sh`), with the same model, tools, settings and
+  config folder. Three Claude Code mods from the bots plugin (`claude-code/`) do the rest:
   - after each turn they swap the context for the OptChat memory view;
-  - they give the TUI OptChat's prompt and `zoom`/`date`/`search_memory`;
+  - they give Claude Code OptChat's prompt and `zoom`/`date`/`search_memory`;
   - they deliver your messages without keystrokes;
   - they run the memory's summaries with Claude Code's own `$.model.complete`, on the same login.
+
+  On the SDK, messages go as data and are acknowledged by id. A tool call the bot's settings do not allow asks you in
+  the app (Allow / Deny), and the daemon starts OptChat's compaction after each turn. A daemon restart starts each
+  bot's session afresh, with the memory view on its first prompt; a turn running at that moment is cut off.
+- **Which runtime.** `"cc": {"runtime": "tui"}` (or `"sdk"`) in a bot's `.bot.json`, else the daemon's env
+  `DINOBOT_CC_RUNTIME` (`sdk` or `tui`), else `sdk`. A change applies at the next daemon restart (or, for one bot,
+  once it is idle). A TUI left running when a bot moves to the SDK is closed once it is idle.
+- **The Claude Agent SDK is not shipped.** It is Anthropic's proprietary package, so DinoBot fetches
+  `@anthropic-ai/claude-agent-sdk` from the npm registry (`DINOBOT_NPM_REGISTRY` to use another) when the first
+  Claude Code bot starts. The download is checked against npm's sha512 hash and kept in `~/.dinobot/claude-agent-sdk/`.
+  Only the JS package is fetched, never its bundled Claude Code binary. `dinobot doctor` shows the runtime and the
+  SDK version on its "Claude Code runtime" line.
 - **The memory.** It lives in the daemon (the bots plugin), which uses OptChat's own code and its profile lock. A
   profile is used by a pi chat or a Claude Code chat, never both at once. The mods reach it on `127.0.0.1` with a
   per-bot token kept in `~/bots/.cc/<bot>/` (mode 600).
-- **DinoBot never handles your Claude token.** There are no API calls, no `claude -p` and no proxy. The pane drops
-  any `ANTHROPIC_*` variables so the TUI uses the login. `DINOBOT_CLAUDE_CONFIG_DIR` picks another Claude Code
+- **DinoBot never handles your Claude token.** DinoBot makes no API calls of its own and has no proxy: Claude Code
+  does the calls (the SDK runs it in its stream-JSON mode). The bot's env drops any `ANTHROPIC_*` variables, so
+  Claude Code uses the login and never an API key. `DINOBOT_CLAUDE_CONFIG_DIR` picks another Claude Code
   config folder, as on the Claude Code card.
 - **Your own Anthropic API proxy (opt-in).** A bot's `.bot.json` can say `"cc": {"baseUrl": "https://…"}` (and
   `"authToken"`, default `proxy`), or the daemon's env `DINOBOT_CC_BASE_URL` (and `DINOBOT_CC_AUTH_TOKEN`) can set it
@@ -128,6 +143,7 @@ and rooms. Only the engine differs.
   plugin's skills, the bot's own and the policy's globals (`server/cc/skills.ts`).
 - **Limits.**
   - Team and Enterprise logins switch Claude Code mods off, so OptChat cannot run there.
+  - On the SDK there is no terminal to look at; `DINOBOT_CC_RUNTIME=tui` and a daemon restart bring the TUIs back.
   - Answer text and thinking stream. A Bash command's output shows while it runs: Claude Code mods have no progress
     hook, so the view mod reads the output file Claude Code keeps for a running command (its temp folder's
     `tasks/<id>.output`) about once a second. Other tools show their result when they end.

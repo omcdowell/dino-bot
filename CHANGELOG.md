@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.1.19
+
+### Claude Code bots
+
+- Claude Code bots run on the Claude Agent SDK by default: one long-lived SDK session per bot with
+  the same `claude` binary, login, model, tools, plugins and base URL as before, but no terminal pane.
+  Messages are acknowledged by ID and multi-line text is sent as-is. The SDK is not shipped: the
+  daemon fetches the pinned version from npm on first start and checks its checksum
+  (`DINOBOT_CLAUDE_SDK_DIR` points at a local copy instead). The terminal (TUI) runtime is still
+  there: `"cc": { "runtime": "tui" }` in a bot's `.bot.json`, or `DINOBOT_CC_RUNTIME=tui` in the
+  daemon env for every bot, then one restart. On the SDK a daemon restart starts a fresh session
+  (memory is kept; a turn in progress is lost).
+- `dinobot doctor` shows the Claude Code runtime and whether the SDK is present.
+- Opt-in cache marks for Claude Code bots behind a proxy: a small local shim marks the unchanged
+  part of the chat view so the next turn reads it from cache. Off by default; `"viewCache": true`
+  in a bot's cc settings or `DINOBOT_CC_VIEW_CACHE=1` turns it on.
+- `scripts/cc-usage-compare.py`: Claude Code usage per bot, day and runtime.
+
+### Fixed
+
+- Claude Code's `/compact` records no longer end up in a bot's memory.
+
 ## v0.1.18
 
 ### Chat

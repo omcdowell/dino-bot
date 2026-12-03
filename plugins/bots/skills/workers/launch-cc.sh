@@ -133,6 +133,13 @@ fi
 [ -z "${CC_EXTRA_ARGS:-}" ] || set -- "$@" $CC_EXTRA_ARGS
 [ -z "$EFFORT" ] || set -- --effort "$EFFORT" "$@"
 [ -z "$MODEL" ] || set -- --model "$MODEL" "$@"
+# CC_PLAN_ONLY=1 (a bot on the SDK runtime: start-bot.sh): no pane; the arguments and the config dir as one JSON line.
+if [ "${CC_PLAN_ONLY:-}" = 1 ]; then
+  CCCFG=${DINOBOT_CLAUDE_CONFIG_DIR:-${CC_WORKER_CONFIG_DIR:-}}
+  if [ -n "$CCCFG" ]; then mkdir -p "$CCCFG" && CCCFG=$(cd "$CCCFG" && pwd) || fail "cannot create $CCCFG"; fi
+  node -e 'const [configDir, ...args] = process.argv.slice(1); process.stdout.write(JSON.stringify({ plan: { args, configDir } }) + "\n")' "$CCCFG" "$@" || fail "cannot print the launch plan"
+  return 0
+fi
 # Own config dir: set in the pane's shell, which herdr then types `claude ...` into. A `claude` shell function (one
 # that pins CLAUDE_CONFIG_DIR, as some setups have in .bashrc) would override it, so it is dropped in this pane.
 # Same order as the app's Claude Code card (lib/engines.mjs claudeConfigDir): DINOBOT_CLAUDE_CONFIG_DIR, then

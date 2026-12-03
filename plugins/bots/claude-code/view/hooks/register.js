@@ -57,6 +57,10 @@ async function systemPrompt($) {
 
 const stripReminders = (s) => s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '').trim()
 const afterView = (t) => (t.startsWith('<chat>') ? t.slice(t.indexOf('</chat>') + 7).trim() : t)
+// Claude Code's own record of a slash command run in the session (the SDK runtime's `/compact` after each turn, see
+// server/cc/sdk-runtime.ts): its <command-name> row and the command's output. Bookkeeping, never the person's words:
+// not logged, not a previous exchange. Claude Code writes these rows itself, in this form, at the row's start.
+const localCommand = (t) => /^<(command-name|local-command-stdout|local-command-stderr|local-command-caveat)>/.test(t)
 
 // Claude Code's notice that a background task ended (<task-notification>…</task-notification>, submitted as a turn of
 // its own) is not the person's words: memory logs it as a tool result (echo), never as `user`.
@@ -95,6 +99,7 @@ function toEntries(all) {
         out.push({ kind: 'echo', text: (name ? `${name}: ` : '') + (r.isError ? '[error] ' : '') + result, name: name || '', call: r.tool_use_id, result, isError: !!r.isError })
       }
       const text = afterView(stripReminders(m.text || ''))
+      if (localCommand(text)) continue
       const echo = text && notificationEcho(text)
       if (echo) out.push({ kind: 'echo', text: echo })
       else if (text) out.push({ kind: 'user', text })
@@ -117,7 +122,7 @@ function previousExchange(all, limit) {
     .slice(0, last)
     .filter((m) => m.role === 'user' && !(m.toolResults || []).length)
     .map((m) => afterView(stripReminders(m.text || '')))
-    .filter((t) => t && !notificationEcho(t))
+    .filter((t) => t && !notificationEcho(t) && !localCommand(t))
   if (!requests.length) return null
   const size = new TextEncoder().encode(requests.join('') + answer.text).length
   return size <= limit ? { requests, answer: answer.text.trim() } : null
@@ -341,7 +346,8 @@ export function register(on) {
   on('prompt.submit', async ($, e, next) => {
     if (e.command) return next(e)
     const inbox = e.origin && e.origin.kind === 'plugin' && e.origin.name === 'optchat-inbox'
-    if (viewShown || (e.origin && e.origin.kind !== 'composer' && !inbox)) return next(e)
+    // 'sdk': a message the daemon's SDK runtime sent (server/cc/sdk-runtime.ts), as typed text is on the TUI.
+    if (viewShown || (e.origin && e.origin.kind !== 'composer' && e.origin.kind !== 'sdk' && !inbox)) return next(e)
     viewShown = true
     try {
       const v = await engine($, 'GET', '/view?settle=20000')

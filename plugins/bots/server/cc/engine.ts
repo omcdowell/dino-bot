@@ -38,7 +38,7 @@ import { readSettings as readBotsSettings } from "../settings";
 import { parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
 import { spawnPiRunner, type PiRunner } from "./pi-runner";
 import { anthropicPrice, priceOf, type CcRunUsage, type CcTokens } from "./usage";
-import { plainPrompt, sameText, transcriptHas, typedText, type CcDelivery } from "./deliver";
+import { plainPrompt, sameText, transcriptHas, typedText, type CcDelivery, type CcDeliveryEvent } from "./deliver";
 
 /** A compaction the TUI's inbox mod runs with `$.model.complete`. */
 export interface CcJob {
@@ -89,6 +89,12 @@ export type CcEvent =
   | { type: "undelivered"; id: string; reason: string }
   /** The TUI waits on a permission prompt or a question in its terminal: inbox items wait too. */
   | { type: "blocked"; since: number }
+  /** A tool call of the SDK runtime waits for the owner's answer (canUseTool): answered in the app (provider.ts). */
+  | { type: "permission"; id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
+  /** That tool call was answered (or its session ended). */
+  | { type: "permission-done"; id: string }
+  /** The plan's windows the SDK runtime saw (rate_limit_event): they go to the bot's usage ledger, as the TUI's /usage reports. */
+  | { type: "rate-limits"; rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string }> }
   /** A warning of the bot's memory or its compactions (also in the daemon log): pi-optchat shows them in the chat. */
   | { type: "warning"; text: string };
 
@@ -275,6 +281,7 @@ export class CcEngine {
     this.loadSettings();
     for (const e of this.memory.root) if (e.receipt) this.receipts.add(e.receipt);
     this.loadInbox();
+    this.setDelivery(opts.delivery);
     this.scan = setInterval(() => {
       if (!this.idle()) return;
       try {
@@ -338,9 +345,23 @@ export class CcEngine {
     this.run = { ...(run.model ? { model: run.model } : {}), ...(run.effort ? { effort: run.effort } : {}) };
   }
 
-  /** The TUI to type into (the provider sets it once it knows the bot's herdr agent). */
+  private unsubscribe: (() => void) | null = null;
+  /** The TUI to type into (the provider sets it once it knows the bot's herdr agent), or the SDK session to send to. */
   setDelivery(delivery: CcDelivery | undefined) {
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     this.opts.delivery = delivery;
+    if (delivery?.subscribe) this.unsubscribe = delivery.subscribe((e) => this.deliveryEvent(e));
+  }
+
+  /** A delivery that sees its own acks (the SDK runtime): the item by its id; no text is matched. */
+  private deliveryEvent(e: CcDeliveryEvent) {
+    if (this.closed) return;
+    if (e.type === "permission" || e.type === "permission-done" || e.type === "rate-limits") return this.emit(e);
+    const item = this.items.find((i) => i.id === e.id && i.state === "delivering");
+    if (item) return e.into ? this.merged(item, "id") : this.acked(item, "id");
+    const late = this.givenUp.get(e.id);
+    if (late) this.lateAck(late, e.into);
   }
 
   private loadSettings() {
@@ -689,7 +710,7 @@ export class CcEngine {
       const st = await d.state().catch(() => "unknown");
       if (st === "working" || st === "blocked") {
         // A turn runs (ours with a lost ack, or another): look again when it is over.
-        if (now - f.typedAt < BUSY_TURN_MS) {
+        if (now - f.typedAt < BUSY_TURN_MS || d.selfAck?.()) {
           f.deadline = now + (this.opts.ackMs ?? ACK_MS);
           return;
         }
@@ -735,7 +756,8 @@ export class CcEngine {
     if (st !== "idle" && st !== "done") {
       // working: a turn of the TUI's own (typed there, a task notification) the hooks have not reported yet;
       // blocked: a permission prompt or a question waits in the terminal. Never type into either.
-      if (st === "blocked" && !this.blockedSince) {
+      // The SDK runtime sends its permission requests itself (permission events), answered in the app.
+      if (st === "blocked" && !this.blockedSince && !d.selfAck?.()) {
         this.blockedSince = now;
         this.emit({ type: "blocked", since: now });
       }
@@ -760,7 +782,7 @@ export class CcEngine {
     const typedAt = Date.now();
     // In flight before typing: the hook's ack can come back before herdr returns.
     this.inflight = { item, typedAt, deadline: typedAt + (this.opts.ackMs ?? ACK_MS) };
-    const r = await d.prompt(item.text).catch((error: Error) => ({ ok: false as const, code: "error", message: error.message }));
+    const r = await d.prompt(item.text, item.id).catch((error: Error) => ({ ok: false as const, code: "error", message: error.message }));
     if (!r.ok) {
       // Nothing was typed (herdr refuses before it types: agent_blocked, agent_not_ready, not found).
       if (this.inflight?.item === item) this.inflight = null;
@@ -834,6 +856,13 @@ export class CcEngine {
         const now = Date.now();
         if (body.running) {
           const wasRunning = this.idle(now) ? false : this.turn.running;
+          if (body.origin === "sdk") {
+            // A message the SDK runtime sent: its ack comes by id (deliveryEvent); here only the turn runs.
+            const into = typeof body.into === "boolean" ? body.into : wasRunning;
+            Object.assign(this.turn, { running: true, since: wasRunning ? this.turn.since : now });
+            if (!into) this.turn.prompt = plainPrompt(String(body.text ?? ""));
+            return ok({ ok: true });
+          }
           // Into the running turn: Claude Code says so (the inbox mod's `into`, from the submit's turnId); an older
           // mod does not, and the engine's own running turn stands in.
           const into = typeof body.into === "boolean" ? body.into : wasRunning;
@@ -861,6 +890,8 @@ export class CcEngine {
         } else {
           // Every turn ends with the trigger mod's compaction (stopped and failed ones too): the inbox waits for it.
           Object.assign(this.turn, { running: false, endedAt: now, compactDue: true, stopped: body.answered ? "" : this.turn.prompt, prompt: "" });
+          // No trigger mod on the SDK runtime: the daemon starts the compaction (a /compact message).
+          void this.opts.delivery?.startCompaction?.().catch((error: Error) => this.warn(`cc ${this.bot}: compact: ${error.message}`));
           const detail = typeof body.refusal?.explanation === "string" ? body.refusal.explanation : typeof body.error === "string" ? body.error : "";
           this.emit({
             type: "complete",
@@ -1036,6 +1067,8 @@ export class CcEngine {
     this.closed = true;
     clearInterval(this.scan);
     clearInterval(this.pumpTimer);
+    this.unsubscribe?.();
+    this.unsubscribe = null;
     for (const j of [...this.jobs.values()]) j.done({ error: "engine closed", status: 503 });
     await this.turns.close().catch(() => {});
   }

@@ -78,6 +78,11 @@ export interface CcLaunchDeps {
   /** claude-code/start-bot.sh */
   script: string;
   run?: (bin: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) => Promise<{ code: number; stdout: string; stderr: string }>;
+  /**
+   * The view-cache shim (view-cache.ts ViewCacheShim): a bot whose proxy asks for it (`viewCache`) goes through it.
+   * `route` gives the shim's URL for a proxy, or null (no shim: the bot goes to its proxy directly).
+   */
+  viewCache?: { route(upstream: string): Promise<string | null> };
 }
 
 function runFile(bin: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
@@ -111,15 +116,18 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export interface CcProxy {
   baseUrl: string;
   authToken: string;
+  /** Cache marks inside the OptChat view (view-cache.ts): `cc.viewCache: true`, else DINOBOT_CC_VIEW_CACHE=1. Off by default. */
+  viewCache?: boolean;
 }
 
 /**
  * The proxy a bot's TUI goes through, if any (opt-in; none by default, so the TUI runs on the Claude Code login):
  * `cc.baseUrl` (and `cc.authToken`) in the bot's .bot.json, else DINOBOT_CC_BASE_URL (and DINOBOT_CC_AUTH_TOKEN)
- * from the daemon's env. The token defaults to "proxy", as for cc workers (CC_WORKER_AUTH_TOKEN).
+ * from the daemon's env. The token defaults to "proxy", as for cc workers (CC_WORKER_AUTH_TOKEN). `cc.viewCache`
+ * (true/false), else DINOBOT_CC_VIEW_CACHE=1, sends it through the view-cache shim (view-cache.ts).
  */
 export function ccProxyFor(cwd: string, env: Record<string, string | undefined> = process.env): CcProxy | null {
-  let cc: { baseUrl?: unknown; authToken?: unknown } = {};
+  let cc: { baseUrl?: unknown; authToken?: unknown; viewCache?: unknown } = {};
   if (cwd)
     try {
       const meta = JSON.parse(readFileSync(join(cwd, ".bot.json"), "utf8")) as { cc?: unknown };
@@ -128,23 +136,73 @@ export function ccProxyFor(cwd: string, env: Record<string, string | undefined> 
   const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : "");
   const baseUrl = str(cc.baseUrl) || str(env.DINOBOT_CC_BASE_URL);
   if (!/^https?:\/\/\S+$/.test(baseUrl)) return null;
-  return { baseUrl, authToken: str(cc.authToken) || str(env.DINOBOT_CC_AUTH_TOKEN) || "proxy" };
+  const viewCache = typeof cc.viewCache === "boolean" ? cc.viewCache : env.DINOBOT_CC_VIEW_CACHE === "1";
+  return { baseUrl, authToken: str(cc.authToken) || str(env.DINOBOT_CC_AUTH_TOKEN) || "proxy", ...(viewCache ? { viewCache } : {}) };
 }
 
 /**
- * The bot's env as a shell file for its pane (0600): what a pi bot gets from the daemon, less any Claude API route.
- * With a proxy (ccProxyFor), only that route goes back in: ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN.
- * PASEO_HOST goes, also when the pane's shell set it (~/.bashrc): with PASEO_HOME set the Paseo CLI (bot-dm) refuses
- * to pick one, and Paseo's own agents get no PASEO_HOST either (daemonLaunchEnvironment).
+ * The bot's env for its Claude Code: what a pi bot gets from the daemon, less any Claude API route. With a proxy
+ * (ccProxyFor), only that route goes back in: ANTHROPIC_BASE_URL and ANTHROPIC_AUTH_TOKEN. PASEO_HOST goes: with
+ * PASEO_HOME set the Paseo CLI (bot-dm) refuses to pick one, and Paseo's own agents get no PASEO_HOST either
+ * (daemonLaunchEnvironment). One list for both runtimes: the TUI's pane (envScript) and the SDK's process (sdk-runtime.ts).
+ */
+export function botEnv(env: Record<string, string | undefined>, proxy: CcProxy | null = null): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(env).sort(([a], [b]) => a.localeCompare(b))) {
+    if (v === undefined || !NAME.test(k) || DROP.test(k)) continue;
+    out[k] = v;
+  }
+  if (proxy) Object.assign(out, { ANTHROPIC_BASE_URL: proxy.baseUrl, ANTHROPIC_AUTH_TOKEN: proxy.authToken });
+  return out;
+}
+
+/**
+ * botEnv as a shell file for the TUI's pane (0600). `unset PASEO_HOST` first: the pane's shell may have set it (~/.bashrc).
  */
 export function envScript(env: Record<string, string | undefined>, proxy: CcProxy | null = null): string {
   const lines = ["# Written by the DinoBot bots plugin for this bot's Claude Code pane.", "unset PASEO_HOST"];
-  for (const [k, v] of Object.entries(env).sort(([a], [b]) => a.localeCompare(b))) {
-    if (v === undefined || !NAME.test(k) || DROP.test(k)) continue;
-    lines.push(`export ${k}=${quote(v)}`);
-  }
-  if (proxy) lines.push(`export ANTHROPIC_BASE_URL=${quote(proxy.baseUrl)}`, `export ANTHROPIC_AUTH_TOKEN=${quote(proxy.authToken)}`);
+  for (const [k, v] of Object.entries(botEnv(env, proxy))) lines.push(`export ${k}=${quote(v)}`);
   return lines.join("\n") + "\n";
+}
+
+/** Which runtime runs a bot's Claude Code: the interactive TUI in herdr, or the daemon's Claude Agent SDK session. */
+export type CcRuntime = "sdk" | "tui";
+
+/**
+ * The bot's runtime: `cc.runtime` in its .bot.json ("sdk" or "tui"), else DINOBOT_CC_RUNTIME from the daemon's env, else
+ * "sdk" (the default for every install). Rollback: DINOBOT_CC_RUNTIME=tui (or cc.runtime per bot) and a
+ * daemon restart.
+ */
+export function ccRuntimeFor(cwd: string, env: Record<string, string | undefined> = process.env): CcRuntime {
+  const pick = (v: unknown): CcRuntime | null => (v === "sdk" || v === "tui" ? v : typeof v === "string" && /^\s*(sdk|tui)\s*$/i.test(v) ? (v.trim().toLowerCase() as CcRuntime) : null);
+  if (cwd)
+    try {
+      const meta = JSON.parse(readFileSync(join(cwd, ".bot.json"), "utf8")) as { cc?: { runtime?: unknown } };
+      const own = pick(meta.cc?.runtime);
+      if (own) return own;
+    } catch {}
+  return pick(env.DINOBOT_CC_RUNTIME) ?? "sdk";
+}
+
+/** How a bot's Claude Code reaches Anthropic: its proxy (through the view-cache shim when asked), and its config folder. */
+export interface CcRoute {
+  proxy: CcProxy | null;
+  /** CLAUDE_CONFIG_DIR: the bot's own (stateDir/claude-config) through a proxy, else DINOBOT_CLAUDE_CONFIG_DIR; undefined: Claude Code's default. */
+  configDir: string | undefined;
+}
+
+/** The same route for both runtimes (ccProxyFor, the view-cache shim, the config folder). */
+export async function ccRoute(bot: string, opts: { cwd: string; stateDir: string; env: Record<string, string | undefined>; note?: (text: string) => void }, viewCache?: CcLaunchDeps["viewCache"]): Promise<CcRoute> {
+  let proxy = ccProxyFor(opts.cwd, opts.env);
+  // View cache marks: the shim in front of the proxy, when it listens; else the proxy itself.
+  if (proxy?.viewCache && viewCache) {
+    const via = await viewCache.route(proxy.baseUrl).catch(() => null);
+    if (via) proxy = { ...proxy, baseUrl: via };
+    else opts.note?.(`cc ${bot}: view cache shim unavailable; going to the proxy directly`);
+  }
+  // Through a proxy Claude Code needs no Claude login: its own config folder (settings, sessions; no login in it), so
+  // a plan login can never be preferred over the proxy.
+  return { proxy, configDir: proxy ? join(opts.stateDir, "claude-config") : opts.env.DINOBOT_CLAUDE_CONFIG_DIR };
 }
 
 export interface CcEnsureOpts {
@@ -160,6 +218,8 @@ export interface CcEnsureOpts {
   quiet?: () => boolean;
   /** Told when a TUI on older bot code is restarted, or kept for now (busy). */
   note?: (text: string) => void;
+  /** The bot's system prompt (engine.ts systemPrompt): the SDK runtime gives it at start (the TUI's view mod asks /prompt). */
+  systemPrompt?: () => string;
 }
 
 export class CcLauncher {
@@ -242,6 +302,32 @@ export class CcLauncher {
     }
   }
 
+  /**
+   * The bot moved to the SDK runtime (runtime.ts): its TUI, if one runs, is closed once no turn can be cut off (herdr
+   * idle or done, the engine quiet). -> true when no TUI runs now; false while a busy one is kept (asked again later).
+   */
+  async retire(bot: string, opts: CcEnsureOpts): Promise<boolean> {
+    const r = await this.herdr(["agent", "get", `cc-${bot}`]);
+    let a: { tab_id?: unknown; agent_status?: unknown } | undefined;
+    try {
+      a = (JSON.parse(r.stdout) as { result?: { agent?: typeof a } }).result?.agent;
+    } catch {}
+    if (r.code !== 0 || !a) return true;
+    if (!RESTARTABLE.has(String(a.agent_status)) || !opts.quiet?.() || typeof a.tab_id !== "string") {
+      opts.note?.(`cc ${bot}: moving to the SDK runtime; its Claude Code TUI is kept until it is idle (herdr: ${String(a.agent_status)})`);
+      return false;
+    }
+    await this.typing.get(bot)?.catch(() => {});
+    const closed = await this.herdr(["tab", "close", a.tab_id]);
+    if (closed.code !== 0) {
+      opts.note?.(`cc ${bot}: could not close its Claude Code TUI for the SDK runtime (herdr tab close: exit ${closed.code})`);
+      return false;
+    }
+    for (let i = 0; i < 25 && (await this.running(bot)); i++) await new Promise((res) => setTimeout(res, 200));
+    opts.note?.(`cc ${bot}: its Claude Code TUI was closed; the SDK runtime runs it now`);
+    return !(await this.running(bot));
+  }
+
   /** Holds delivery to the bot's TUI (a restart). */
   private shut(bot: string) {
     let release!: () => void;
@@ -275,10 +361,7 @@ export class CcLauncher {
       const file = join(opts.stateDir, "env.sh");
       const env: Record<string, string | undefined> = { ...opts.env, OPTCHAT_ENGINE_FILE: join(opts.stateDir, "engine.json"), OPTCHAT_MOD_LOG: join(opts.stateDir, "mod.jsonl") };
       env.PATH = [dirname(claude), env.PATH ?? process.env.PATH ?? ""].filter(Boolean).join(delimiter);
-      const proxy = ccProxyFor(opts.cwd, opts.env);
-      // Through a proxy the TUI needs no Claude login: its own config folder (settings, sessions; no login in it), so
-      // a plan login can never be preferred over the proxy.
-      const configDir = proxy ? join(opts.stateDir, "claude-config") : opts.env.DINOBOT_CLAUDE_CONFIG_DIR;
+      const { proxy, configDir } = await ccRoute(bot, opts, this.deps.viewCache);
       writeFileSync(`${file}.tmp`, envScript(env, proxy), { mode: 0o600 });
       chmodSync(`${file}.tmp`, 0o600);
       renameSync(`${file}.tmp`, file);

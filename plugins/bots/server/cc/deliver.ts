@@ -12,13 +12,38 @@
 import { closeSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** What the engine needs from the bot's TUI (server/cc/launch.ts herdrDelivery). */
+/**
+ * What a delivery that sees its own acks tells the engine (the SDK runtime, sdk-runtime.ts):
+ * - ack: Claude Code took the item with this id (its message's command_lifecycle `started`); `into`: into a turn
+ *   already running (it started none);
+ * - permission: a tool call waits for the owner's answer (canUseTool); permission-done: answered or gone.
+ */
+export type CcDeliveryEvent =
+  | { type: "ack"; id: string; into: boolean }
+  | { type: "permission"; id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
+  | { type: "permission-done"; id: string }
+  /** The plan's windows as the API reported them (rate_limit_event); percentUsed 0-100. */
+  | { type: "rate-limits"; rateLimits: Array<{ kind: string; percentUsed: number; resetsAt?: string }> };
+
+/** What the engine needs from the bot's Claude Code: its TUI (server/cc/launch.ts) or its SDK session (sdk-runtime.ts). */
 export interface CcDelivery {
   /** herdr's state of the TUI: idle, done, working, blocked, unknown; `gone` when no such agent; `restarting` while
    * launch.ts starts it again on newer bot code (the engine waits, as for any state but idle and done). */
   state(): Promise<string>;
-  /** Types the text and Enter (`herdr agent prompt`, no --wait). `code` is herdr's error code (agent_blocked …). */
-  prompt(text: string): Promise<{ ok: true } | { ok: false; code: string; message?: string }>;
+  /**
+   * Types the text and Enter (`herdr agent prompt`, no --wait). `code` is herdr's error code (agent_blocked …). The
+   * SDK runtime sends it as a user message instead (`id`: the item's, its ack names it).
+   */
+  prompt(text: string, id?: string): Promise<{ ok: true } | { ok: false; code: string; message?: string }>;
+  /**
+   * A delivery that reports acks by the item's id (the SDK runtime): the engine takes them from here, not from the
+   * inbox mod's prompt.submit text. Absent for the TUI.
+   */
+  subscribe?(listener: (e: CcDeliveryEvent) => void): () => void;
+  /** Whether acks come by id from subscribe now (the bot runs on the SDK runtime); absent or false: the TUI's ways. */
+  selfAck?(): boolean;
+  /** Starts OptChat's compaction after a turn (the SDK runtime: a /compact message); absent: the trigger mod does it. */
+  startCompaction?(): Promise<void>;
   /** Clears the composer of a text typed there and not submitted (before it is typed again). */
   clear(text: string): Promise<void>;
   /** The TUI's session transcript (JSONL), if herdr knows it. */

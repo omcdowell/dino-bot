@@ -116,6 +116,15 @@ export class CcUsageLedger {
     return this.usage(session)!;
   }
 
+  /** Plan windows reported apart from a run (the SDK runtime's rate_limit_event): each kind replaces the one it had. */
+  limits(rateLimits: NonNullable<CcRunUsage["rateLimits"]>): void {
+    if (!rateLimits.length) return;
+    const kinds = new Set(rateLimits.map((r) => r.kind));
+    this.data.rateLimits = [...(this.data.rateLimits ?? []).filter((r) => !kinds.has(r.kind)), ...rateLimits];
+    this.data.rateLimitsAt = new Date(this.now()).toISOString();
+    this.save();
+  }
+
   /** A cost Claude Code does not count (a compaction): added to `session`. */
   extra(session: string, t: CcTokens | undefined, usd: number): ProviderUsage {
     const s = this.session(session);
