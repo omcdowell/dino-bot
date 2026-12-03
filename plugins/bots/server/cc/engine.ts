@@ -106,6 +106,11 @@ interface InboxItem {
   state?: "queued" | "delivering" | "submitted";
   /** Times typed into the TUI. */
   typed?: number;
+  /**
+   * When it was first typed (ms). From then on the item may be in Claude Code whatever the acks said: a retype first
+   * looks in the transcript from here, and a late hook or the turn log that carries it counts as its delivery (DS3).
+   */
+  firstTypedAt?: number;
 }
 
 export interface CcEngineOptions {
@@ -358,8 +363,12 @@ export class CcEngine {
   private deliveryEvent(e: CcDeliveryEvent) {
     if (this.closed) return;
     if (e.type === "permission" || e.type === "permission-done" || e.type === "rate-limits") return this.emit(e);
-    const item = this.items.find((i) => i.id === e.id && i.state === "delivering");
-    if (item) return e.into ? this.merged(item, "id") : this.acked(item, "id");
+    // Being sent, or sent before and put back for a resend (a session gone, a refusal): its ack either way.
+    const item = this.items.find((i) => i.id === e.id && (i.state === "delivering" || this.retypable(i)));
+    if (item) {
+      item.state = "delivering";
+      return e.into ? this.merged(item, "id") : this.acked(item, "id");
+    }
     const late = this.givenUp.get(e.id);
     if (late) this.lateAck(late, e.into);
   }
@@ -604,6 +613,11 @@ export class CcEngine {
     return id;
   }
 
+  /** Whether a message id was sent before: `waiting` in the inbox, `done` logged with its receipt, else null. */
+  known(id: string): "waiting" | "done" | null {
+    return this.items.some((i) => i.id === id) ? "waiting" : this.receipts.has(id) ? "done" : null;
+  }
+
   /** Drops a message still waiting (not yet typed into the TUI). */
   cancel(id: string): boolean {
     const before = this.items.length;
@@ -633,12 +647,17 @@ export class CcEngine {
     this.retryAt = now + Math.min(BACKOFF_MAX_MS, 1000 * 2 ** (this.failures - 1));
   }
 
+  /** Typed before and back in the queue to be typed again: Claude Code may have it already (DS3). */
+  private retypable(i: InboxItem): boolean {
+    return i.state === "queued" && (i.typed ?? 0) > 0;
+  }
+
   /** The typed item was seen (the hook, or the transcript): it runs as the turn it started. */
   private acked(item: InboxItem, how: string) {
     if (item.state !== "delivering") return;
     item.state = "submitted";
-    const f = this.inflight;
-    this.inflight = null;
+    const f = this.inflight?.item === item ? this.inflight : null;
+    if (f) this.inflight = null;
     this.failures = 0;
     this.retryAt = 0;
     Object.assign(this.turn, { running: true, since: Date.now() });
@@ -778,6 +797,19 @@ export class CcEngine {
     }
     // A turn may have started while herdr was asked; a canceled item is gone.
     if (!this.idle() || item.state !== "queued" || !this.items.includes(item)) return;
+    if (this.retypable(item)) {
+      // Typed before and not acked: Claude Code may have taken it late (its submit hook ran past the deadline, the
+      // transcript written after the check). It is typed again only if the transcript, read from the first typing,
+      // does not have it; there, it is this item's delivery, never a second copy.
+      const file = await d.sessionFile().catch(() => null);
+      const seen = file ? transcriptHas(file, item.text, item.firstTypedAt ?? 0) : null;
+      if (!this.idle() || item.state !== "queued" || !this.items.includes(item)) return;
+      if (seen) {
+        item.state = "delivering";
+        this.deliveryLog({ ev: "seen-before-retype", id: item.id, as: seen });
+        return seen === "queued" ? this.merged(item, "transcript") : this.acked(item, "transcript");
+      }
+    }
     item.state = "delivering";
     const typedAt = Date.now();
     // In flight before typing: the hook's ack can come back before herdr returns.
@@ -792,6 +824,8 @@ export class CcEngine {
       return;
     }
     item.typed = (item.typed ?? 0) + 1;
+    item.firstTypedAt ??= typedAt;
+    if (item.typed === 1) this.saveInbox();
     this.deliveryLog({ ev: "typed", id: item.id, n: item.typed, ms: Date.now() - typedAt });
   }
 
@@ -876,11 +910,21 @@ export class CcEngine {
           const f = this.inflight;
           const origin = typeof body.origin === "string" && body.origin ? { origin: body.origin } : {};
           const own = body.typed && body.origin !== "task-notification";
-          const late = own && !(f && sameText(String(body.text ?? ""), f.item.text)) ? [...this.givenUp.values()].find((g) => sameText(String(body.text ?? ""), g.text)) : undefined;
-          if (own && f && f.item.state === "delivering" && sameText(String(body.text ?? ""), f.item.text))
+          const ours = own && f && f.item.state === "delivering" && sameText(String(body.text ?? ""), f.item.text);
+          // Typed, not acked in time and put back to be typed again: this hook is its ack after all (DS3: Claude Code
+          // took it 7.5 s after the Enter; run as a turn of the TUI's own it was answered, then typed and answered again).
+          const back = own && !ours ? this.items.find((i) => this.retypable(i) && sameText(String(body.text ?? ""), i.text)) : undefined;
+          const late = own && !ours && !back ? [...this.givenUp.values()].find((g) => sameText(String(body.text ?? ""), g.text)) : undefined;
+          if (ours) {
             // Into a turn already running (one of the TUI's own started just before the Enter): merged into it.
-            into ? this.merged(f.item, "hook") : this.acked(f.item, "hook");
-          else if (late) this.lateAck(late, into);
+            if (into) this.merged(f!.item, "hook");
+            else this.acked(f!.item, "hook");
+          } else if (back) {
+            back.state = "delivering";
+            this.deliveryLog({ ev: "late-hook", id: back.id });
+            if (into) this.merged(back, "late-hook");
+            else this.acked(back, "late-hook");
+          } else if (late) this.lateAck(late, into);
           else {
             // Typed in the terminal, or the item changed past matching: the deadline check will not type it again blind.
             if (own && f && f.item.state === "delivering") f.unmatched = true;
@@ -935,7 +979,20 @@ export class CcEngine {
         for (let k = 0; k < messages.length; k++) {
           let m = messages[k]!;
           // A user message that is an inbox item carries its id as the receipt, then leaves the journal.
-          const item = m.kind === "user" ? this.items.find((i) => i.state === "submitted" && sameText(m.text, i.text)) : undefined;
+          // Submitted, or typed and not acked (its hook lost or late: DS3): the logged message is that item's, so it
+          // is receipted and never typed again.
+          const item =
+            m.kind === "user"
+              ? (this.items.find((i) => i.state === "submitted" && sameText(m.text, i.text)) ??
+                this.items.find((i) => (i.state === "delivering" || this.retypable(i)) && sameText(m.text, i.text)))
+              : undefined;
+          if (item && item.state !== "submitted") {
+            if (this.inflight?.item === item) this.inflight = null;
+            this.failures = 0;
+            this.retryAt = 0;
+            this.deliveryLog({ ev: "logged-unacked", id: item.id, typed: item.typed });
+            this.emit({ type: "merged", id: item.id, text: item.text });
+          }
           // Logged as the item's text (the same, or by its delivery id: as it was sent).
           if (item && m.text !== item.text) messages[k] = m = { ...m, text: item.text };
           if (digest) {

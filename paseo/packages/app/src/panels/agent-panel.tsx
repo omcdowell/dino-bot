@@ -1145,6 +1145,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
     attachments,
     setAttachments,
     clear,
+    dictatedFlag,
     isHydrated,
     attachmentFocusRequestId,
     composerState,
@@ -1158,6 +1159,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       attachments,
       setAttachments,
       clear,
+      dictatedFlag,
       isHydrated,
       attachmentFocusRequestId,
       composerState,
@@ -1170,6 +1172,7 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
       attachments,
       setAttachments,
       clear,
+      dictatedFlag,
       isHydrated,
       attachmentFocusRequestId,
       composerState,
@@ -1590,6 +1593,7 @@ function ActiveAgentComposer({
         onChangeAttachments={agentInputDraft.setAttachments}
         cwd={cwd}
         clearDraft={agentInputDraft.clear}
+        dictatedFlag={agentInputDraft.dictatedFlag}
         autoFocus
         autoFocusKey={String(agentInputDraft.attachmentFocusRequestId)}
         isSubmitLoading={isSubmitLoading}

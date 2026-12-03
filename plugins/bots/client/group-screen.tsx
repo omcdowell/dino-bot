@@ -596,7 +596,7 @@ function Composer({
   web: boolean;
   /** The keyboard is up: the box sits on it, no home-indicator gap. */
   keyboardOpen: boolean;
-  onSend(text: string, opts: { assign: boolean }): Promise<boolean>;
+  onSend(text: string, opts: { assign: boolean; dictated: boolean }): Promise<boolean>;
 }) {
   const { c, group, names } = ctx;
   // Saved by the app (survives a remount, a plugin reload and an app kill). Older apps: kept outside the bundle
@@ -608,6 +608,14 @@ function Composer({
   }, [saved, group.id, localDraft]);
   const draft = saved ? saved.text : localDraft;
   const setDraft = saved ? saved.setText : setLocalDraft;
+  // Some of the draft was dictated: the message goes out marked. Kept with the saved draft (a remount or a chat
+  // switch keeps it; emptying the text drops it); on apps without it, for as long as this composer is mounted.
+  const localDictated = useRef(false);
+  const draftDictated = (): boolean => (saved?.markDictated ? saved.dictated === true : localDictated.current);
+  const markDictated = () => {
+    if (saved?.markDictated) saved.markDictated();
+    else localDictated.current = true;
+  };
   /** Assign toggle: off by default, shown only while the draft @names a member, reset after each send. */
   const [assignOn, setAssignOn] = useState(false);
   const [cursor, setCursor] = useState(0);
@@ -626,12 +634,13 @@ function Composer({
     key: `group:${group.id}`,
     onTranscript: (spoken) => {
       const next = insertDictation(latest.current.draft, latest.current.cursor, spoken);
+      if (next.text.trim()) markDictated();
       setDraft(next.text);
       setCursor(next.cursor);
       setSelection({ start: next.cursor, end: next.cursor });
       if (sendAfterTranscript.current) {
         sendAfterTranscript.current = false;
-        void send(next.text);
+        void send(next.text, true);
       }
     },
   });
@@ -649,6 +658,7 @@ function Composer({
   useEffect(() => setHighlight(0), [mention?.query, mention?.start]);
 
   const change = (text: string) => {
+    if (!text.trim()) localDictated.current = false;
     setDraft(text);
     setSelection(undefined);
     // The cursor follows typing at the end; onSelectionChange corrects it for edits mid-text.
@@ -676,13 +686,14 @@ function Composer({
     input.current?.focus();
   };
 
-  const send = async (raw: string = draft) => {
+  const send = async (raw: string = draft, justDictated = false) => {
     const out = composerPost(raw, assignOn, group, names);
     if (!out || sending) return;
     setSending(true);
-    const ok = await onSend(out.text, { assign: out.assign });
+    const ok = await onSend(out.text, { assign: out.assign, dictated: justDictated || draftDictated() });
     setSending(false);
     if (ok) {
+      localDictated.current = false;
       setDraft("");
       setCursor(0);
       setSelection(undefined);
@@ -721,7 +732,7 @@ function Composer({
   const sendState = sendButton(draft, sending);
   const swipeDismiss = useSwipeDownDismiss();
   return (
-    <View style={{ position: "relative" }} {...swipeDismiss}>
+    <View style={{ position: "relative" }} {...swipeDismiss.boxHandlers}>
       {/* Floats over the transcript above the box, so the thread does not jump while picking. */}
       {picking ? (
         <View style={{ position: "absolute", left: 0, right: 0, bottom: "100%", zIndex: 10 }}>
@@ -750,15 +761,19 @@ function Composer({
             <Segments segments={hint} c={c} />
           </Text>
         </View>
+        {/* Marks touches that start on the text for the swipe-to-dismiss (swipe-dismiss.ts). */}
+        <View {...swipeDismiss.textHandlers}>
         <TextInput
           ref={input as never}
           value={draft}
           onChangeText={change}
           selection={selection}
           onSelectionChange={(e) => {
+            swipeDismiss.onSelectionChange(e.nativeEvent.selection);
             setCursor(e.nativeEvent.selection.end);
             if (selection) setSelection(undefined);
           }}
+          onBlur={swipeDismiss.onBlur}
           onKeyPress={onKeyPress}
           multiline
           maxLength={MAX_DRAFT}
@@ -778,6 +793,7 @@ function Composer({
             ...(web ? { outlineWidth: 0 } : null),
           }}
         />
+        </View>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
             <Pressable
@@ -1378,7 +1394,10 @@ export function GroupScreen({
     openMain,
   };
 
-  const send = async (text: string, opts: { assign: boolean } = { assign: false }): Promise<boolean> => {
+  const send = async (
+    text: string,
+    opts: { assign: boolean; dictated?: boolean } = { assign: false },
+  ): Promise<boolean> => {
     const hint = composerHint(text, group, names, { assign: opts.assign });
     const delivery = hint[1]?.text ?? "";
     if (outbox) {
@@ -1386,8 +1405,9 @@ export function GroupScreen({
       try {
         await outbox.send({
           method: roomsPostRpc.name,
-          input: { groupId, text, ...(opts.assign ? { assign: true } : {}) },
+          input: { groupId, text, ...(opts.assign ? { assign: true } : {}), ...(opts.dictated ? { dictated: true } : {}) },
           text,
+          ...(opts.dictated ? { dictated: true } : {}),
         });
         return true;
       } catch (cause) {
@@ -1397,7 +1417,7 @@ export function GroupScreen({
     }
     setPending(startPending(text, `Sending to ${delivery}…`, thread.messages));
     try {
-      const result = await post(text, { assign: opts.assign });
+      const result = await post(text, { assign: opts.assign, ...(opts.dictated ? { dictated: true } : {}) });
       setPending((p) => (p ? { ...p, id: result.id } : p));
       const refused = result.refused.filter((r) => r.reason !== "self");
       if (refused.length) {

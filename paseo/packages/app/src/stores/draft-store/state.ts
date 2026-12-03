@@ -30,6 +30,17 @@ export interface DraftRecord {
   lifecycle: DraftLifecycleState;
   updatedAt: number;
   version: number;
+  /**
+   * Some of the text was dictated: the message sent from this draft carries `dictated` (the
+   * daemon marks it for the agent). Kept with the text, so a remount, a chat switch or an app
+   * restart keeps it; gone once the text is emptied, sent or cleared.
+   */
+  dictated?: true;
+}
+
+/** The flag stays while the draft still has text in it. */
+function keepDictated(record: DraftRecord | undefined, text: string): { dictated?: true } {
+  return record?.dictated && text.trim().length > 0 ? { dictated: true } : {};
 }
 
 export function editDraftRecordText(
@@ -44,7 +55,48 @@ export function editDraftRecordText(
     lifecycle: text.length > 0 || attachments.length > 0 ? "active" : "abandoned",
     updatedAt: now,
     version: (record?.version ?? 0) + 1,
+    ...keepDictated(record, text),
   };
+}
+
+/**
+ * Dictated text is going into this draft. Set just before the text lands (an "insert and send"
+ * sends straight away), so a draft that is still empty is marked too; typing into an emptied
+ * draft never inherits it, because emptying the text drops the flag.
+ */
+export function markDraftRecordDictated(
+  record: DraftRecord | undefined,
+  now: number,
+): DraftRecord {
+  if (record?.dictated) return record;
+  return {
+    input: record?.input ?? { text: "", attachments: [] },
+    lifecycle: record?.lifecycle ?? "abandoned",
+    updatedAt: now,
+    version: (record?.version ?? 0) + 1,
+    dictated: true,
+  };
+}
+
+/** The flag without the rest of the draft changing (the message it belonged to was sent). */
+export function unmarkDraftRecordDictated(
+  record: DraftRecord | undefined,
+  now: number,
+): DraftRecord | undefined {
+  if (!record?.dictated) return record;
+  const { dictated: _dictated, ...rest } = record;
+  return { ...rest, updatedAt: now, version: record.version + 1 };
+}
+
+/** A whole-draft save (attachments changed, an outbox Edit) keeps the flag while text remains. */
+export function dictatedForSave(
+  existing: DraftRecord | undefined,
+  text: string,
+  dictated: boolean | undefined,
+): { dictated?: true } {
+  if (dictated === true && text.trim().length > 0) return { dictated: true };
+  if (dictated === false) return {};
+  return keepDictated(existing, text);
 }
 
 export interface DraftStoreState {
@@ -130,6 +182,7 @@ const DraftRecordSchema: z.ZodType<DraftRecord> = z.strictObject({
   lifecycle: z.enum(["active", "abandoned", "sent"]),
   updatedAt: z.number(),
   version: z.number().int().positive(),
+  dictated: z.literal(true).optional(),
 });
 export const DraftStoreStateSchema: z.ZodType<DraftStoreState> = z.strictObject({
   drafts: z.record(z.string(), DraftRecordSchema),
@@ -259,8 +312,9 @@ export function applyClearDraftRecord(input: {
     return null;
   }
 
+  const { dictated: _dictated, ...record } = input.record;
   return {
-    ...input.record,
+    ...record,
     input: { text: "", attachments: [] },
     lifecycle: input.lifecycle,
     updatedAt: input.nowMs,

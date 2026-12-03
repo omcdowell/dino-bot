@@ -24,6 +24,8 @@ export interface QueuedComposerMessage {
   id: string;
   text: string;
   attachments: ComposerAttachment[];
+  /** Some of the text was dictated: sent as `dictated` when it leaves the queue. */
+  dictated?: true;
 }
 
 export interface AttachmentPersister {
@@ -270,6 +272,7 @@ export interface QueueComposerMessageInput {
   text: string;
   attachments: ComposerAttachment[];
   queue: QueueWriter;
+  dictated?: boolean;
 }
 
 export interface QueueComposerMessageResult {
@@ -285,6 +288,7 @@ export function queueComposerMessage(input: QueueComposerMessageInput): QueueCom
     id: generateMessageId(),
     text: trimmed,
     attachments: input.attachments,
+    ...(input.dictated ? { dictated: true as const } : {}),
   };
   input.queue.write((prev) => {
     const next = new Map(prev);
@@ -303,6 +307,7 @@ export interface EditQueuedComposerMessageInput {
 export interface EditQueuedComposerMessageResult {
   text: string;
   attachments: UserComposerAttachment[];
+  dictated?: true;
 }
 
 export function editQueuedComposerMessage(
@@ -321,6 +326,7 @@ export function editQueuedComposerMessage(
   return {
     text: item.text,
     attachments: userAttachmentsOnly(item.attachments),
+    ...(item.dictated ? { dictated: true as const } : {}),
   };
 }
 
@@ -328,7 +334,11 @@ export interface SendQueuedComposerMessageNowInput {
   agentId: string;
   messageId: string;
   queue: QueueWriter;
-  submitMessage: (input: { text: string; attachments: ComposerAttachment[] }) => Promise<void>;
+  submitMessage: (input: {
+    text: string;
+    attachments: ComposerAttachment[];
+    dictated?: true;
+  }) => Promise<void>;
   failedToSendMessage?: string;
 }
 
@@ -351,7 +361,11 @@ export async function sendQueuedComposerMessageNow(
     return next;
   });
   try {
-    await input.submitMessage({ text: item.text, attachments: item.attachments });
+    await input.submitMessage({
+      text: item.text,
+      attachments: item.attachments,
+      ...(item.dictated ? { dictated: true as const } : {}),
+    });
     return { status: "submitted" };
   } catch (error) {
     input.queue.write((prev) => {

@@ -60,6 +60,7 @@ import {
   type ImportedTimelineEntry,
   type ImportableProviderSession,
   type ListImportableSessionsOptions,
+  type StoredChatMessage,
 } from "./agent-sdk-types.js";
 import { buildArchivedAgentRecord, type ArchivedStoredAgentRecord } from "./agent-archive.js";
 import { toStoredAgentRecord } from "./agent-projections.js";
@@ -102,7 +103,8 @@ import {
   type ProviderSubagentStoreEvent,
 } from "./provider-subagents/store.js";
 import { withTimeout } from "../../utils/promise-timeout.js";
-import { extractAttention } from "../persistence-hooks.js";
+import { extractAttention, toAgentPersistenceHandle } from "../persistence-hooks.js";
+import { timelineMessages } from "./chat-search/index.js";
 
 const RELOAD_SESSION_CLOSE_TIMEOUT_MS = 3_000;
 const INTERRUPT_SESSION_TIMEOUT_MS = 2_000;
@@ -1310,6 +1312,22 @@ export class AgentManager {
     } catch {
       return null;
     }
+  }
+
+  /**
+   * A chat's user and assistant text for cross-chat search, without loading or resuming it: the
+   * live timeline when the agent is loaded with its history, else the provider's stored session
+   * (archived chats). Null when neither is available; the chat is then found by title only.
+   */
+  async readSearchMessages(record: StoredAgentRecord): Promise<StoredChatMessage[] | null> {
+    const live = this.agents.get(record.id);
+    if (live?.historyPrimed && this.timelineStore.has(record.id)) {
+      return timelineMessages(await this.getTimelineRows(record.id));
+    }
+    const handle = toAgentPersistenceHandle(this.clients.keys(), record.persistence);
+    if (!handle) return null;
+    const client = this.clients.get(handle.provider);
+    return (await client?.readStoredMessages?.(handle)) ?? null;
   }
 
   getAgent(id: string): ManagedAgent | null {

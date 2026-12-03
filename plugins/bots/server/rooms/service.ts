@@ -40,6 +40,7 @@ export interface MainChat {
 export type { AssignDeps } from "./assign";
 import type { AssignDeps } from "./assign";
 import { USER, userName } from "../../shared/party";
+import { markDictated } from "../../shared/rooms/dictation";
 
 /** U1 router + U5 assign (tests may pass their own). */
 export interface RoomLogic {
@@ -274,12 +275,14 @@ export class RoomsService {
     paseo: RoomsPaseo,
     groupId: string,
     text: string,
-    opts: { assign?: boolean; clientMessageId?: string } = {},
+    opts: { assign?: boolean; clientMessageId?: string; dictated?: boolean } = {},
   ): Promise<{ id: string; to: string[]; assigned: string[]; refused: { bot: string; reason: string }[]; duplicate?: boolean }> {
     this.touch(paseo);
     const group = this.group(groupId);
-    const body = text.trim();
-    if (!body) throw new Error("Empty message");
+    const trimmed = text.trim();
+    if (!trimmed) throw new Error("Empty message");
+    // Dictated: the marker sits on the message itself, so the room, every digest and a task taken from it carry it.
+    const body = markDictated(trimmed, opts.dictated);
     const cid = opts.clientMessageId;
     const { names } = await this.names(paseo);
     const result = await this.locks.run(group.id, async () => {

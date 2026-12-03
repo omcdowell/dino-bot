@@ -1207,3 +1207,48 @@ describe("file upload preparation", () => {
     },
   );
 });
+
+describe("DM1 queue: the local queue keeps a message's dictated flag", () => {
+  it("queue → send now submits it dictated", async () => {
+    const queue = createFakeQueue();
+    const { queued } = queueComposerMessage({
+      agentId: "agent",
+      text: "spoken",
+      attachments: [],
+      queue,
+      dictated: true,
+    });
+    const submitted: unknown[] = [];
+    await sendQueuedComposerMessageNow({
+      agentId: "agent",
+      messageId: queued!.id,
+      queue,
+      submitMessage: async (input) => {
+        submitted.push(input);
+      },
+    });
+    expect(submitted).toEqual([{ text: "spoken", attachments: [], dictated: true }]);
+  });
+
+  it("queue → edit hands the flag back to the composer; a typed message has none", () => {
+    const queue = createFakeQueue();
+    const spoken = queueComposerMessage({
+      agentId: "agent",
+      text: "spoken",
+      attachments: [],
+      queue,
+      dictated: true,
+    }).queued!;
+    const typed = queueComposerMessage({ agentId: "agent", text: "typed", attachments: [], queue })
+      .queued!;
+    expect(editQueuedComposerMessage({ agentId: "agent", messageId: spoken.id, queue })).toEqual({
+      text: "spoken",
+      attachments: [],
+      dictated: true,
+    });
+    expect(editQueuedComposerMessage({ agentId: "agent", messageId: typed.id, queue })).toEqual({
+      text: "typed",
+      attachments: [],
+    });
+  });
+});

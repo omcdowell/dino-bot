@@ -84,7 +84,7 @@ export const ru: TranslationResources = {
       close: "Закрыть меню",
     },
     commandCenter: {
-      placeholder: "Поиск команд, файлов, рабочих пространств и агентов...",
+      placeholder: "Поиск команд, чатов, файлов, рабочих пространств и агентов...",
       filePlaceholder: "Поиск файлов...",
       searchingFiles: "Поиск файлов...",
       noMatches: "Нет совпадений",
@@ -92,6 +92,8 @@ export const ru: TranslationResources = {
       files: "Файлы",
       workspaces: "Рабочие пространства",
       agents: "Агенты",
+      chats: "Чаты",
+      archivedChat: "В архиве",
       newAgent: "Новый агент",
       open: "Открыть {{name}}",
       openInSidePane: "Открыть {{name}} в боковой панели",
@@ -179,6 +181,7 @@ export const ru: TranslationResources = {
       noClipboardImage:
         "В текущем буфере обмена нет изображения. Попробуйте вставить его с клавиатуры.",
       pasteImageFailed: "Не удалось вставить изображение",
+      pasteFailed: "Не удалось вставить файл",
       fileTooLarge: "Файл {{fileName}} слишком большой (максимальный размер: {{size}})",
     },
     clientCommands: {

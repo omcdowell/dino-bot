@@ -83,7 +83,7 @@ export const ko: TranslationResources = {
       close: "메뉴 닫기",
     },
     commandCenter: {
-      placeholder: "명령, 파일, 워크스페이스 및 에이전트 검색...",
+      placeholder: "명령, 채팅, 파일, 워크스페이스 및 에이전트 검색...",
       filePlaceholder: "파일 검색...",
       searchingFiles: "파일 검색 중...",
       noMatches: "일치 항목 없음",
@@ -91,6 +91,8 @@ export const ko: TranslationResources = {
       files: "파일",
       workspaces: "워크스페이스",
       agents: "에이전트",
+      chats: "채팅",
+      archivedChat: "보관됨",
       newAgent: "새 에이전트",
       open: "{{name}} 열기",
       openInSidePane: "사이드 패널에서 {{name}} 열기",
@@ -177,6 +179,7 @@ export const ko: TranslationResources = {
       uploadFailed: "파일을 업로드하지 못했습니다",
       noClipboardImage: "현재 클립보드에 이미지가 없습니다. 키보드에서 붙여넣기를 시도해 보세요.",
       pasteImageFailed: "이미지를 붙여넣지 못했습니다.",
+      pasteFailed: "파일을 붙여넣지 못했습니다.",
       fileTooLarge: "{{fileName}}이(가) 너무 큽니다 (최대 {{size}})",
     },
     clientCommands: {
@@ -1330,7 +1333,8 @@ export const ko: TranslationResources = {
     },
     releaseNotice: {
       title: "새 버전 사용 가능",
-      versionAvailable: "{{appName}} {{version}}이(가) 출시되었습니다. 현재 버전은 {{current}}입니다.",
+      versionAvailable:
+        "{{appName}} {{version}}이(가) 출시되었습니다. 현재 버전은 {{current}}입니다.",
       download: "다운로드",
       releaseNotes: "릴리스 노트",
     },

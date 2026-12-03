@@ -179,6 +179,46 @@ export async function dropFileOnComposer(
   await dataTransfer.dispose();
 }
 
+/**
+ * Pastes into the composer the way a browser does after Cmd/Ctrl+V: a `paste` event whose
+ * clipboardData carries the copied files and/or text. With no files the default paste runs, so
+ * the text is inserted the way the browser would insert it.
+ */
+export async function pasteIntoComposer(
+  page: Page,
+  content: { files?: { name: string; mimeType: string; buffer: Buffer }[]; text?: string },
+): Promise<void> {
+  const input = composerInput(page);
+  await expect(input).toBeEditable({ timeout: 15_000 });
+  await input.focus();
+  await input.evaluate(
+    (element, { files, text }) => {
+      const transfer = new DataTransfer();
+      for (const file of files) {
+        const bytes = Uint8Array.from(atob(file.base64), (char) => char.charCodeAt(0));
+        transfer.items.add(new File([bytes], file.name, { type: file.mimeType }));
+      }
+      if (text !== null) transfer.setData("text/plain", text);
+      const event = new ClipboardEvent("paste", {
+        clipboardData: transfer,
+        bubbles: true,
+        cancelable: true,
+      });
+      const proceed = element.dispatchEvent(event);
+      // A synthetic paste has no default action: insert the text as the browser would.
+      if (proceed && text !== null) document.execCommand("insertText", false, text);
+    },
+    {
+      files: (content.files ?? []).map((file) => ({
+        name: file.name,
+        mimeType: file.mimeType,
+        base64: file.buffer.toString("base64"),
+      })),
+      text: content.text ?? null,
+    },
+  );
+}
+
 /** Hover to reveal the X button (hidden until hover on desktop web), then click by accessible label. */
 export async function removeAttachmentPill(
   page: Page,

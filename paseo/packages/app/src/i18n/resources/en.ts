@@ -79,7 +79,7 @@ export const en = {
       close: "Close menu",
     },
     commandCenter: {
-      placeholder: "Search commands, files, workspaces, and agents...",
+      placeholder: "Search commands, chats, files, workspaces, and agents...",
       filePlaceholder: "Search files...",
       searchingFiles: "Searching files...",
       noMatches: "No matches",
@@ -87,6 +87,8 @@ export const en = {
       files: "Files",
       workspaces: "Workspaces",
       agents: "Agents",
+      chats: "Chats",
+      archivedChat: "Archived",
       newAgent: "New agent",
       open: "Open {{name}}",
       openInSidePane: "Open {{name}} in side pane",
@@ -173,6 +175,7 @@ export const en = {
       uploadFailed: "Failed to upload file",
       noClipboardImage: "No image in the current clipboard. Try pasting from your keyboard.",
       pasteImageFailed: "Failed to paste image",
+      pasteFailed: "Couldn't paste the file",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {

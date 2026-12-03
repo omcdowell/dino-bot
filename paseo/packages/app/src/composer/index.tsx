@@ -133,7 +133,10 @@ import { useAppSettings } from "@/hooks/use-settings";
 import { RenderProfile } from "@/utils/render-profiler";
 import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { isWeb, isNative } from "@/constants/platform";
-import { useComposerSwipeDismiss } from "@/composer/swipe-keyboard-dismiss/use-composer-swipe-dismiss";
+import {
+  ComposerSwipeTextContext,
+  useComposerSwipeDismiss,
+} from "@/composer/swipe-keyboard-dismiss/use-composer-swipe-dismiss";
 import type { ForgeSearchItem } from "@getpaseo/protocol/messages";
 import type {
   AttachmentMetadata,
@@ -161,6 +164,7 @@ import {
 import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attachment-lightbox";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { useIsDictationReady } from "@/hooks/use-is-dictation-ready";
+import type { DictatedFlag } from "@/composer/dictated-flag";
 import { useForgeSearchQuery } from "@/git/use-forge-search-query";
 import { useCheckoutStatusQuery } from "@/git/use-status-query";
 import { useCheckoutPrStatusQuery } from "@/git/use-pr-status-query";
@@ -168,7 +172,6 @@ import { getForgePresentation } from "@/git/forge";
 import { ForgeBrandIcon } from "@/git/forge-icon";
 import { useComposerForgeAutoAttach } from "./forge-auto-attach";
 import { readClipboardImage } from "./clipboard-image";
-import { normalizeNativePastedImages, type NativePastedFile } from "./native-pasted-image";
 import { PluginResourceAttachmentPill, usePluginAttachmentPicker } from "@/plugins";
 import { resolveClientSlashCommand, type ClientSlashCommand } from "@/client-slash-commands";
 import {
@@ -954,6 +957,8 @@ interface ComposerProps {
   onForgeChangeRequestAutoAttach?: (item: ForgeSearchItem) => void;
   cwd: string;
   clearDraft: (lifecycle: "sent" | "abandoned") => void;
+  /** "Some of this draft was dictated", kept with the saved draft (see MessageInputProps). */
+  dictatedFlag?: DictatedFlag;
   /** When true, auto-focuses the text input on web. */
   autoFocus?: boolean;
   /** Changing this value requests focus again while autoFocus remains true. */
@@ -1238,6 +1243,7 @@ function ComposerContentImpl({
   onForgeChangeRequestAutoAttach,
   cwd,
   clearDraft,
+  dictatedFlag,
   autoFocus = false,
   autoFocusKey,
   onFocusInput,
@@ -1354,7 +1360,7 @@ function ComposerContentImpl({
   const [pendingFiles, setPendingFiles] = useState<PendingFileAttachment[]>([]);
   const nextPendingFileId = useRef(0);
   const isUploadingFile = pendingFiles.length > 0;
-  const [pendingNativeImagePastes, setPendingNativeImagePastes] = useState(0);
+  const [pendingDroppedAttaches, setPendingDroppedAttaches] = useState(0);
   const [sendError, setSendError] = useState<string | null>(null);
   const [isMessageInputFocused, setIsMessageInputFocused] = useState(false);
   const [isGithubPickerOpen, setIsGithubPickerOpen] = useState(false);
@@ -1515,7 +1521,12 @@ function ComposerContentImpl({
     async (text: string, submitAttachments: ComposerAttachment[], dictated?: boolean) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
-        await onSubmitMessageRef.current({ text, attachments: submitAttachments, cwd });
+        await onSubmitMessageRef.current({
+          text,
+          attachments: submitAttachments,
+          cwd,
+          ...(dictated ? { dictated: true } : {}),
+        });
         return;
       }
       if (!sendAgentMessageRef.current) {
@@ -1657,6 +1668,7 @@ function ComposerContentImpl({
         clearSentAttachments(queuedAttachments);
         void send(agentId, queuedMessage, queuedAttachments, "queue", dictated).catch((error) => {
           console.error("[AgentInput] Failed to queue message:", error);
+          if (dictated) dictatedFlag?.mark();
           replaceUserInput(queuedMessage);
           setSendError(error instanceof Error ? error.message : t("composer.errors.failedToSend"));
         });
@@ -1667,6 +1679,7 @@ function ComposerContentImpl({
         text: queuedMessage,
         attachments: queuedAttachments,
         queue: queueWriter,
+        ...(dictated ? { dictated: true } : {}),
       });
       if (!result.queued) return;
 
@@ -1678,6 +1691,7 @@ function ComposerContentImpl({
     [
       agentId,
       clearSentAttachments,
+      dictatedFlag,
       queueWriter,
       resetSuppression,
       serverId,
@@ -1813,30 +1827,6 @@ function ComposerContentImpl({
     }
   }, [addImages, t]);
 
-  const handleNativePasteImages = useCallback(
-    (files: readonly NativePastedFile[]) => {
-      setPendingNativeImagePastes((pending) => pending + 1);
-      void pickAndPersistImages({
-        pickImages: async () => normalizeNativePastedImages(files),
-        persister: composerImageAttachmentPersister,
-      })
-        .then((newImages) => {
-          if (newImages.length > 0) {
-            addImages(newImages);
-          }
-          return undefined;
-        })
-        .catch((error) => {
-          console.error("[Composer] Failed to persist pasted image:", error);
-          toastErrorRef.current(t("composer.errors.pasteImageFailed"));
-        })
-        .finally(() => {
-          setPendingNativeImagePastes((pending) => Math.max(0, pending - 1));
-        });
-    },
-    [addImages, t],
-  );
-
   const uploadSelectedFiles = useCallback(
     async (files: SelectedFile[]) => {
       if (files.length === 0) return;
@@ -1907,9 +1897,12 @@ function ComposerContentImpl({
     }
   }, [client, pickFiles, t, uploadSelectedFiles]);
 
-  // A drop attaches exactly what the + button would: the same images and the same uploads.
+  // A drop or a paste attaches exactly what the + button would: the same images and the same
+  // uploads. Reading the files (from disk on native) shows the submit button's loading state.
   const handleDroppedItems = useCallback(
     async (items: DroppedItem[]) => {
+      if (items.length === 0) return;
+      setPendingDroppedAttaches((pending) => pending + 1);
       try {
         const media = await droppedItemsToMedia(items);
         if (media.files.length > 0 && (!client || !isConnected)) {
@@ -1918,13 +1911,22 @@ function ComposerContentImpl({
         }
         await attachMedia(media);
       } catch (error) {
-        console.error("[Composer] Failed to attach dropped files:", error);
+        console.error("[Composer] Failed to attach dropped or pasted files:", error);
         toastErrorRef.current(
           error instanceof Error ? error.message : t("composer.errors.uploadFailed"),
         );
+      } finally {
+        setPendingDroppedAttaches((pending) => Math.max(0, pending - 1));
       }
     },
     [attachMedia, client, isConnected, t],
+  );
+
+  const handlePastedItems = useCallback(
+    (items: DroppedItem[]) => {
+      void handleDroppedItems(items);
+    },
+    [handleDroppedItems],
   );
 
   const handleRemoveAttachment = useCallback(
@@ -2012,10 +2014,20 @@ function ComposerContentImpl({
         { text: messageInputRef.current?.getText() ?? textSource.getSnapshot(), attachments },
         result,
       );
+      // A dictated message keeps its flag when it goes back into the draft.
+      if (result.dictated) dictatedFlag?.mark();
       replaceUserInput(merged.text);
       setSelectedAttachments(merged.attachments);
     },
-    [agentId, attachments, queueWriter, replaceUserInput, setSelectedAttachments, textSource],
+    [
+      agentId,
+      attachments,
+      dictatedFlag,
+      queueWriter,
+      replaceUserInput,
+      setSelectedAttachments,
+      textSource,
+    ],
   );
 
   const handleSendQueuedNow = useCallback(
@@ -2026,8 +2038,8 @@ function ComposerContentImpl({
         agentId,
         messageId: id,
         queue: queueWriter,
-        submitMessage: ({ text, attachments: queuedAttachments }) =>
-          submitMessage(text, queuedAttachments),
+        submitMessage: ({ text, attachments: queuedAttachments, dictated }) =>
+          submitMessage(text, queuedAttachments, dictated),
         failedToSendMessage: t("composer.errors.failedToSend"),
       });
       if (result.status === "failed") {
@@ -2312,15 +2324,18 @@ function ComposerContentImpl({
     attachButtonRef.current = node;
   }, []);
 
+  const composerSwipeDismiss = useComposerSwipeDismiss();
+  const { onSelectionChange: noteSwipeSelection, onBlur: noteSwipeBlur } = composerSwipeDismiss;
   const handleSelectionChange = useCallback(
     (selection: { start: number; end: number }) => {
+      noteSwipeSelection(selection);
       if (isWeb) {
         cursorPublication.stage(selection.start);
       } else {
         cursor.setState(selection.start);
       }
     },
-    [cursorPublication, cursor],
+    [cursorPublication, cursor, noteSwipeSelection],
   );
 
   const handleFocusChange = useCallback(
@@ -2328,9 +2343,11 @@ function ComposerContentImpl({
       setIsMessageInputFocused(focused);
       if (focused) {
         onAttentionInputFocus?.();
+      } else {
+        noteSwipeBlur();
       }
     },
-    [onAttentionInputFocus],
+    [onAttentionInputFocus, noteSwipeBlur],
   );
 
   const handleLightboxClose = useCallback(() => {
@@ -2442,7 +2459,7 @@ function ComposerContentImpl({
   const messageInputContainerRef = useRef<View>(null);
 
   const isSubmitLoadingVisible =
-    isProcessing || isSubmitLoading || isUploadingFile || pendingNativeImagePastes > 0;
+    isProcessing || isSubmitLoading || isUploadingFile || pendingDroppedAttaches > 0;
   const isSubmitDisabled =
     isSubmitLoadingVisible || (waitForForgeAutoAttachOnSubmit && isForgeResolving);
 
@@ -2469,13 +2486,12 @@ function ComposerContentImpl({
       ) : null,
     [sendError],
   );
-  const composerSwipeDismiss = useComposerSwipeDismiss();
   const githubEmptyText = githubSearchResultsQuery.isFetching
     ? t("composer.github.searching")
     : t("composer.github.noResults");
 
   return (
-    <>
+    <ComposerSwipeTextContext.Provider value={composerSwipeDismiss.textHandlers}>
       <ComposerKeyboardRegistration
         handlerId={keyboardHandlerIdRef.current}
         messageInputRef={messageInputRef}
@@ -2489,7 +2505,7 @@ function ComposerContentImpl({
       <View style={animatedStaticStyles.container}>
         <AttachmentLightbox source={lightboxSource} onClose={handleLightboxClose} />
         {/* Input area */}
-        <View style={inputAreaContainerStyle} {...composerSwipeDismiss}>
+        <View style={inputAreaContainerStyle} {...composerSwipeDismiss.containerHandlers}>
           <View style={styles.inputAreaContent}>
             {queueList}
             {sendErrorNode}
@@ -2530,8 +2546,7 @@ function ComposerContentImpl({
                   cwd={cwd}
                   attachmentMenuItems={attachmentMenuItems}
                   onAttachButtonRef={handleAttachButtonRef}
-                  onAddImages={addImages}
-                  onPasteImages={handleNativePasteImages}
+                  onPasteFiles={handlePastedItems}
                   client={client}
                   isReadyForDictation={isDictationReady}
                   placeholder={messagePlaceholder}
@@ -2558,6 +2573,7 @@ function ComposerContentImpl({
                   readOnly={readOnly}
                   textReplacement={textReplacement}
                   submitLabel={submitLabel}
+                  dictatedFlag={dictatedFlag}
                 />
               </RenderProfile>
               <Combobox
@@ -2585,7 +2601,7 @@ function ComposerContentImpl({
           </View>
         </View>
       </View>
-    </>
+    </ComposerSwipeTextContext.Provider>
   );
 }
 

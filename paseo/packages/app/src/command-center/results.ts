@@ -62,6 +62,20 @@ export interface CommandCenterAgentResult {
   run(): void;
 }
 
+/** A bot chat found by the daemon's chat search (`chat-search-model.ts`). */
+export interface CommandCenterChatResult {
+  kind: "chat";
+  id: string;
+  serverId: string;
+  agentId: string;
+  title: string;
+  subtitle: string;
+  archived: boolean;
+  /** Shown beside an archived chat's title; null for an active chat. */
+  archivedLabel: string | null;
+  run(): void;
+}
+
 export interface CommandCenterFileResult {
   kind: "file";
   id: string;
@@ -83,6 +97,7 @@ export interface CommandCenterContributionResult {
 export type CommandCenterResult =
   | CommandCenterWorkspaceResult
   | CommandCenterAgentResult
+  | CommandCenterChatResult
   | CommandCenterFileResult
   | CommandCenterContributionResult;
 
@@ -170,7 +185,7 @@ function contributionSearchFields(
 }
 
 function resultHeight(result: CommandCenterResult): number {
-  if (result.kind === "workspace" || result.kind === "agent") return 56;
+  if (result.kind === "workspace" || result.kind === "agent" || result.kind === "chat") return 56;
   if (result.kind === "file") return 36;
   if (result.contribution.presentation.kind === "action") {
     return result.contribution.presentation.subtitle ? 56 : 36;

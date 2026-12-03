@@ -2093,6 +2093,22 @@ export const AgentTimelineSearchRequestMessageSchema = z.object({
   cursor: z.number().int().nonnegative().optional(),
 });
 
+/**
+ * Search across chats by title, name label and message text (server_info.features.chatSearch).
+ * Only agents carrying `nameLabel` are searched (a bot chat's `bot`); its value is matched as the
+ * chat's name. Paged by chat: pass the response's `nextCursor` back for more. A newer search from
+ * the same session cancels the one still running (it answers with `cancelled: true`).
+ */
+export const AgentSearchRequestMessageSchema = z.object({
+  type: z.literal("agent.search.request"),
+  requestId: z.string(),
+  query: z.string(),
+  nameLabel: z.string(),
+  includeArchived: z.boolean(),
+  cursor: z.number().int().nonnegative().optional(),
+  limit: z.number().int().positive().optional(),
+});
+
 export const AgentTimelineListPromptsRequestMessageSchema = z.object({
   type: z.literal("agent.timeline.list_prompts.request"),
   agentId: z.string(),
@@ -3501,6 +3517,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DaemonUpdateRequestMessageSchema,
   FetchAgentTimelineRequestMessageSchema,
   AgentTimelineSearchRequestMessageSchema,
+  AgentSearchRequestMessageSchema,
   AgentTimelineItemRequestMessageSchema,
   AgentTimelineBodiesRequestMessageSchema,
   AgentPatchResyncMessageSchema,
@@ -3867,6 +3884,8 @@ export const ServerInfoStatusPayloadSchema = z
         agentTimelinePromptIndex: z.boolean().optional(),
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: z.boolean().optional(),
+        // COMPAT(chatSearch): added in v0.11.3, remove gate after 2027-06-03.
+        chatSearch: z.boolean().optional(),
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
         checkoutRefresh: z.boolean().optional(),
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
@@ -4994,6 +5013,28 @@ export const AgentTimelineSearchResponseMessageSchema = z.object({
       }),
     ),
     nextCursor: z.number().int().nonnegative().nullable(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const AgentSearchResponseMessageSchema = z.object({
+  type: z.literal("agent.search.response"),
+  payload: z.object({
+    requestId: z.string(),
+    hits: z.array(
+      z.object({
+        agentId: z.string(),
+        title: z.string().nullable(),
+        name: z.string().nullable(),
+        archived: z.boolean(),
+        lastActivityAt: z.string().nullable(),
+        workspaceId: z.string().nullable().optional(),
+        match: z.enum(["name", "title", "message"]),
+        snippet: z.string().nullable(),
+      }),
+    ),
+    nextCursor: z.number().int().nonnegative().nullable(),
+    cancelled: z.boolean().optional(),
     error: z.string().nullable(),
   }),
 });
@@ -7403,6 +7444,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   FetchAgentTimelineResponseMessageSchema,
   AgentTimelineReplacementMessageSchema,
   AgentTimelineSearchResponseMessageSchema,
+  AgentSearchResponseMessageSchema,
   AgentTimelineItemResponseMessageSchema,
   AgentTimelineBodyMessageSchema,
   AgentTimelineBodiesDoneMessageSchema,

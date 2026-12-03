@@ -92,6 +92,60 @@ describe("buildAgentAttentionNotificationPayload", () => {
   });
 });
 
+describe("buildAgentAttentionNotificationPayload sender name", () => {
+  const base = { serverId: "srv-1", workspaceId: "workspace-1", agentId: "agent-1" } as const;
+
+  it("titles a finished reply with the sender's name, the reply as the body", () => {
+    const payload = buildAgentAttentionNotificationPayload({
+      ...base,
+      reason: "finished",
+      senderName: "Bitzer",
+      assistantMessage: "Walked the sheep.",
+    });
+
+    expect([payload.title, payload.body]).toEqual(["Bitzer", "Walked the sheep."]);
+  });
+
+  it("keeps the reason for permission and error, after the name", () => {
+    const titles = (["permission", "error"] as const).map(
+      (reason) =>
+        buildAgentAttentionNotificationPayload({
+          ...base,
+          reason,
+          senderName: "Bitzer · Alarm Clock",
+        }).title,
+    );
+
+    expect(titles).toEqual([
+      "Bitzer · Alarm Clock needs permission",
+      "Bitzer · Alarm Clock needs attention",
+    ]);
+  });
+
+  it("keeps today's generic titles when no name exists", () => {
+    const titles = (["finished", "permission", "error"] as const).map(
+      (reason) =>
+        buildAgentAttentionNotificationPayload({
+          ...base,
+          reason,
+          senderName: reason === "error" ? "  " : null,
+        }).title,
+    );
+
+    expect(titles).toEqual(["Agent finished", "Agent needs permission", "Agent needs attention"]);
+  });
+
+  it("does not let a very long name crowd out the reason", () => {
+    const payload = buildAgentAttentionNotificationPayload({
+      ...base,
+      reason: "permission",
+      senderName: "x".repeat(200),
+    });
+
+    expect(payload.title).toBe(`${"x".repeat(77)}... needs permission`);
+  });
+});
+
 describe("findLatestAssistantMessageFromTimeline", () => {
   it("joins the latest contiguous assistant chunks", () => {
     expect(

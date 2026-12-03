@@ -91,6 +91,7 @@ const NestedDraftRecordSchema = z.strictObject({
   lifecycle: DraftLifecycleSchema.optional(),
   updatedAt: z.number().optional(),
   version: z.number().int().positive().optional(),
+  dictated: z.literal(true).optional(),
 });
 const FlatDraftRecordSchema = RawDraftInputSchema.extend({
   lifecycle: DraftLifecycleSchema.optional(),
@@ -188,6 +189,7 @@ async function buildMigratedDraftRecord(
     lifecycle: resolvePersistedLifecycle(parsed.lifecycle),
     updatedAt: parsed.updatedAt ?? nowMs,
     version: parsed.version ?? 1,
+    ...("dictated" in parsed && parsed.dictated ? { dictated: true as const } : {}),
   };
 }
 

@@ -652,6 +652,14 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       display = text;
     }
     const turnId = p.clientMessageId;
+    // The same id again (a resend the daemon's receipts did not catch): no second row, turn or delivery. Its turn
+    // runs on, or it was answered.
+    const known = s.engine.known(turnId);
+    if (known) {
+      const result = known === "waiting" && s.waiting.includes(turnId) ? { type: "turn" as const, turnId } : { type: "completed" as const };
+      emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result });
+      return;
+    }
     if (p.delivery === "steer") {
       // Into the turn Paseo last saw start: the latest one sent, else the one the TUI runs. None: Paseo sends it as a turn.
       const active = s.waiting.at(-1) ?? s.current;

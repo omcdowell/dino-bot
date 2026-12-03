@@ -671,3 +671,37 @@ test("rooms.post input takes the outbox clientMessageId (optional for older apps
   const parsed = roomsPostRpc.input.parse({ groupId: "alarm-clock", text: "hi", clientMessageId: "m-1" });
   assert.equal(parsed.clientMessageId, "m-1");
 });
+
+test("DM1 group chat: a dictated post reaches the room and the lead marked [dictated]; a typed one is not", async () => {
+  const s = setup();
+  try {
+    const out = await s.service.post(s.fake.paseo, "alarm-clock", "when is the launch?", { dictated: true });
+    assert.deepEqual(out.to, ["wallace"]);
+    const [line] = await s.ledger();
+    assert.equal(line!.text, "[dictated] when is the launch?");
+    assert.match(s.fake.created[0]!.prompt ?? "", /01M0001 {2}16:40Z user: \[dictated\] when is the launch\?/);
+    await s.post("typed one");
+    const typed = (await s.ledger()).at(-1)!;
+    assert.equal(typed.text, "typed one");
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("DM1 group chat: a dictated @name task: still assigns, and the task the bot gets is marked", async () => {
+  const s = setup();
+  try {
+    const out = await s.service.post(s.fake.paseo, "alarm-clock", "task: write the launch copy @peggy", {
+      dictated: true,
+    });
+    assert.deepEqual(out.assigned, ["peggy"]);
+    assert.match(s.assigns[0]!.text, /\[dictated\] /);
+  } finally {
+    s.cleanup();
+  }
+});
+
+test("DM1 group chat: rooms.post takes the dictated flag", () => {
+  const parsed = roomsPostRpc.input.parse({ groupId: "alarm-clock", text: "hi", dictated: true });
+  assert.equal((parsed as { dictated?: boolean }).dictated, true);
+});

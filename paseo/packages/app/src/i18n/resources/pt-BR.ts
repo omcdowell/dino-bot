@@ -84,7 +84,7 @@ export const ptBR: TranslationResources = {
       close: "Fechar menu",
     },
     commandCenter: {
-      placeholder: "Buscar comandos, arquivos, espaços de trabalho e agentes...",
+      placeholder: "Buscar comandos, conversas, arquivos, espaços de trabalho e agentes...",
       filePlaceholder: "Pesquisar arquivos...",
       searchingFiles: "Pesquisando arquivos...",
       noMatches: "Nenhuma correspondência",
@@ -92,6 +92,8 @@ export const ptBR: TranslationResources = {
       files: "Arquivos",
       workspaces: "Espaços de trabalho",
       agents: "Agentes",
+      chats: "Conversas",
+      archivedChat: "Arquivada",
       newAgent: "Novo agente",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} no painel lateral",
@@ -178,6 +180,7 @@ export const ptBR: TranslationResources = {
       uploadFailed: "Falha ao enviar arquivo",
       noClipboardImage: "Não há imagem na área de transferência atual. Tente colar pelo teclado.",
       pasteImageFailed: "Falha ao colar a imagem",
+      pasteFailed: "Falha ao colar o arquivo",
       fileTooLarge: "{{fileName}} é grande demais (máximo {{size}})",
     },
     clientCommands: {

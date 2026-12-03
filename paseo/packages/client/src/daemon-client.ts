@@ -904,6 +904,22 @@ export type AgentTimelineSearchPayload = Extract<
   { type: "agent.timeline.search.response" }
 >["payload"];
 
+export interface ChatSearchOptions {
+  query: string;
+  /** Only chats carrying this label are searched; its value is matched as the chat's name. */
+  nameLabel: string;
+  includeArchived: boolean;
+  cursor?: number;
+  limit?: number;
+}
+
+export type ChatSearchPayload = Extract<
+  SessionOutboundMessage,
+  { type: "agent.search.response" }
+>["payload"];
+
+export type ChatSearchHit = ChatSearchPayload["hits"][number];
+
 export type AgentTimelinePromptIndexPayload = Extract<
   SessionOutboundMessage,
   { type: "agent.timeline.list_prompts.response" }
@@ -4028,6 +4044,35 @@ export class DaemonClient {
       requestId,
       message: { type: "agent.timeline.search.request", requestId, agentId, query, cursor },
       responseType: "agent.timeline.search.response",
+    });
+    if (payload.error) throw new Error(payload.error);
+    return payload;
+  }
+
+  /**
+   * Search chats by name, title and message text (gate on `server_info.features.chatSearch`).
+   * A newer search on this connection cancels an older one, which resolves with `cancelled`.
+   */
+  async searchChats({
+    query,
+    nameLabel,
+    includeArchived,
+    cursor,
+    limit,
+  }: ChatSearchOptions): Promise<ChatSearchPayload> {
+    const requestId = this.createRequestId();
+    const payload = await this.sendCorrelatedSessionRequest({
+      requestId,
+      message: {
+        type: "agent.search.request",
+        requestId,
+        query,
+        nameLabel,
+        includeArchived,
+        cursor,
+        limit,
+      },
+      responseType: "agent.search.response",
     });
     if (payload.error) throw new Error(payload.error);
     return payload;

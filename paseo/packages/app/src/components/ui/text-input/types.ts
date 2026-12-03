@@ -1,5 +1,5 @@
 import type { TextInputProps } from "react-native";
-import type { NativePastedFile } from "@/composer/native-pasted-image";
+import type { DroppedItem } from "@/components/file-drop/types";
 
 export interface EditingTextInputHandle {
   focus(): void;
@@ -18,7 +18,9 @@ export interface EditingTextInputProps extends Omit<
 > {
   initialValue?: string;
   onChangeText?: (text: string) => void;
-  onPasteImages?: (files: readonly NativePastedFile[]) => void;
+  /** Pasted files (images, videos, any file), as drop items. Pasted text still pastes as text. */
+  onPasteFiles?: (items: DroppedItem[]) => void;
+  /** Native only: the pasteboard held a file that could not be read or saved. */
   onPasteError?: (message: string) => void;
   variant?: "default" | "bottom-sheet";
 }

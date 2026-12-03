@@ -12,7 +12,7 @@ import {
 } from "react-native";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, ChevronRight, Folder, X } from "lucide-react-native";
+import { Check, ChevronRight, Folder, MessageCircle, X } from "lucide-react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { BottomSheetFlatList, type BottomSheetFlatListMethods } from "@gorhom/bottom-sheet";
 import { AgentStatusDot } from "@/components/agent-status-dot";
@@ -62,6 +62,7 @@ import {
   preserveActiveResultId,
   projectCommandCenterRows,
   type CommandCenterAgentResult,
+  type CommandCenterChatResult,
   type CommandCenterFileResult,
   type CommandCenterListRow,
   type CommandCenterResult,
@@ -70,6 +71,14 @@ import {
   type CommandCenterWorkspaceResult,
 } from "./results";
 import { useWorkspaceFileSearch } from "./workspace-file-search";
+import { useChatSearch, useChatSearchHosts } from "./chat-search";
+import {
+  botChatWorkspaceKeys,
+  buildChatResults,
+  isBotChat,
+  recentBotChatHits,
+  type HostChatHit,
+} from "./chat-search-model";
 
 const ThemedBottomSheetTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
@@ -78,6 +87,9 @@ const ThemedTextInput = withUnistyles(TextInput, (theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
 }));
 const ThemedFolder = withUnistyles(Folder, (theme) => ({ color: theme.colors.foregroundMuted }));
+const ThemedMessageCircle = withUnistyles(MessageCircle, (theme) => ({
+  color: theme.colors.foregroundMuted,
+}));
 const ThemedCheck = withUnistyles(Check, (theme) => ({ color: theme.colors.foreground }));
 const ThemedChevronRight = withUnistyles(ChevronRight, (theme) => ({
   color: theme.colors.foregroundMuted,
@@ -126,9 +138,13 @@ function agentSearchFields(result: CommandCenterAgentResult): CommandCenterSearc
  * The cost is that `formatTimeAgo` is baked into the agent subtitle here, so relative timestamps
  * now refresh when agents or projects change rather than on every keystroke.
  */
-function useBuiltInRows(open: boolean): {
+function useBuiltInRows(
+  open: boolean,
+  chatSearchServerIds: ReadonlySet<string>,
+): {
   workspaces: CommandCenterWorkspaceResult[];
   agents: CommandCenterAgentResult[];
+  recentChats: HostChatHit[];
 } {
   const { t } = useTranslation();
   const { agents } = useAggregatedAgents({ demand: open });
@@ -136,12 +152,17 @@ function useBuiltInRows(open: boolean): {
   const showHost = useHosts().length > 1;
 
   return useMemo(() => {
-    if (!open) return { workspaces: [], agents: [] };
+    if (!open) return { workspaces: [], agents: [], recentChats: [] };
+    // On a host with chat search, bot chats are listed under Chats, archived ones included, so
+    // they leave Agents, and so do the workspace rows that are only a bot's folder of chats.
+    const searchesChats = (serverId: string) => chatSearchServerIds.has(serverId);
+    const botWorkspaces = botChatWorkspaceKeys(agents, searchesChats);
     const allWorkspaces: CommandCenterWorkspaceResult[] = [];
     for (const project of projects) {
       for (const host of project.hosts) {
         for (const workspace of host.workspaces) {
           if (workspace.archivingAt) continue;
+          if (botWorkspaces.has(`${host.serverId}:${workspace.id}`)) continue;
           allWorkspaces.push({
             kind: "workspace",
             id: `workspace:${host.serverId}:${workspace.id}`,
@@ -165,6 +186,7 @@ function useBuiltInRows(open: boolean): {
       allWorkspaces.map((workspace) => [workspace.id.slice("workspace:".length), workspace.title]),
     );
     const agentRows = agents
+      .filter((agent) => !(isBotChat(agent) && searchesChats(agent.serverId)))
       .map<CommandCenterAgentResult>((agent) => {
         const workspaceTitle = agent.workspaceId
           ? workspaceTitleByKey.get(`${agent.serverId}:${agent.workspaceId}`)
@@ -186,17 +208,57 @@ function useBuiltInRows(open: boolean): {
         };
       })
       .sort((left, right) => sortAgents(left.agent, right.agent));
-    return { workspaces: allWorkspaces, agents: agentRows };
-  }, [agents, open, projects, showHost, t]);
+    return {
+      workspaces: allWorkspaces,
+      agents: agentRows,
+      recentChats: recentBotChatHits(agents, searchesChats, RECENT_CHAT_LIMIT),
+    };
+  }, [agents, chatSearchServerIds, open, projects, showHost, t]);
 }
+
+/** Bot chats shown under Chats before anything is typed, like the other pinned sections. */
+const RECENT_CHAT_LIMIT = 5;
 
 function useBuiltInSections(open: boolean, query: string): CommandCenterResultSection[] {
   const { t } = useTranslation();
-  const rows = useBuiltInRows(open);
+  const chatHosts = useChatSearchHosts();
+  const chatSearchServerIds = useMemo(
+    () => new Set(chatHosts.map((host) => host.serverId)),
+    [chatHosts],
+  );
+  const rows = useBuiltInRows(open, chatSearchServerIds);
+  const chatSearch = useChatSearch({ enabled: open, query, hosts: chatHosts });
+  const showHost = useHosts().length > 1;
+  const chats = useMemo<CommandCenterChatResult[]>(
+    () =>
+      buildChatResults({
+        hits: query.trim() ? chatSearch.hits : rows.recentChats,
+        showHost,
+        labels: {
+          archived: t("shell.commandCenter.archivedChat"),
+          untitled: t("shell.commandCenter.newAgent"),
+          timeAgo: formatTimeAgo,
+        },
+        open: ({ serverId, agentId, workspaceId }) => {
+          clearCommandCenterFocusRestoreElement();
+          // Pinned, like a notification tap: the tab stays open for an archived chat, which the
+          // workspace otherwise drops because only active agents keep their tabs.
+          navigateToAgent({ serverId, agentId, workspaceId, pin: true });
+        },
+      }),
+    [chatSearch.hits, query, rows.recentChats, showHost, t],
+  );
 
   return useMemo(() => {
     if (!open) return [];
     return [
+      {
+        id: "chats",
+        band: PINNED_SECTION_BAND,
+        rank: 1,
+        title: t("shell.commandCenter.chats"),
+        results: chats,
+      },
       {
         id: "workspaces",
         band: PINNED_SECTION_BAND,
@@ -214,7 +276,7 @@ function useBuiltInSections(open: boolean, query: string): CommandCenterResultSe
         ),
       },
     ];
-  }, [open, query, rows, t]);
+  }, [chats, open, query, rows, t]);
 }
 
 interface CommandCenterState {
@@ -403,6 +465,7 @@ const ResultRow = memo(function ResultRow({ result, active, onSelect }: ResultRo
     ({ hovered, pressed }: PressableStateCallbackType & { hovered?: boolean }) => [
       styles.row,
       (result.kind === "agent" ||
+        result.kind === "chat" ||
         result.kind === "workspace" ||
         (result.kind === "contribution" &&
           result.contribution.presentation.kind === "action" &&
@@ -420,14 +483,18 @@ const ResultRow = memo(function ResultRow({ result, active, onSelect }: ResultRo
       accessibilityLabel={accessibilityLabel}
       accessibilityState={accessibilityState}
       aria-pressed={isWeb ? choice?.selected : undefined}
-      testID={
-        result.kind === "file" ? `command-center-file-row-${result.filePath}` : choice?.testId
-      }
+      testID={resultRowTestId(result) ?? choice?.testId}
     >
       <ResultContent result={result} />
     </Pressable>
   );
 });
+
+function resultRowTestId(result: CommandCenterResult): string | undefined {
+  if (result.kind === "file") return `command-center-file-row-${result.filePath}`;
+  if (result.kind === "chat") return `command-center-chat-row-${result.serverId}:${result.agentId}`;
+  return undefined;
+}
 
 function ResultContent({ result }: { result: CommandCenterResult }) {
   if (result.kind === "file") {
@@ -473,6 +540,30 @@ function ResultContent({ result }: { result: CommandCenterResult }) {
             </Text>
           </View>
         </View>
+      </View>
+    );
+  }
+  if (result.kind === "chat") {
+    return (
+      <View style={styles.rowContent}>
+        <View style={styles.rowMain}>
+          <View style={styles.iconSlot}>
+            <ThemedMessageCircle size={16} strokeWidth={2.2} />
+          </View>
+          <View style={styles.textContent}>
+            <Text style={styles.title} numberOfLines={1}>
+              {result.title}
+            </Text>
+            <Text style={styles.subtitle} numberOfLines={1} testID="command-center-chat-subtitle">
+              {result.subtitle}
+            </Text>
+          </View>
+        </View>
+        {result.archivedLabel ? (
+          <View style={styles.archivedBadge} testID="command-center-chat-archived">
+            <Text style={styles.archivedBadgeText}>{result.archivedLabel}</Text>
+          </View>
+        ) : null}
       </View>
     );
   }
@@ -942,6 +1033,15 @@ const styles = StyleSheet.create((theme) => ({
   subtitle: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm, lineHeight: 16 },
   iconSlot: { width: 16, height: 20, alignItems: "center", justifyContent: "center" },
   rowShortcut: { flexShrink: 0 },
+  archivedBadge: {
+    flexShrink: 0,
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: 2,
+    borderRadius: theme.borderRadius.md,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  archivedBadgeText: { color: theme.colors.foregroundMuted, fontSize: theme.fontSize.sm },
   breadcrumb: {
     flex: 1,
     minWidth: 0,

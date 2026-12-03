@@ -97,9 +97,14 @@ export function usePluginDraft(options: PluginDraftOptions): PluginDraft {
     const record = state.drafts[draftKey];
     return record?.lifecycle === "active" ? record.input.text : "";
   });
+  const dictated = useDraftStore((state) => state.drafts[draftKey]?.dictated === true);
   const setText = useCallback(
     (next: string) => useDraftStore.getState().editDraftText({ draftKey, text: next }),
     [draftKey],
   );
-  return { text, setText };
+  const markDictated = useCallback(
+    () => useDraftStore.getState().markDraftDictated({ draftKey }),
+    [draftKey],
+  );
+  return { text, setText, dictated, markDictated };
 }

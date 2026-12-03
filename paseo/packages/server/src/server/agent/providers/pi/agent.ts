@@ -20,6 +20,7 @@ import {
   type AgentPermissionResponse,
   type AgentProviderNotice,
   type AgentPersistenceHandle,
+  type StoredChatMessage,
   type AgentPromptInput,
   type AgentProvider,
   type AgentRunOptions,
@@ -94,6 +95,7 @@ import {
   type PiTrackedToolCall,
 } from "./tool-call-mapper.js";
 import { storeChatImages } from "../../chat-images/store.js";
+import { readPiStoredMessages } from "./stored-messages.js";
 
 const PI_PROVIDER = "pi";
 const DEFAULT_PI_THINKING_LEVEL: PiThinkingLevel = "medium";
@@ -2733,6 +2735,12 @@ export class PiRpcAgentClient implements AgentClient {
       resumeSession: this.resumeSession.bind(this),
       config: importConfig,
     });
+  }
+
+  async readStoredMessages(handle: AgentPersistenceHandle): Promise<StoredChatMessage[] | null> {
+    return typeof handle.nativeHandle === "string"
+      ? await readPiStoredMessages(handle.nativeHandle)
+      : null;
   }
 
   async isAvailable(): Promise<boolean> {

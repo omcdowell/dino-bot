@@ -84,7 +84,7 @@ export const ja: TranslationResources = {
       close: "メニューを閉じる",
     },
     commandCenter: {
-      placeholder: "コマンド、ファイル、ワークスペース、エージェントを検索...",
+      placeholder: "コマンド、チャット、ファイル、ワークスペース、エージェントを検索...",
       filePlaceholder: "ファイルを検索...",
       searchingFiles: "ファイルを検索中...",
       noMatches: "一致なし",
@@ -92,6 +92,8 @@ export const ja: TranslationResources = {
       files: "ファイル",
       workspaces: "ワークスペース",
       agents: "エージェント",
+      chats: "チャット",
+      archivedChat: "アーカイブ済み",
       newAgent: "新しいエージェント",
       open: "{{name}}を開く",
       openInSidePane: "{{name}}をサイドパネルで開く",
@@ -179,6 +181,7 @@ export const ja: TranslationResources = {
       noClipboardImage:
         "現在のクリップボードに画像がありません。キーボードから貼り付けてみてください。",
       pasteImageFailed: "画像を貼り付けられませんでした",
+      pasteFailed: "ファイルを貼り付けられませんでした",
       fileTooLarge: "{{fileName}}が大きすぎます（最大{{size}}）",
     },
     clientCommands: {
@@ -1336,7 +1339,8 @@ export const ja: TranslationResources = {
     },
     releaseNotice: {
       title: "新しいバージョンがあります",
-      versionAvailable: "{{appName}} {{version}} が公開されました。現在のバージョンは {{current}} です。",
+      versionAvailable:
+        "{{appName}} {{version}} が公開されました。現在のバージョンは {{current}} です。",
       download: "ダウンロード",
       releaseNotes: "リリースノート",
     },

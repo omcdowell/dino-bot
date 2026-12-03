@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   applyDictationTranscript,
+  receiveDictationTranscript,
   takeDictation,
   computeCanStartDictation,
   handleVoicePressImpl,
@@ -13,6 +14,7 @@ import {
   runMessageInputKeyboardAction,
   stopRealtimeVoice,
 } from "./state";
+import { localDictatedFlag } from "../dictated-flag";
 
 const connected = { isConnected: true } as never;
 const disconnected = { isConnected: false } as never;
@@ -173,14 +175,65 @@ describe("takeDictation", () => {
   const payload = { text: "hi", attachments: [], cwd: "/repo" };
 
   it("marks the next message dictated once, then clears", () => {
-    const flag = { current: true };
+    const flag = localDictatedFlag();
+    flag.mark();
     expect(takeDictation(payload, flag)).toEqual({ ...payload, dictated: true });
-    expect(flag.current).toBe(false);
+    expect(flag.isDictated()).toBe(false);
     expect(takeDictation(payload, flag)).toBe(payload);
   });
 
   it("leaves a typed message unchanged", () => {
-    expect(takeDictation(payload, { current: false })).toBe(payload);
+    expect(takeDictation(payload, localDictatedFlag())).toBe(payload);
+  });
+});
+
+describe("DM1 direct chat: receiveDictationTranscript", () => {
+  const base = {
+    value: "",
+    defaultSendBehavior: "interrupt" as const,
+    isAgentRunning: false,
+    onQueue: undefined,
+    attachments: [],
+    cwd: "/repo",
+  };
+
+  it("an insert-and-send transcript goes out dictated", () => {
+    const flag = localDictatedFlag();
+    const sent: unknown[] = [];
+    receiveDictationTranscript("spoken", flag, {
+      ...base,
+      autoSend: true,
+      replaceText: () => undefined,
+      onSubmit: (payload) => sent.push(takeDictation(payload, flag)),
+    });
+    expect(sent).toEqual([{ text: "spoken", attachments: [], cwd: "/repo", dictated: true }]);
+    expect(flag.isDictated()).toBe(false);
+  });
+
+  it("an inserted transcript (sent later by the user) goes out dictated", () => {
+    const flag = localDictatedFlag();
+    let text = "";
+    receiveDictationTranscript("spoken", flag, {
+      ...base,
+      autoSend: false,
+      replaceText: (next) => {
+        text = next;
+      },
+      onSubmit: () => undefined,
+    });
+    expect(text).toBe("spoken");
+    expect(takeDictation({ text, attachments: [], cwd: "/repo" }, flag).dictated).toBe(true);
+  });
+
+  it("an empty transcript marks nothing", () => {
+    const flag = localDictatedFlag();
+    receiveDictationTranscript("", flag, {
+      ...base,
+      autoSend: false,
+      replaceText: () => undefined,
+      onSubmit: () => undefined,
+    });
+    expect(flag.isDictated()).toBe(false);
   });
 });
 

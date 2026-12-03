@@ -608,4 +608,91 @@ describe("useAgentInputDraft live contract", () => {
       input: { text: "", attachments: [] },
     });
   });
+
+  it("DM1 remount: dictated text keeps its dictated flag after the composer remounts", async () => {
+    let latest: ReturnType<typeof useAgentInputDraft> | null = null;
+    function getLatest(): ReturnType<typeof useAgentInputDraft> {
+      if (!latest) throw new Error("Expected hook result");
+      return latest;
+    }
+    function Probe({ draftKey }: { draftKey: string }) {
+      latest = useAgentInputDraft({
+        draftKey,
+        composer: { initialServerId: "host-1", isVisible: true, lockedWorkingDir: "/repo" },
+      });
+      return null;
+    }
+    const queryClient = new QueryClient();
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const render = async (draftKey: string) => {
+      const root = createTestRoot(container);
+      await act(async () => {
+        root.render(
+          <QueryClientProvider client={queryClient}>
+            <Probe draftKey={draftKey} />
+          </QueryClientProvider>,
+        );
+      });
+      return root;
+    };
+
+    let root = await render("draft:dictated");
+    await act(async () => {
+      getLatest().dictatedFlag.mark();
+      getLatest().replaceText("spoken words");
+    });
+
+    // Switch to another chat (empty draft) and back: the input remounts.
+    await act(async () => root.unmount());
+    root = await render("draft:other");
+    expect(getLatest().dictatedFlag.isDictated()).toBe(false);
+    await act(async () => root.unmount());
+    await render("draft:dictated");
+
+    expect(getLatest().textSource.getSnapshot()).toBe("spoken words");
+    expect(getLatest().dictatedFlag.isDictated()).toBe(true);
+    expect(useDraftStore.getState().drafts["draft:dictated"]?.dictated).toBe(true);
+
+    // Sending (or clearing) the draft drops the flag; the next message starts typed.
+    await act(async () => {
+      getLatest().clear("sent");
+    });
+    expect(getLatest().dictatedFlag.isDictated()).toBe(false);
+  });
+
+  it("DM1 remount: emptying dictated text drops the flag, typing afterwards is not dictated", async () => {
+    let latest: ReturnType<typeof useAgentInputDraft> | null = null;
+    function Probe() {
+      latest = useAgentInputDraft({
+        draftKey: "draft:emptied",
+        composer: { initialServerId: "host-1", isVisible: true, lockedWorkingDir: "/repo" },
+      });
+      return null;
+    }
+    const container = document.getElementById("root");
+    if (!container) throw new Error("Missing root container");
+    const root = createTestRoot(container);
+    await act(async () => {
+      root.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <Probe />
+        </QueryClientProvider>,
+      );
+    });
+    const get = () => latest!;
+    await act(async () => {
+      get().dictatedFlag.mark();
+      get().replaceText("spoken");
+    });
+    expect(get().dictatedFlag.isDictated()).toBe(true);
+    // Each edit reaches the draft store (on web editText is published after paint).
+    await act(async () => {
+      get().replaceText("");
+    });
+    await act(async () => {
+      get().replaceText("typed");
+    });
+    expect(get().dictatedFlag.isDictated()).toBe(false);
+  });
 });

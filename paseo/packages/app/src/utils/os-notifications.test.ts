@@ -135,13 +135,15 @@ describe("sendOsNotification", () => {
     const { sendOsNotification, WEB_NOTIFICATION_CLICK_EVENT } = await loadModuleForPlatform("web");
 
     const sent = await sendOsNotification({
-      title: "Agent finished",
-      body: "Done",
+      title: "Bitzer",
+      body: "Walked the sheep.",
       data: { serverId: "srv-1", agentId: "agent-1" },
     });
 
     expect(sent).toBe(true);
     expect(created).toHaveLength(1);
+    // The daemon's sender-named title (agent-attention-notification.ts) is shown as is.
+    expect(created[0]?.title).toBe("Bitzer");
 
     const clicked = created[0];
     expect(clicked.clickListeners).toHaveLength(1);
@@ -195,7 +197,7 @@ describe("sendOsNotification", () => {
     const { sendOsNotification } = await loadModuleForPlatform("web");
 
     await sendOsNotification({
-      title: "Agent finished",
+      title: "Bitzer",
       data: {
         serverId: "srv with space",
         workspaceId: "workspace-1",
@@ -216,7 +218,7 @@ describe("sendOsNotification", () => {
     (globalThis as { Notification?: unknown }).Notification = undefined;
     const { sendOsNotification } = await loadModuleForPlatform("web");
     const sent = await sendOsNotification({
-      title: "Agent finished",
+      title: "Bitzer",
       body: "Done",
       data: { serverId: "srv-1", agentId: "agent-1" },
     });

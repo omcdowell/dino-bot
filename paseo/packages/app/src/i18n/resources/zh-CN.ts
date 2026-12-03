@@ -83,7 +83,7 @@ export const zhCN: TranslationResources = {
       close: "关闭菜单",
     },
     commandCenter: {
-      placeholder: "搜索命令、文件、工作区和 Agent...",
+      placeholder: "搜索命令、聊天、文件、工作区和 Agent...",
       filePlaceholder: "搜索文件...",
       searchingFiles: "正在搜索文件...",
       noMatches: "没有匹配项",
@@ -91,6 +91,8 @@ export const zhCN: TranslationResources = {
       files: "文件",
       workspaces: "工作区",
       agents: "Agents",
+      chats: "聊天",
+      archivedChat: "已归档",
       newAgent: "新建 Agent",
       open: "打开{{name}}",
       openInSidePane: "在侧边面板中打开{{name}}",
@@ -177,6 +179,7 @@ export const zhCN: TranslationResources = {
       uploadFailed: "Failed to upload file",
       noClipboardImage: "当前剪贴板中没有图片。请尝试通过键盘粘贴。",
       pasteImageFailed: "无法粘贴图片",
+      pasteFailed: "无法粘贴文件",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {

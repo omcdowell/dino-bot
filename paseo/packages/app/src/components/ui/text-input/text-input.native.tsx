@@ -13,6 +13,7 @@ import PasteInput, {
   type PasteTextInputInstance,
 } from "@mattermost/react-native-paste-input";
 import { useIsInsideBottomSheet } from "@/components/ui/bottom-sheet-scope";
+import { handleNativePaste } from "@/components/file-drop/pasted-items";
 import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
 type NativeInput = (TextInput | PasteTextInputInstance) & {
@@ -32,7 +33,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const {
       initialValue = "",
       onChangeText,
-      onPasteImages,
+      onPasteFiles,
       onPasteError,
       variant = isInsideBottomSheet ? "bottom-sheet" : "default",
       value: _,
@@ -125,19 +126,14 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
       [onChangeText],
     );
     const handlePaste = useCallback(
-      (error: string | null | undefined, files: PastedFile[]) => {
-        if (error) {
-          onPasteError?.(error);
-        } else if (files.length > 0) {
-          onPasteImages?.(files);
-        }
-      },
-      [onPasteError, onPasteImages],
+      (error: string | null | undefined, files: PastedFile[]) =>
+        handleNativePaste(error, files, { onPasteFiles, onPasteError }),
+      [onPasteError, onPasteFiles],
     );
 
     const autoFocus = replacement.revision === 0 ? props.autoFocus : replacement.autoFocus;
 
-    if (onPasteImages || onPasteError) {
+    if (onPasteFiles) {
       return (
         <PasteInput
           {...props}

@@ -33,7 +33,8 @@ import { join } from "path";
 import { getHostName } from "./host-name.js";
 import { createHash, randomUUID } from "node:crypto";
 import { monitorEventLoopDelay } from "node:perf_hooks";
-import type { AgentManager, AgentMetricsSnapshot } from "./agent/agent-manager.js";
+import type { AgentManager, AgentMetricsSnapshot, ManagedAgent } from "./agent/agent-manager.js";
+import { resolveAgentSenderName } from "./agent-sender-name.js";
 import type { AgentStorage } from "./agent/agent-storage.js";
 import type { DownloadTokenStore } from "./file-download/token-store.js";
 import type { TerminalManager } from "../terminal/terminal-manager.js";
@@ -2629,6 +2630,8 @@ export class VoiceAssistantWebSocketServer {
         agentTimelinePromptIndex: true,
         // COMPAT(agentHistorySearch): added in v0.3.0, remove gate after 2027-02-07.
         agentHistorySearch: true,
+        // COMPAT(chatSearch): added in v0.11.3, remove gate after 2027-06-03.
+        chatSearch: true,
         // COMPAT(checkoutRefresh): added in v0.1.86, remove gate after 2026-11-29.
         checkoutRefresh: true,
         // COMPAT(workspaceMultiplicity): added in v0.1.97, drop the gate when floor >= v0.1.97
@@ -3389,6 +3392,20 @@ export class VoiceAssistantWebSocketServer {
     };
   }
 
+  /** The push and in-app notification title's sender (agent-sender-name.ts); null keeps the generic title. */
+  private async resolveAttentionSenderName(
+    agentId: string,
+    agent: ManagedAgent,
+  ): Promise<string | null> {
+    try {
+      const stored = await this.agentStorage.get(agentId);
+      return await resolveAgentSenderName({ agent, storedTitle: stored?.title ?? null });
+    } catch (err) {
+      this.logger.warn({ err, agentId }, "Failed to resolve notification sender name");
+      return null;
+    }
+  }
+
   private async broadcastAgentAttention(params: {
     agentId: string;
     provider: AgentProvider;
@@ -3427,6 +3444,7 @@ export class VoiceAssistantWebSocketServer {
       serverId: this.serverId,
       workspaceId: agent.workspaceId,
       agentId: params.agentId,
+      senderName: await this.resolveAttentionSenderName(params.agentId, agent),
       assistantMessage,
       permissionRequest: findLatestPermissionRequest(agent.pendingPermissions),
     });

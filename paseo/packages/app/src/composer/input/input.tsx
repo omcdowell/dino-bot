@@ -30,12 +30,8 @@ import { useSessionStore } from "@/stores/session-store";
 import { useVoiceOptional } from "@/contexts/voice-context";
 import { useToast } from "@/contexts/toast-context";
 import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities";
-import {
-  collectImageFilesFromClipboardData,
-  filesToImageAttachments,
-} from "@/utils/image-attachments-from-files";
 import type { ComposerAttachment } from "@/attachments/types";
-import type { ImageAttachment, MessagePayload, TextReplacement } from "@/composer/types";
+import type { MessagePayload, TextReplacement } from "@/composer/types";
 import { focusWithRetries } from "@/utils/web-focus";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
 import { Shortcut } from "@/components/ui/shortcut";
@@ -57,8 +53,9 @@ import { useIsCompactFormFactor } from "@/constants/layout";
 import { useComposerKeyboardScope } from "@/composer/keyboard-scope";
 import { RenderProfile } from "@/utils/render-profiler";
 import { useComposerHeight } from "./height";
+import { useComposerSwipeTextHandlers } from "@/composer/swipe-keyboard-dismiss/use-composer-swipe-dismiss";
 import { resolveComposerInputMode, type ComposerInputMode } from "@/composer/input-mode";
-import type { NativePastedFile } from "@/composer/native-pasted-image";
+import type { DroppedItem } from "@/components/file-drop/types";
 import {
   EditingTextInput,
   type EditingTextInputHandle as ComposerTextInputHandle,
@@ -75,7 +72,7 @@ import {
   resolveVoiceTooltipText,
 } from "./labels";
 import {
-  applyDictationTranscript,
+  receiveDictationTranscript,
   computeCanStartDictation,
   resolveComposerSurfacePresentation,
   runAlternateSendAction,
@@ -86,6 +83,8 @@ import {
   handleVoicePressImpl,
   agentDictationKey,
 } from "./state";
+
+import { localDictatedFlag as createLocalDictatedFlag, type DictatedFlag } from "../dictated-flag";
 
 const DEFAULT_SEND_KEYS: ShortcutKey[][] = [["Enter"]];
 const COMPOSER_INPUT_DATASET = { composerInput: "" } as const;
@@ -130,8 +129,8 @@ export interface MessageInputProps {
   cwd: string;
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef?: (node: View | null) => void;
-  onAddImages?: (images: ImageAttachment[]) => void;
-  onPasteImages?: (files: readonly NativePastedFile[]) => void;
+  /** Pasted files (any type), as drop items for the composer's attach path. */
+  onPasteFiles?: (items: DroppedItem[]) => void;
   client: DaemonClient | null;
   /** Dictation start gate from host runtime (socket connected + directory ready). */
   isReadyForDictation?: boolean;
@@ -177,6 +176,12 @@ export interface MessageInputProps {
   textReplacement: TextReplacement;
   /** Replaces the submit icon with this label, still inside the composer's own toolbar row. */
   submitLabel?: string;
+  /**
+   * Where "some of this text was dictated" is kept: the composer's saved draft, so it outlives this
+   * mount (a chat switch, a remount, text a dictation delivers after one). Left out, the input
+   * keeps it while mounted.
+   */
+  dictatedFlag?: DictatedFlag;
 }
 
 export interface MessageInputRef {
@@ -434,75 +439,24 @@ function getTextInputNativeElement(current: ComposerTextInputHandle | null): HTM
   return native instanceof HTMLElement ? native : null;
 }
 
-interface PasteImagesEffectArgs {
-  getWebTextArea: () => TextAreaHandle | null;
-  isConnected: boolean;
-  disabled: boolean;
-  isDictating: boolean;
-  isRealtimeVoiceForCurrentAgent: boolean;
-  onAddImages: ((images: ImageAttachment[]) => void) | undefined;
-}
-
-function usePasteImagesEffect(args: PasteImagesEffectArgs): void {
-  const {
-    getWebTextArea,
-    isConnected,
-    disabled,
-    isDictating,
-    isRealtimeVoiceForCurrentAgent,
-    onAddImages,
-  } = args;
-
-  useEffect(() => {
-    if (!isWeb || !onAddImages) return;
-
-    const textarea = getWebTextArea() as
-      | (TextAreaHandle & {
-          addEventListener?: (type: string, listener: (e: ClipboardEvent) => void) => void;
-          removeEventListener?: (type: string, listener: (e: ClipboardEvent) => void) => void;
-        })
-      | null;
-    if (
-      !textarea ||
-      typeof textarea.addEventListener !== "function" ||
-      typeof textarea.removeEventListener !== "function"
-    ) {
-      return;
-    }
-
-    let disposed = false;
-    const handlePaste = (event: ClipboardEvent) => {
-      if (!isConnected || disabled || isDictating || isRealtimeVoiceForCurrentAgent) return;
-
-      const imageFiles = collectImageFilesFromClipboardData(event.clipboardData);
-      if (imageFiles.length === 0) return;
-
-      event.preventDefault();
-
-      void filesToImageAttachments(imageFiles)
-        .then((pastedAttachments) => {
-          if (disposed || pastedAttachments.length === 0) return;
-          onAddImages(pastedAttachments);
-          return;
-        })
-        .catch((error) => {
-          console.error("[MessageInput] Failed to process pasted images:", error);
-        });
-    };
-
-    textarea.addEventListener("paste", handlePaste);
-    return () => {
-      disposed = true;
-      textarea.removeEventListener?.("paste", handlePaste);
-    };
-  }, [
-    disabled,
-    getWebTextArea,
-    isConnected,
-    isDictating,
-    isRealtimeVoiceForCurrentAgent,
-    onAddImages,
-  ]);
+/**
+ * Pasted files go to the composer's attach path, like a drop. While the input cannot take typing
+ * (dictation, realtime voice, disabled) it takes no files either. Without an owner the input
+ * takes no files at all, so a paste is the platform's own.
+ */
+function usePasteFilesWhileTyping(
+  onPasteFiles: ((items: DroppedItem[]) => void) | undefined,
+  input: { isDictating: boolean; isRealtimeVoiceForCurrentAgent: boolean; disabled: boolean },
+): ((items: DroppedItem[]) => void) | undefined {
+  const blocked = input.isDictating || input.isRealtimeVoiceForCurrentAgent || input.disabled;
+  const handlePasteFiles = useCallback(
+    (items: DroppedItem[]) => {
+      if (blocked) return;
+      onPasteFiles?.(items);
+    },
+    [blocked, onPasteFiles],
+  );
+  return onPasteFiles ? handlePasteFiles : undefined;
 }
 
 function useAutoFocusOnWebEffect(
@@ -643,7 +597,7 @@ interface ComposerTextSurfaceProps {
   autoFocus: boolean;
   onKeyPress: ((event: WebTextInputKeyPressEvent) => void) | undefined;
   onSelectionChange: (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => void;
-  onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
+  onPasteFiles: ((items: DroppedItem[]) => void) | undefined;
   onPasteError: (message: string) => void;
   focusHintVisible: boolean;
   focusInputKeys: ShortcutChord | null | undefined;
@@ -656,6 +610,8 @@ interface ComposerTextSurfaceProps {
  * state of this composer rather than a second one.
  */
 function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElement {
+  // Marks touches that start on the text for the composer's swipe-to-dismiss (composer/swipe-keyboard-dismiss).
+  const swipeTextHandlers = useComposerSwipeTextHandlers();
   if (props.readOnly) {
     return (
       <View style={styles.textInputScrollWrapper}>
@@ -666,7 +622,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
     );
   }
   return (
-    <View style={styles.textInputScrollWrapper}>
+    <View style={styles.textInputScrollWrapper} {...swipeTextHandlers}>
       <ComposerTextInput
         ref={props.textInputRef}
         dataSet={COMPOSER_INPUT_DATASET}
@@ -682,7 +638,7 @@ function ComposerTextSurface(props: ComposerTextSurfaceProps): React.ReactElemen
         editable={props.editable}
         onKeyPress={props.onKeyPress}
         onSelectionChange={props.onSelectionChange}
-        onPasteImages={props.onPasteImages}
+        onPasteFiles={props.onPasteFiles}
         onPasteError={props.onPasteError}
         autoFocus={props.autoFocus}
       />
@@ -1049,8 +1005,7 @@ interface ResolvedMessageInputProps {
   cwd: string;
   attachmentMenuItems: AttachmentMenuItem[];
   onAttachButtonRef: ((node: View | null) => void) | undefined;
-  onAddImages: ((images: ImageAttachment[]) => void) | undefined;
-  onPasteImages: ((files: readonly NativePastedFile[]) => void) | undefined;
+  onPasteFiles: ((items: DroppedItem[]) => void) | undefined;
   client: DaemonClient | null;
   isReadyForDictation: boolean | undefined;
   placeholder: string | undefined;
@@ -1077,6 +1032,7 @@ interface ResolvedMessageInputProps {
   readOnly: boolean;
   textReplacement: TextReplacement;
   submitLabel: string | undefined;
+  dictatedFlag: DictatedFlag | undefined;
 }
 
 function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInputProps {
@@ -1096,8 +1052,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     cwd: props.cwd,
     attachmentMenuItems: props.attachmentMenuItems,
     onAttachButtonRef: props.onAttachButtonRef,
-    onAddImages: props.onAddImages,
-    onPasteImages: props.onPasteImages,
+    onPasteFiles: props.onPasteFiles,
     client: props.client,
     isReadyForDictation: props.isReadyForDictation,
     placeholder: props.placeholder,
@@ -1124,6 +1079,7 @@ function resolveMessageInputProps(props: MessageInputProps): ResolvedMessageInpu
     readOnly: props.readOnly ?? false,
     textReplacement: props.textReplacement,
     submitLabel: props.submitLabel,
+    dictatedFlag: props.dictatedFlag,
   };
 }
 
@@ -1151,8 +1107,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       cwd,
       attachmentMenuItems,
       onAttachButtonRef,
-      onAddImages,
-      onPasteImages,
+      onPasteFiles,
       client,
       isReadyForDictation,
       placeholder,
@@ -1179,21 +1134,24 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       readOnly,
       textReplacement,
       submitLabel,
+      dictatedFlag: dictatedFlagProp,
     } = resolveMessageInputProps(props);
     const mode = resolveComposerInputMode(inputMode);
     // Set when the dictation button adds text; the next message sent carries it (the daemon marks
-    // the message for the agent), and it clears on send or when the text is emptied.
-    const dictatedRef = useRef(false);
+    // the message for the agent), and it clears on send or when the text is emptied. Kept with the
+    // draft when the composer has one (dictatedFlag), else for this mount only.
+    const [localDictatedFlag] = useState(createLocalDictatedFlag);
+    const dictatedFlag = dictatedFlagProp ?? localDictatedFlag;
     const onSubmit = useCallback(
-      (payload: MessagePayload) => onSubmitProp(takeDictation(payload, dictatedRef)),
-      [onSubmitProp],
+      (payload: MessagePayload) => onSubmitProp(takeDictation(payload, dictatedFlag)),
+      [dictatedFlag, onSubmitProp],
     );
     const onQueue = useMemo(
       () =>
         onQueueProp
-          ? (payload: MessagePayload) => onQueueProp(takeDictation(payload, dictatedRef))
+          ? (payload: MessagePayload) => onQueueProp(takeDictation(payload, dictatedFlag))
           : undefined,
-      [onQueueProp],
+      [dictatedFlag, onQueueProp],
     );
     const { t } = useTranslation();
     const isCompact = useIsCompactFormFactor();
@@ -1236,13 +1194,17 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [onHeightChange],
     );
 
-    const updateLiveTextPresence = useCallback((text: string) => {
-      const nextHasLiveText = text.trim().length > 0;
-      if (!nextHasLiveText) dictatedRef.current = false;
-      if (hasLiveTextRef.current === nextHasLiveText) return;
-      hasLiveTextRef.current = nextHasLiveText;
-      setHasLiveText(nextHasLiveText);
-    }, []);
+    const updateLiveTextPresence = useCallback(
+      (text: string) => {
+        const nextHasLiveText = text.trim().length > 0;
+        // A draft's flag drops with its text in the draft store.
+        if (!nextHasLiveText && !dictatedFlag.followsDraft) dictatedFlag.clear();
+        if (hasLiveTextRef.current === nextHasLiveText) return;
+        hasLiveTextRef.current = nextHasLiveText;
+        setHasLiveText(nextHasLiveText);
+      },
+      [dictatedFlag],
+    );
 
     const replaceText = useCallback(
       (nextText: string, selection?: { start: number; end: number }) => {
@@ -1323,8 +1285,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       (text: string, _meta: { requestId: string }) => {
         const autoSend = sendAfterTranscriptRef.current;
         sendAfterTranscriptRef.current = false;
-        if (text) dictatedRef.current = true;
-        applyDictationTranscript(text, {
+        receiveDictationTranscript(text, dictatedFlag, {
           value: valueRef.current,
           defaultSendBehavior,
           isAgentRunning,
@@ -1336,7 +1297,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           autoSend,
         });
       },
-      [replaceText, onSubmit, onQueue, attachments, cwd, isAgentRunning, defaultSendBehavior],
+      [
+        replaceText,
+        onSubmit,
+        onQueue,
+        attachments,
+        cwd,
+        isAgentRunning,
+        defaultSendBehavior,
+        dictatedFlag,
+      ],
     );
 
     const handleDictationError = useCallback(
@@ -1590,15 +1560,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       }
     }, [getWebTextArea]);
 
-    usePasteImagesEffect({
-      getWebTextArea,
-      isConnected,
-      disabled,
-      isDictating,
-      isRealtimeVoiceForCurrentAgent,
-      onAddImages,
-    });
-
     const handleSelectionChange = useCallback(
       (event: NativeSyntheticEvent<TextInputSelectionChangeEventData>) => {
         const start = event.nativeEvent.selection?.start ?? 0;
@@ -1705,10 +1666,16 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onFocusChange?.(false);
     }, [onFocusChange]);
 
+    const handlePasteFiles = usePasteFilesWhileTyping(onPasteFiles, {
+      isDictating,
+      isRealtimeVoiceForCurrentAgent,
+      disabled,
+    });
+
     const handlePasteError = useCallback(
       (message: string) => {
-        console.error("[MessageInput] Native paste failed:", message);
-        toast.error(t("composer.errors.pasteImageFailed"));
+        console.error("[MessageInput] Paste failed:", message);
+        toast.error(t("composer.errors.pasteFailed"));
       },
       [t, toast],
     );
@@ -1833,7 +1800,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
               autoFocus={false}
               onKeyPress={shouldHandleWebKeyPress ? handleDesktopKeyPress : undefined}
               onSelectionChange={handleSelectionChange}
-              onPasteImages={onPasteImages}
+              onPasteFiles={handlePasteFiles}
               onPasteError={handlePasteError}
               focusHintVisible={isWeb && !isInputFocused && !value}
               focusInputKeys={focusInputKeys}

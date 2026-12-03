@@ -14,6 +14,7 @@ import {
   expectComposerEditable,
   fillComposerDraft,
   dropFileOnComposer,
+  pasteIntoComposer,
   sendDraftToQueue,
   expectQueuedMessageButton,
   startRunningMockAgent,
@@ -32,6 +33,11 @@ const MINIMAL_PNG = Buffer.from(
 );
 
 const TEST_IMAGE = { name: "test.png", mimeType: "image/png", buffer: MINIMAL_PNG };
+const TEST_PDF = {
+  name: "notes.pdf",
+  mimeType: "application/pdf",
+  buffer: Buffer.from("%PDF-1.4\n%%EOF\n"),
+};
 const TEST_JSON = {
   name: "config.json",
   mimeType: "application/json",
@@ -153,6 +159,31 @@ test.describe("Composer attachments", () => {
       await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
       await dropFileOnComposer(page, TEST_JSON);
       await expectAttachmentPill(page, "composer-file-attachment-pill");
+    });
+  });
+
+  test("pasting files attaches them like a drop; pasting text inserts text", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(60_000);
+    const workspace = await withWorkspace({ prefix: "attach-paste-" });
+    await openIdleAgentComposer(page, workspace);
+
+    await test.step("an image and two other files pasted at once all attach", async () => {
+      await pasteIntoComposer(page, { files: [TEST_IMAGE, TEST_PDF, TEST_JSON] });
+      await expectAttachmentPill(page, "composer-image-attachment-pill");
+      const filePills = page.getByTestId("composer-file-attachment-pill");
+      await expect(filePills).toHaveCount(2, { timeout: 15_000 });
+      await expect(filePills.filter({ hasText: TEST_PDF.name })).toHaveCount(1);
+      await expect(filePills.filter({ hasText: TEST_JSON.name })).toHaveCount(1);
+      await expectComposerDraft(page, "");
+    });
+
+    await test.step("plain text still pastes as text", async () => {
+      await pasteIntoComposer(page, { text: "pasted words" });
+      await expectComposerDraft(page, "pasted words");
+      await expect(page.getByTestId("composer-file-attachment-pill")).toHaveCount(2);
     });
   });
 

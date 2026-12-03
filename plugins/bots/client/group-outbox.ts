@@ -31,6 +31,9 @@ export interface HostOutbox {
 export interface HostDraft {
   text: string;
   setText(text: string): void;
+  /** Some of the text was dictated (kept with the saved draft). Missing on older apps. */
+  dictated?: boolean;
+  markDictated?(): void;
 }
 
 export interface OutboxApi {

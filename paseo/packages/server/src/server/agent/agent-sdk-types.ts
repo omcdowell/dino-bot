@@ -765,6 +765,11 @@ export interface ResolveAgentDefaultModeInput {
   signal?: AbortSignal;
 }
 
+export interface StoredChatMessage {
+  role: "user" | "assistant";
+  text: string;
+}
+
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
@@ -820,6 +825,11 @@ export interface AgentClient {
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.
    */
   archiveNativeSession?(handle: AgentPersistenceHandle): Promise<void>;
+  /**
+   * The chat's user and assistant text read from storage, without starting a session (chat search
+   * over chats that are not loaded, archived ones included). Null when it cannot be read.
+   */
+  readStoredMessages?(handle: AgentPersistenceHandle): Promise<StoredChatMessage[] | null>;
   /**
    * Unarchive a durable native session in the provider.
    * Called before Paseo clears its archived flag so provider resume can succeed.

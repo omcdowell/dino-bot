@@ -41,7 +41,7 @@ function searchableBlocks(text: string): string[] {
     .filter(Boolean);
 }
 
-function searchPattern(query: string): RegExp {
+export function searchPattern(query: string): RegExp {
   const source = query
     .trim()
     .split(/\s+/)
@@ -56,6 +56,33 @@ function countMatches(text: string, pattern: RegExp): number {
   return count;
 }
 
+/** The text a reader sees in a message: rendered blocks for the assistant, the literal text for the user. */
+export function messageBlocks(role: "user" | "assistant", text: string): string[] {
+  const raw = text.replace(/\r/g, "");
+  return role === "assistant" ? searchableBlocks(raw) : [raw];
+}
+
+export function countMessageMatches(
+  role: "user" | "assistant",
+  text: string,
+  pattern: RegExp,
+): number {
+  return messageBlocks(role, text).reduce((sum, block) => sum + countMatches(block, pattern), 0);
+}
+
+/** A timeline's user and assistant messages, oldest first, as the reader sees them. */
+export function timelineMessages(
+  rows: readonly AgentTimelineRow[],
+): Array<{ role: "user" | "assistant"; text: string }> {
+  const messages: Array<{ role: "user" | "assistant"; text: string }> = [];
+  for (const entry of projectTimelineRows({ rows, mode: "projected" })) {
+    const item = entry.item;
+    if (item.type === "user_message") messages.push({ role: "user", text: item.text });
+    if (item.type === "assistant_message") messages.push({ role: "assistant", text: item.text });
+  }
+  return messages;
+}
+
 export async function searchTimeline({ rows, query, cursor = 0 }: SearchInput) {
   const locations: SearchLocation[] = [];
   if (!query.trim()) return { locations, nextCursor: null };
@@ -65,9 +92,11 @@ export async function searchTimeline({ rows, query, cursor = 0 }: SearchInput) {
     if (entry.seqEnd <= cursor) continue;
     const item = entry.item;
     if (item.type !== "user_message" && item.type !== "assistant_message") continue;
-    const raw = item.text.replace(/\r/g, "");
-    const blocks = item.type === "assistant_message" ? searchableBlocks(raw) : [raw];
-    const count = blocks.reduce((sum, block) => sum + countMatches(block, pattern), 0);
+    const count = countMessageMatches(
+      item.type === "user_message" ? "user" : "assistant",
+      item.text,
+      pattern,
+    );
     if (count) {
       if (locations.length === PAGE_SIZE) {
         return { locations, nextCursor: locations[PAGE_SIZE - 1]!.seq };

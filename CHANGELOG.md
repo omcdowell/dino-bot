@@ -1,5 +1,27 @@
 # Changelog
 
+## v0.1.20
+
+### Chat
+
+- Paste any file into the chat box to attach it: a paste goes through the same path as a drop or
+  the + button (same uploads and limits); before, only images could be pasted. Text still pastes
+  as text. The iPhone and iPad app needs the new TestFlight build.
+- Search bot chats from the Command Center, by bot name, title and message text, archived chats
+  included (read from their session file, never resumed). Tapping an archived hit opens it in its
+  workspace.
+
+### Fixed
+
+- Agent attention notifications name the sender: the bot's name (or the group chat member, worker
+  or agent title) instead of "Agent finished" / "Agent needs permission".
+- The [dictated] flag stays with dictated text on every send route: after the composer remounts,
+  from the queue, the outbox edit and group chats.
+- Claude Code bots: delivery is idempotent on the client message id, so a late acknowledgement or a
+  requeue no longer delivers a message twice.
+- Composer: swipe-to-dismiss goes by intent. Dragging a text selection never closes the keyboard; on
+  the text only a fast flick down does, elsewhere on the box a downward swipe.
+
 ## v0.1.19
 
 ### Claude Code bots

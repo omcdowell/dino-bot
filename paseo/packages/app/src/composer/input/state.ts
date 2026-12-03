@@ -1,6 +1,7 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ActiveTurnBehavior } from "@getpaseo/protocol/messages";
 import type { MessagePayload } from "@/composer/types";
+import type { DictatedFlag } from "@/composer/dictated-flag";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
 export type SendBehavior = ActiveTurnBehavior | "queue";
@@ -9,12 +10,9 @@ export type SendBehavior = ActiveTurnBehavior | "queue";
  * Hands the composer's "some of this was dictated" flag to the message being sent, and clears it:
  * the next message starts undictated. Returns the payload unchanged when nothing was dictated.
  */
-export function takeDictation(
-  payload: MessagePayload,
-  dictated: { current: boolean },
-): MessagePayload {
-  const wasDictated = dictated.current;
-  dictated.current = false;
+export function takeDictation(payload: MessagePayload, dictated: DictatedFlag): MessagePayload {
+  const wasDictated = dictated.isDictated();
+  if (wasDictated) dictated.clear();
   return wasDictated ? { ...payload, dictated: true } : payload;
 }
 
@@ -130,6 +128,21 @@ export function applyDictationTranscript(text: string, ctx: DictationTranscriptC
     cwd: ctx.cwd,
     forceSend: ctx.isAgentRunning || undefined,
   });
+}
+
+/**
+ * Dictated text arrives (this mount's dictation, or one the vault finished for this composer
+ * after a remount): the composer's flag is set first, then the text lands, and an "insert and
+ * send" goes out marked.
+ */
+export function receiveDictationTranscript(
+  text: string,
+  dictated: DictatedFlag,
+  ctx: DictationTranscriptContext,
+): void {
+  if (!text) return;
+  dictated.mark();
+  applyDictationTranscript(text, ctx);
 }
 
 interface MessageInputKeyboardActions {

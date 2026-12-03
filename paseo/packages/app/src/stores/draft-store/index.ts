@@ -18,7 +18,10 @@ import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useWorkspaceAttachmentsStore } from "@/attachments/workspace-attachments-store";
 import {
   applyClearDraftRecord,
+  dictatedForSave,
   editDraftRecordText,
+  markDraftRecordDictated,
+  unmarkDraftRecordDictated,
   collectReferencedAttachmentIdsFromState,
   DRAFT_STORE_VERSION,
   isAttachmentMetadata,
@@ -46,8 +49,15 @@ export type { DraftInput, DraftLifecycleState } from "./state";
 interface DraftStoreActions {
   getDraftInput: (draftKey: string) => DraftInput | undefined;
   hydrateDraftInput: (input: { draftKey: string }) => Promise<DraftInput | undefined>;
-  saveDraftInput: (input: { draftKey: string; draft: DraftInput }) => void;
+  /** `dictated`: true marks the draft dictated, false unmarks it; left out, a flag is kept while text remains. */
+  saveDraftInput: (input: { draftKey: string; draft: DraftInput; dictated?: boolean }) => void;
   editDraftText: (input: { draftKey: string; text: string }) => void;
+  /** Some of this draft's text was dictated (see DraftRecord.dictated). */
+  isDraftDictated: (draftKey: string) => boolean;
+  /** Dictated text is about to land in this draft. */
+  markDraftDictated: (input: { draftKey: string }) => void;
+  /** The dictated message left this draft: what is written next starts undictated. */
+  unmarkDraftDictated: (input: { draftKey: string }) => void;
   markDraftLifecycle: (input: { draftKey: string; lifecycle: DraftLifecycleState }) => void;
   clearDraftInput: (input: {
     draftKey: string;
@@ -81,8 +91,10 @@ function createDraftRecord(input: {
   draft: DraftInput;
   lifecycle: DraftLifecycleState;
   previousVersion?: number;
+  dictated?: { dictated?: true };
 }): DraftRecord {
   return {
+    ...input.dictated,
     input: {
       text: input.draft.text,
       attachments: input.draft.attachments.map(normalizeComposerAttachment),
@@ -302,6 +314,7 @@ export const useDraftStore = create<DraftStore>()(
                 draft: migratedDraft,
                 lifecycle: existing.lifecycle,
                 previousVersion: existing.version,
+                dictated: dictatedForSave(existing, migratedDraft.text, undefined),
               }),
             },
           };
@@ -311,7 +324,7 @@ export const useDraftStore = create<DraftStore>()(
         return migratedDraft;
       },
 
-      saveDraftInput: ({ draftKey, draft }) => {
+      saveDraftInput: ({ draftKey, draft, dictated }) => {
         set((state) => {
           const existing = state.drafts[draftKey];
           return {
@@ -321,6 +334,7 @@ export const useDraftStore = create<DraftStore>()(
                 draft,
                 lifecycle: "active",
                 previousVersion: existing?.version,
+                dictated: dictatedForSave(existing, draft.text, dictated),
               }),
             },
           };
@@ -333,6 +347,26 @@ export const useDraftStore = create<DraftStore>()(
           const previous = state.drafts[draftKey];
           const next = editDraftRecordText(previous, text, Date.now());
           return next === previous ? state : { drafts: { ...state.drafts, [draftKey]: next } };
+        });
+      },
+
+      isDraftDictated: (draftKey) => get().drafts[draftKey]?.dictated === true,
+
+      markDraftDictated: ({ draftKey }) => {
+        set((state) => {
+          const previous = state.drafts[draftKey];
+          const next = markDraftRecordDictated(previous, Date.now());
+          return next === previous ? state : { drafts: { ...state.drafts, [draftKey]: next } };
+        });
+      },
+
+      unmarkDraftDictated: ({ draftKey }) => {
+        set((state) => {
+          const previous = state.drafts[draftKey];
+          const next = unmarkDraftRecordDictated(previous, Date.now());
+          return !next || next === previous
+            ? state
+            : { drafts: { ...state.drafts, [draftKey]: next } };
         });
       },
 
@@ -399,6 +433,7 @@ export const useDraftStore = create<DraftStore>()(
                 },
                 lifecycle: "active",
                 previousVersion: existing?.version,
+                dictated: dictatedForSave(existing, draft.text, undefined),
               }),
             },
             attachmentFocusRequestByDraftKey: {

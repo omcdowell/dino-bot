@@ -11,6 +11,7 @@
  *   LEAD_ASSIGN_WINDOW_MS per room (shared by all leads; one task per member tasked, so a part for N members is N). Any other bot's `task:` is not sent (reason `not_lead`).
  * - Every target is queued; `deliverable` drains a bot's queue only when it is idle, as one digest.
  */
+import { withoutDictationMarker } from "./dictation";
 import {
   DIGEST_MAX_BYTES,
   DIGEST_MAX_MSGS,
@@ -89,7 +90,9 @@ function lookup(group: Group, names: Record<string, string>) {
  * non-members ignored (reported in `nonMembers` when they are known bots).
  * `names`: bot id -> display name (members and, optionally, other bots).
  */
-export function parseMentions(text: string, group: Group, names: Record<string, string>): Mentions {
+export function parseMentions(marked: string, group: Group, names: Record<string, string>): Mentions {
+  // A dictated message routes as if typed: its marker would hide a "task:" at the start of the first line.
+  const text = withoutDictationMarker(marked);
   const { member, other } = lookup(group, names);
   const bots: string[] = [];
   const nonMembers: string[] = [];

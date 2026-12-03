@@ -213,7 +213,7 @@ const SourceSchema = z.object({
           timestamp: "2026-07-22T18:00:00.000Z",
           shouldNotify: true,
           notification: {
-            title: "Agent finished",
+            title: "Bitzer",
             body: "Done",
             data: {
               serverId: "server-1",
@@ -239,7 +239,7 @@ const SourceSchema = z.object({
             timestamp: "2026-07-22T18:00:00.000Z",
             shouldNotify: true,
             notification: {
-              title: "Agent finished",
+              title: "Bitzer",
               body: "Done",
               data: {
                 serverId: "server-1",

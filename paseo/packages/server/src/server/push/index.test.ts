@@ -26,6 +26,26 @@ describe("push notifications", () => {
     }
   });
 
+  test("delivers the sender-named title and the reply to each active device", async () => {
+    const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
+    homes.push(home);
+    const deliveries: Array<{ tokens: string[]; title: string; body: string }> = [];
+    const pushNotifications = createPushNotifications({
+      logger: createLogger(),
+      filePath: path.join(home, "push-tokens.json"),
+      now: () => Date.parse("2026-08-10T00:00:00.000Z"),
+      deliver: async (tokens, payload) =>
+        void deliveries.push({ tokens, title: payload.title, body: payload.body }),
+    });
+
+    pushNotifications.renew("ExponentPushToken[phone]");
+    await pushNotifications.send({ title: "Bitzer", body: "Walked the sheep." });
+
+    expect(deliveries).toEqual([
+      { tokens: ["ExponentPushToken[phone]"], title: "Bitzer", body: "Walked the sheep." },
+    ]);
+  });
+
   test("an offline device stops receiving notifications after 48 hours", async () => {
     const home = mkdtempSync(path.join(tmpdir(), "paseo-push-notifications-"));
     homes.push(home);
@@ -41,7 +61,7 @@ describe("push notifications", () => {
 
     pushNotifications.renew("ExponentPushToken[offline-device]");
     now += 48 * 60 * 60 * 1000;
-    await pushNotifications.send({ title: "Agent finished", body: "Done" });
+    await pushNotifications.send({ title: "Bitzer", body: "Done" });
 
     expect(deliveries).toEqual([]);
     expect(JSON.parse(readFileSync(filePath, "utf8"))).toEqual({ subscriptions: [] });
@@ -60,7 +80,7 @@ describe("push notifications", () => {
 
     pushNotifications.renew("ExponentPushToken[online-device]");
     pushNotifications.revoke("ExponentPushToken[online-device]");
-    await pushNotifications.send({ title: "Agent finished", body: "Done" });
+    await pushNotifications.send({ title: "Bitzer", body: "Done" });
 
     expect(deliveries).toEqual([]);
   });

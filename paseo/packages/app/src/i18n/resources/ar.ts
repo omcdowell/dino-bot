@@ -83,7 +83,7 @@ export const ar: TranslationResources = {
       close: "إغلاق القائمة",
     },
     commandCenter: {
-      placeholder: "ابحث في الأوامر والملفات ومساحات العمل والوكلاء...",
+      placeholder: "ابحث في الأوامر والمحادثات والملفات ومساحات العمل والوكلاء...",
       filePlaceholder: "البحث في الملفات...",
       searchingFiles: "جارٍ البحث في الملفات...",
       noMatches: "لا توجد مباريات",
@@ -91,6 +91,8 @@ export const ar: TranslationResources = {
       files: "الملفات",
       workspaces: "مساحات العمل",
       agents: "الوكلاء",
+      chats: "المحادثات",
+      archivedChat: "مؤرشفة",
       newAgent: "وكيل جديد",
       open: "فتح {{name}}",
       openInSidePane: "فتح {{name}} في اللوحة الجانبية",
@@ -177,6 +179,7 @@ export const ar: TranslationResources = {
       uploadFailed: "Failed to upload file",
       noClipboardImage: "لا توجد صورة في الحافظة الحالية. جرّب اللصق من لوحة المفاتيح.",
       pasteImageFailed: "تعذر لصق الصورة",
+      pasteFailed: "تعذر لصق الملف",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {

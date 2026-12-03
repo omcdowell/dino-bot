@@ -74,6 +74,32 @@ describe("usePluginDraft", () => {
     act(() => second.result.current.setText(""));
     expect(second.result.current.text).toBe("");
   });
+
+  it("DM1 group chat: dictated text keeps its flag with the saved group draft, across a remount and a restart", async () => {
+    const first = renderHook(() => usePluginDraft({ serverId: "srv", key: "group:dm1" }), {
+      wrapper,
+    });
+    act(() => {
+      first.result.current.markDictated?.();
+      first.result.current.setText("spoken words");
+    });
+    expect(first.result.current.dictated).toBe(true);
+    first.unmount();
+
+    await flushDraftPersistStorage();
+    useDraftStore.setState({ drafts: {} });
+    await useDraftStore.persist.rehydrate();
+    const second = renderHook(() => usePluginDraft({ serverId: "srv", key: "group:dm1" }), {
+      wrapper,
+    });
+    expect(second.result.current.text).toBe("spoken words");
+    expect(second.result.current.dictated).toBe(true);
+
+    // Sent (the composer empties): the next message starts typed.
+    act(() => second.result.current.setText(""));
+    act(() => second.result.current.setText("typed"));
+    expect(second.result.current.dictated).toBe(false);
+  });
 });
 
 describe("usePluginOutbox", () => {

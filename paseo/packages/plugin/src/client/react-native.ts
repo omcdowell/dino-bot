@@ -197,6 +197,14 @@ export interface PluginDraftOptions {
 export interface PluginDraft {
   text: string;
   setText(text: string): void;
+  /**
+   * Some of the text was dictated (kept with the draft, like an agent composer's: it survives a
+   * remount and an app restart; emptying the text drops it). Send the message with `dictated`.
+   * Missing on older apps.
+   */
+  dictated?: boolean;
+  /** Call just before dictated text goes into the draft. Missing on older apps. */
+  markDictated?(): void;
 }
 
 /**

@@ -82,7 +82,10 @@ class RecordingPushNotificationSender implements PushNotificationSender {
   }
 }
 
-function createServer(agentManagerOverrides?: Record<string, unknown>) {
+function createServer(
+  agentManagerOverrides?: Record<string, unknown>,
+  storedTitles: Record<string, string> = {},
+) {
   const pushNotifications = new RecordingPushNotificationSender();
   const agentManager = {
     subscribe: vi.fn(() => () => {}),
@@ -110,7 +113,11 @@ function createServer(agentManagerOverrides?: Record<string, unknown>) {
     createStub<pino.Logger>(createLogger()),
     "srv-test",
     createStub<AgentManager>(agentManager),
-    createStub<AgentStorage>({}),
+    createStub<AgentStorage>({
+      get: vi.fn(async (agentId: string) =>
+        agentId in storedTitles ? { id: agentId, title: storedTitles[agentId] } : null,
+      ),
+    }),
     createStub<DownloadTokenStore>({}),
     "/tmp/paseo-test",
     createStub<DaemonConfigStore>(daemonConfigStore),
@@ -283,6 +290,113 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       },
     ]);
     expect(getLastAssistantMessage).toHaveBeenCalledWith("agent-1");
+  });
+
+  function createBotServer() {
+    return createServer(
+      {
+        getAgent: vi.fn(() => ({
+          config: { title: "Bitzer" },
+          cwd: "/nonexistent/bots/bitzer",
+          provider: "optchat-cc",
+          workspaceId: WORKSPACE_ID,
+          labels: { bot: "bitzer" },
+          pendingPermissions: new Map(),
+        })),
+        getLastAssistantMessage: vi.fn(async () => "Walked the sheep."),
+      },
+      { "agent-1": "Bitzer" },
+    );
+  }
+
+  it("names the bot that finished in the push title", async () => {
+    const { server, pushNotifications } = createBotServer();
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "optchat-cc",
+      reason: "finished",
+    });
+
+    expect(pushNotifications.sent.map((p) => [p.title, p.body])).toEqual([
+      ["Bitzer", "Walked the sheep."],
+    ]);
+  });
+
+  it("names the bot that finished in the in-app notification the client shows", async () => {
+    const { server } = createBotServer();
+    const ws = connectClient(server, {
+      deviceType: "web",
+      appVisible: true,
+      focusedAgentId: "agent-other",
+      lastActivityAt: new Date(),
+    });
+
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "optchat-cc",
+      reason: "finished",
+    });
+
+    const event = readAttentionRequiredMessage(ws);
+    expect(event.shouldNotify).toBe(true);
+    expect(event.notification.title).toBe("Bitzer");
+  });
+
+  async function pushTitleFor(
+    agent: Record<string, unknown>,
+    reason: "finished" | "permission",
+    storedTitles: Record<string, string> = {},
+  ): Promise<string | undefined> {
+    const { server, pushNotifications } = createServer(
+      {
+        getAgent: vi.fn(() => ({
+          cwd: "/nonexistent/worktree",
+          workspaceId: WORKSPACE_ID,
+          pendingPermissions: new Map(),
+          ...agent,
+        })),
+      },
+      storedTitles,
+    );
+    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+      agentId: "agent-1",
+      provider: "claude",
+      reason,
+    });
+    return pushNotifications.sent[0]?.title;
+  }
+
+  it("keeps the reason after the name when a bot needs permission", async () => {
+    await expect(
+      pushTitleFor({ provider: "optchat-cc", labels: { bot: "bitzer" } }, "permission", {
+        "agent-1": "Bitzer",
+      }),
+    ).resolves.toBe("Bitzer needs permission");
+  });
+
+  it("names a group chat member with the bot and the group", async () => {
+    await expect(
+      pushTitleFor(
+        { provider: "optchat-cc", labels: { room: "alarm-clock", "room-member": "bitzer" } },
+        "finished",
+        { "agent-1": "Bitzer · Alarm Clock" },
+      ),
+    ).resolves.toBe("Bitzer · Alarm Clock");
+  });
+
+  it("names a worker or plain agent with its current title, not the one it started with", async () => {
+    await expect(
+      pushTitleFor({ provider: "pi", labels: {}, config: { title: "first prompt" } }, "finished", {
+        "agent-1": "fix-login-worker",
+      }),
+    ).resolves.toBe("fix-login-worker");
+  });
+
+  it("keeps the generic title for an agent with no name", async () => {
+    await expect(
+      pushTitleFor({ provider: "pi", labels: {}, config: { title: null } }, "finished"),
+    ).resolves.toBe("Agent finished");
   });
 
   it("sends push notifications regardless of UI label presence", async () => {

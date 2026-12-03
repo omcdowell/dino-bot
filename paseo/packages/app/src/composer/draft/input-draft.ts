@@ -26,6 +26,7 @@ import { AfterPaintPublication } from "@/composer/after-paint-publication";
 import { useShallow } from "zustand/shallow";
 import type { ComposerTextSource } from "@/composer/text-source";
 import { isWeb } from "@/constants/platform";
+import { draftDictatedFlag, type DictatedFlag } from "@/composer/dictated-flag";
 
 type AttachmentUpdater =
   | UserComposerAttachment[]
@@ -61,6 +62,8 @@ export interface AgentInputDraft {
   attachments: UserComposerAttachment[];
   setAttachments: (updater: AttachmentUpdater) => void;
   clear: (lifecycle: "sent" | "abandoned") => void;
+  /** "Some of this draft was dictated", kept in the saved draft with its text. */
+  dictatedFlag: DictatedFlag;
   isHydrated: boolean;
   attachmentFocusRequestId: number;
   composerState: DraftComposerState | null;
@@ -108,6 +111,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     }),
     [draftKey],
   );
+  const dictatedFlag = useMemo(() => draftDictatedFlag(draftKey), [draftKey]);
   const attachmentFocusRequestId = useDraftStore(
     (state) => state.attachmentFocusRequestByDraftKey[draftKey] ?? 0,
   );
@@ -345,6 +349,7 @@ export function useAgentInputDraft(input: UseAgentInputDraftInput): AgentInputDr
     attachments,
     setAttachments,
     clear,
+    dictatedFlag,
     isHydrated,
     attachmentFocusRequestId,
     composerState,

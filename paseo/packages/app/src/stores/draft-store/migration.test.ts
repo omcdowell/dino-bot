@@ -116,6 +116,25 @@ function workspaceReviewAttachment(): Extract<ComposerAttachment, { kind: "revie
 }
 
 describe("draft-store migration", () => {
+  it("DM1 restart: a dictated draft keeps its dictated flag through persistence", async () => {
+    const backing = createMemoryStorage();
+    const state = {
+      drafts: { "agent:host:a1": { ...activeDraft("spoken words", 1), dictated: true } },
+      createModalDraft: null,
+    };
+    backing.values.set("paseo-drafts", JSON.stringify({ state, version: 5 }));
+    const storage = createValidatedPersistStorage(backing, PersistedDraftStoreSchema);
+
+    const stored = await storage.getItem("paseo-drafts");
+    const migrated = await migratePersistedState(stored?.state, {
+      migrateLegacyImages: passThroughMigrateLegacyImages,
+      nowMs: 1,
+    });
+
+    expect(migrated.drafts["agent:host:a1"]?.input.text).toBe("spoken words");
+    expect(migrated.drafts["agent:host:a1"]?.dictated).toBe(true);
+  });
+
   it("keeps a supported legacy draft for migration", async () => {
     const backing = createMemoryStorage();
     const legacyState = {

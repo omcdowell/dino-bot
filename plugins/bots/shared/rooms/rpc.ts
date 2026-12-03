@@ -53,6 +53,8 @@ export const roomsPostRpc = defineRpc({
     text: z.string().min(1).max(ROOM_POST_MAX),
     /** Composer Assign toggle: the @named members get the message as a task (same path as "@Name task:"). */
     assign: z.boolean().optional(),
+    /** Some of the text was dictated: the room message starts with the dictation marker ("[dictated] "). */
+    dictated: z.boolean().optional(),
     /**
      * The app outbox's message id, the same on every retry: a post the room already has under this id is answered
      * from the ledger (`duplicate`), nothing written and nobody woken again.

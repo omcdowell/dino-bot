@@ -4,6 +4,9 @@ import {
   pruneFinalizedDraftRecords,
   toDraftInputIfReady,
   editDraftRecordText,
+  markDraftRecordDictated,
+  unmarkDraftRecordDictated,
+  dictatedForSave,
   type DraftRecord,
 } from "./state";
 
@@ -193,5 +196,40 @@ describe("draft-store normalization", () => {
       text: "Keep this prompt",
       attachments: [pickerAttachment],
     });
+  });
+});
+
+describe("DM1 dictated flag on the draft record", () => {
+  const draft = (text: string): DraftRecord => ({
+    input: { text, attachments: [] },
+    lifecycle: "active",
+    updatedAt: 1,
+    version: 1,
+  });
+
+  it("marks an empty composer before the dictated text lands, and keeps it through edits", () => {
+    const marked = markDraftRecordDictated(undefined, 2);
+    expect(marked.dictated).toBe(true);
+    const withText = editDraftRecordText(marked, "spoken", 3);
+    expect(withText.dictated).toBe(true);
+    expect(editDraftRecordText(withText, "spoken, then typed", 4).dictated).toBe(true);
+  });
+
+  it("drops the flag when the text is emptied, sent or cleared", () => {
+    const marked = editDraftRecordText(markDraftRecordDictated(draft(""), 2), "spoken", 3);
+    expect(editDraftRecordText(marked, "", 4).dictated).toBeUndefined();
+    expect(unmarkDraftRecordDictated(marked, 4)?.dictated).toBeUndefined();
+    expect(unmarkDraftRecordDictated(marked, 4)?.input.text).toBe("spoken");
+    expect(applyClearDraftRecord({ record: marked, lifecycle: "sent", nowMs: 5 })?.dictated).toBe(
+      undefined,
+    );
+  });
+
+  it("a whole-draft save keeps, sets or drops the flag", () => {
+    const marked = { ...draft("spoken"), dictated: true as const };
+    expect(dictatedForSave(marked, "spoken + file", undefined)).toEqual({ dictated: true });
+    expect(dictatedForSave(draft("x"), "restored", true)).toEqual({ dictated: true });
+    expect(dictatedForSave(marked, "spoken", false)).toEqual({});
+    expect(dictatedForSave(marked, "  ", undefined)).toEqual({});
   });
 });

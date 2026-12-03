@@ -1,12 +1,19 @@
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef } from "react";
 import { TextInput } from "react-native";
+import { handleClipboardPaste } from "@/components/file-drop/pasted-items";
 import type { EditingTextInputHandle, EditingTextInputProps } from "./types";
 
 interface WebTextInputElement extends TextInput {
   value?: string;
   setSelectionRange?: (start: number, end: number) => void;
-  addEventListener(type: "compositionstart" | "compositionend", listener: EventListener): void;
-  removeEventListener(type: "compositionstart" | "compositionend", listener: EventListener): void;
+  addEventListener(
+    type: "compositionstart" | "compositionend" | "paste",
+    listener: EventListener,
+  ): void;
+  removeEventListener(
+    type: "compositionstart" | "compositionend" | "paste",
+    listener: EventListener,
+  ): void;
 }
 
 export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextInputProps>(
@@ -14,7 +21,7 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const {
       initialValue = "",
       onChangeText,
-      onPasteImages: _,
+      onPasteFiles,
       onPasteError: __,
       variant: ___,
       value: ____,
@@ -27,6 +34,9 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
     const isComposingRef = useRef(false);
     const onChangeTextRef = useRef(onChangeText);
     onChangeTextRef.current = onChangeText;
+    const onPasteFilesRef = useRef(onPasteFiles);
+    onPasteFilesRef.current = onPasteFiles;
+    const takesFiles = Boolean(onPasteFiles);
 
     useEffect(() => {
       const input = inputRef.current as WebTextInputElement | null;
@@ -50,6 +60,19 @@ export const EditingTextInput = forwardRef<EditingTextInputHandle, EditingTextIn
         input.removeEventListener("compositionend", endComposition);
       };
     }, []);
+
+    // Pasted files go to the owner (the composer attaches them as it attaches a drop); a paste
+    // without files is the browser's, so text pastes as text.
+    useEffect(() => {
+      const input = inputRef.current as WebTextInputElement | null;
+      if (!input || !takesFiles) return;
+      const paste = (event: Event) => {
+        const deliver = onPasteFilesRef.current;
+        if (deliver) handleClipboardPaste(event as ClipboardEvent, deliver);
+      };
+      input.addEventListener("paste", paste);
+      return () => input.removeEventListener("paste", paste);
+    }, [takesFiles]);
 
     const handleChangeText = useCallback((nextText: string) => {
       if (isComposingRef.current || nextText === textRef.current) return;

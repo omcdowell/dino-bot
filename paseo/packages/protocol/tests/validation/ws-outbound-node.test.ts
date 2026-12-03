@@ -39,7 +39,7 @@ const envelopes: Array<[string, unknown]> = [
           reason: "finished",
           timestamp: "2026-07-22T18:00:00.000Z",
           shouldNotify: true,
-          notification: { title: "Agent finished", body: "Done", data: { agentId: "agent-1" } },
+          notification: { title: "Bitzer", body: "Done", data: { agentId: "agent-1" } },
         },
       },
     },

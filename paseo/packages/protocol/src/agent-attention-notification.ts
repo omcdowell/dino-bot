@@ -21,6 +21,11 @@ interface BuildAgentAttentionNotificationPayloadInput {
   serverId: string;
   workspaceId: string;
   agentId: string;
+  /**
+   * Who the notification is from: the bot, "Bot · Group" for a group chat, or the agent's own
+   * title. The daemon resolves it (server/agent-sender-name.ts); without one the title is generic.
+   */
+  senderName?: string | null;
   assistantMessage?: string | null;
   permissionRequest?: NotificationPermissionRequest | null;
 }
@@ -169,10 +174,24 @@ export function findLatestPermissionRequest(
   return latest;
 }
 
-function resolveAgentAttentionTitle(reason: AgentAttentionReason): string {
-  if (reason === "permission") return "Agent needs permission";
-  if (reason === "error") return "Agent needs attention";
-  return "Agent finished";
+const SENDER_NAME_LIMIT = 80;
+
+function resolveAgentAttentionTitle(
+  reason: AgentAttentionReason,
+  senderName: string | null | undefined,
+): string {
+  const name = senderName
+    ? truncateNotificationText(normalizeNotificationText(senderName), SENDER_NAME_LIMIT)
+    : "";
+  if (!name) {
+    if (reason === "permission") return "Agent needs permission";
+    if (reason === "error") return "Agent needs attention";
+    return "Agent finished";
+  }
+  // A finished reply reads as a message from the sender: the title is the name, the body the reply.
+  if (reason === "permission") return `${name} needs permission`;
+  if (reason === "error") return `${name} needs attention`;
+  return name;
 }
 
 function resolveAgentAttentionPreview(
@@ -196,7 +215,7 @@ function resolveAgentAttentionFallbackBody(reason: AgentAttentionReason): string
 export function buildAgentAttentionNotificationPayload(
   input: BuildAgentAttentionNotificationPayloadInput,
 ): AgentAttentionNotificationPayload {
-  const title = resolveAgentAttentionTitle(input.reason);
+  const title = resolveAgentAttentionTitle(input.reason, input.senderName);
   const preview = resolveAgentAttentionPreview(input);
   const body = preview ?? resolveAgentAttentionFallbackBody(input.reason);
 

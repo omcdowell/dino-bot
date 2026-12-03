@@ -39,6 +39,222 @@ index 9e429b8..1d10014 100644
 @@ -58 +58 @@ class PasteInputEditText(context: ThemedReactContext) : ReactEditText(context) {
 -    return InputConnectionCompat.createWrapper(ic!!, outAttrs, callback)
 +    return InputConnectionCompat.createWrapper(ic, outAttrs, callback)
+diff --git a/node_modules/@mattermost/react-native-paste-input/ios/UIPasteboard+GetImageInfo.m b/node_modules/@mattermost/react-native-paste-input/ios/UIPasteboard+GetImageInfo.m
+index 98b42c0..386c166 100644
+--- a/node_modules/@mattermost/react-native-paste-input/ios/UIPasteboard+GetImageInfo.m
++++ b/node_modules/@mattermost/react-native-paste-input/ios/UIPasteboard+GetImageInfo.m
+@@ -8,98 +8,155 @@
+ 
+ #import "UIPasteboard+GetImageInfo.h"
+ #import "NSData+MimeType.h"
+-#import "UIImage+vImageScaling.h"
+ #import "Swime/SwimeProxy.h"
++#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
+ 
+ @implementation UIPasteboard (GetImageInfo)
+ 
++// Every pasteboard item that is a file (a photo, a video, a document, any file copied in Files) is
++// written to its own temporary folder under its own name and reported. An item that is only text
++// (plain, rich, HTML, a link) is not a file: it is left to the system paste, so copied text still
++// pastes as text. A file's types come in fidelity order from its item provider, so the first type
++// with bytes is the file itself; an image is taken as JPEG or PNG when the item has one (as a drop
++// is), so a Photos copy attaches as an image the model can read.
+ -(NSArray<NSDictionary *> *)getCopiedFiles {
+   NSMutableArray<NSDictionary *> *fileInfos = [[NSMutableArray alloc] init];
+   NSArray<NSDictionary<NSString *,id> *> *items = self.items;
+-  for (int i = 0; i < items.count; i++) {
++  NSArray<NSItemProvider *> *providers = self.itemProviders;
++  NSString *pasteDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
++                        [@"paste-input" stringByAppendingPathComponent:[NSUUID UUID].UUIDString]];
++
++  for (NSUInteger i = 0; i < items.count; i++) {
+     NSDictionary *item = items[i];
+-    BOOL added = NO;
+-    for (int j = 0; j < item.allKeys.count; j++) {
+-      if (added) {
++    NSItemProvider *provider = i < providers.count ? providers[i] : nil;
++    NSString *suggestedName = provider.suggestedName;
++    BOOL named = suggestedName.length > 0;
++    NSArray<NSString *> *types = [self orderedTypes:(provider.registeredTypeIdentifiers.count > 0
++                                                     ? provider.registeredTypeIdentifiers
++                                                     : item.allKeys)];
++
++    for (NSString *type in types) {
++      UTType *utType = [UTType typeWithIdentifier:type];
++      if (utType == nil || utType.dynamic) {
+         continue;
+       }
+-
+-      NSString *type = item.allKeys[j];
+-
+-      // Skip representations that aren't raw bytes (e.g. NSString/NSURL).
+-      // Image types are exceptions: their values are UIImage/NSData fetched via helpers below.
+-      if (![item[type] isKindOfClass:[NSData class]] &&
+-          ![type isEqual:@"public.jpeg"] && ![type isEqual:@"public.png"] &&
+-          ![type isEqual:@"com.compuserve.gif"] && ![type isEqual:@"public.heic"]) {
++      // Text without a file name is something to paste as text, not a file.
++      if (!named && ([utType conformsToType:UTTypeText] || [utType conformsToType:UTTypeURL])) {
++        break;
++      }
++      if ([utType conformsToType:UTTypeURL]) {
+         continue;
+       }
+ 
+       @try {
+-        NSString *uri = self.string;
+-        NSData *fileData = item[type];
+-
+-        if ([type isEqual:@"public.jpeg"] || [type isEqual:@"public.png"]) {
+-          fileData = [self getDataForImageItem:item[type] type:type];
+-        } else if ([type isEqual:@"com.compuserve.gif"] || [type isEqual:@"public.heic"]) {
+-          fileData = [self dataForPasteboardType:type];
++        NSData *fileData = [self fileDataForType:type value:item[type] index:i];
++        if (fileData.length == 0) {
++          continue;
+         }
+-        
+-        SwimeProxy *swimeProxy = [SwimeProxy shared];
+-        MimeTypeProxy *mimeProxy = [swimeProxy getMimeAndExtension:fileData uti:type];
+-        NSString *extension;
+-        NSString *mimeType;
+-        if (mimeProxy != nil) {
+-          extension = mimeProxy.ext;
+-          mimeType = mimeProxy.mime;
+-        } else {
+-          extension = [fileData extension];
+-          mimeType = [fileData mimeType];
++
++        NSString *extension = utType.preferredFilenameExtension;
++        NSString *mimeType = utType.preferredMIMEType;
++        if (extension.length == 0 || mimeType.length == 0) {
++          MimeTypeProxy *sniffed = [[SwimeProxy shared] getMimeAndExtension:fileData uti:type];
++          if (extension.length == 0) extension = sniffed.ext.length > 0 ? sniffed.ext : [fileData extension];
++          if (mimeType.length == 0) mimeType = sniffed.mime.length > 0 ? sniffed.mime : [fileData mimeType];
+         }
+-        
+-        if ([extension length] == 0) {
++        if ([extension hasPrefix:@"."]) extension = [extension substringFromIndex:1];
++        if (mimeType.length == 0) mimeType = @"application/octet-stream";
++
++        NSString *kind = [utType conformsToType:UTTypeImage] ? @"Pasted image"
++          : [utType conformsToType:UTTypeMovie] ? @"Pasted video" : @"Pasted file";
++        NSString *fileName = [self fileNameForSuggestedName:suggestedName fallback:kind extension:extension type:utType];
++        if (fileName.length == 0) {
+           continue;
+         }
+-        
+-        NSString *tempFilename = [NSString stringWithFormat:@"%@.%@", [[NSProcessInfo processInfo] globallyUniqueString], extension];
+-        NSURL *tempFileURL = [NSURL fileURLWithPath:[NSTemporaryDirectory() stringByAppendingPathComponent:tempFilename]];
+-        BOOL success = [fileData writeToURL:tempFileURL atomically:YES];
+-        if (success) {
+-          added = YES;
+-          uri = tempFileURL.absoluteString;
++
++        NSString *itemDir = [pasteDir stringByAppendingPathComponent:[NSString stringWithFormat:@"%lu", (unsigned long)i]];
++        [[NSFileManager defaultManager] createDirectoryAtPath:itemDir withIntermediateDirectories:YES attributes:nil error:nil];
++        NSURL *fileURL = [NSURL fileURLWithPath:[itemDir stringByAppendingPathComponent:fileName]];
++        if ([fileData writeToURL:fileURL atomically:YES]) {
+           [fileInfos addObject:@{
+-            @"fileName": tempFilename,
++            @"fileName": fileName,
+             @"fileSize": @([fileData length]),
+             @"type": mimeType,
+-            @"uri": uri,
++            @"uri": fileURL.absoluteString,
+           }];
++        } else {
++          [fileInfos addObject:@{ @"type": type, @"error": [NSString stringWithFormat:@"Could not save the pasted %@.", fileName] }];
+         }
+       } @catch (NSException *exception) {
+         [fileInfos addObject:@{
+           @"type": type,
+-          @"error": exception.reason,
++          @"error": exception.reason ?: @"Could not read the pasted file.",
+         }];
+       }
++      break;
+     }
+   }
+-  
+ 
+   return fileInfos;
+ }
+ 
+--(NSData *) getDataForImageItem:(NSData *)imageData type:(NSString *)type {
+-  UIImage *image;
+-  image = (UIImage *)imageData;
+-  size_t width = CGImageGetWidth(image.CGImage);
+-  size_t height = CGImageGetHeight(image.CGImage);
+-  if (width > 6048 || height > 4032) {
+-    image = [image vImageScaledImageWithSize:CGSizeMake(2048, 2048) contentMode:UIViewContentModeScaleAspectFit];
++// The item's types, with JPEG then PNG first when it is an image that has them.
++-(NSArray<NSString *> *)orderedTypes:(NSArray<NSString *> *)types {
++  BOOL isImage = NO;
++  for (NSString *type in types) {
++    UTType *utType = [UTType typeWithIdentifier:type];
++    if (utType != nil && [utType conformsToType:UTTypeImage]) { isImage = YES; break; }
++  }
++  if (!isImage) {
++    return types;
+   }
+-  
+-  if ([type isEqual:@"public.png"]) {
+-    return UIImagePNGRepresentation(image);
++  NSMutableArray<NSString *> *ordered = [types mutableCopy];
++  for (UTType *preferred in @[UTTypePNG, UTTypeJPEG]) {
++    if ([ordered containsObject:preferred.identifier]) {
++      [ordered removeObject:preferred.identifier];
++      [ordered insertObject:preferred.identifier atIndex:0];
++    }
++  }
++  return ordered;
++}
++
++// The item's own bytes for one type. Images that the pasteboard only offers as a UIImage are
++// encoded once.
++-(nullable NSData *)fileDataForType:(NSString *)type value:(id)value index:(NSUInteger)index {
++  if ([value isKindOfClass:[NSData class]]) {
++    return value;
++  }
++  NSData *data = [self dataForPasteboardType:type inItemSet:[NSIndexSet indexSetWithIndex:index]].firstObject;
++  if ([data isKindOfClass:[NSData class]] && data.length > 0) {
++    return data;
++  }
++  if ([value isKindOfClass:[UIImage class]]) {
++    UIImage *image = (UIImage *)value;
++    return [type isEqual:@"public.png"] ? UIImagePNGRepresentation(image) : UIImageJPEGRepresentation(image, 1.0);
++  }
++  return nil;
++}
++
++// The name the file was copied under (Files, Mail, …), or "Pasted image.<ext>" (video, file) when
++// the source gave no name. The extension says what the bytes are: a HEIC photo taken as JPEG is a
++// .jpeg. Path separators never reach the disk.
++-(NSString *)fileNameForSuggestedName:(nullable NSString *)suggestedName fallback:(NSString *)fallback extension:(nullable NSString *)extension type:(UTType *)type {
++  NSString *base = [[suggestedName ?: @"" stringByReplacingOccurrencesOfString:@"/" withString:@"-"]
++                    stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
++  if ([base isEqualToString:@"."] || [base isEqualToString:@".."]) base = @"";
++  if (base.length == 0) {
++    return extension.length > 0 ? [fallback stringByAppendingPathExtension:extension] : @"";
++  }
++  if (extension.length == 0) {
++    return base;
++  }
++  NSString *current = base.pathExtension;
++  if (current.length > 0) {
++    UTType *named = [UTType typeWithFilenameExtension:current];
++    if (named != nil && [named conformsToType:type]) {
++      return base;
++    }
++    base = base.stringByDeletingPathExtension;
++    if (base.length == 0) base = fallback;
+   }
+-  
+-  return UIImageJPEGRepresentation(image, 1.0);
++  return [base stringByAppendingPathExtension:extension] ?: base;
+ }
+ 
+ @end
 diff --git a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js b/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js
 index 51b9dfa..501badf 100644
 --- a/node_modules/@mattermost/react-native-paste-input/lib/commonjs/PasteInput.js

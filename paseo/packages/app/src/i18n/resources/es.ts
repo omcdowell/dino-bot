@@ -84,7 +84,7 @@ export const es: TranslationResources = {
       close: "Cerrar menú",
     },
     commandCenter: {
-      placeholder: "Buscar comandos, archivos, espacios de trabajo y agentes...",
+      placeholder: "Buscar comandos, chats, archivos, espacios de trabajo y agentes...",
       filePlaceholder: "Buscar archivos...",
       searchingFiles: "Buscando archivos...",
       noMatches: "No hay coincidencias",
@@ -92,6 +92,8 @@ export const es: TranslationResources = {
       files: "Archivos",
       workspaces: "Espacios de trabajo",
       agents: "Agentes",
+      chats: "Chats",
+      archivedChat: "Archivado",
       newAgent: "Nuevo agente",
       open: "Abrir {{name}}",
       openInSidePane: "Abrir {{name}} en el panel lateral",
@@ -179,6 +181,7 @@ export const es: TranslationResources = {
       noClipboardImage:
         "No hay ninguna imagen en el portapapeles actual. Prueba a pegar desde el teclado.",
       pasteImageFailed: "No se pudo pegar la imagen",
+      pasteFailed: "No se pudo pegar el archivo",
       fileTooLarge: "{{fileName}} is too large (max {{size}})",
     },
     clientCommands: {

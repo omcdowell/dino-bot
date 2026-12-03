@@ -373,7 +373,8 @@ describe("delivery: typed behind the idle gate, acked by the hook", () => {
   });
 
   it("a lost ack: the transcript is looked at first, so the item is not typed again", async () => {
-    const { e, tui, started } = await setup({ ackMs: 60 });
+    // The transcript line is written as soon as the typing is seen; 300 ms keeps that inside the deadline under load.
+    const { e, tui, started } = await setup({ ackMs: 300 });
     tui.ack = false;
     const file = join(TMP, "lost-ack.jsonl");
     writeFileSync(file, "");
@@ -460,6 +461,129 @@ describe("delivery: typed behind the idle gate, acked by the hook", () => {
     e.enqueue("x", "o1");
     assert.deepEqual((await e.handle("GET", "/inbox/next", q, {})).json, { item: null });
     assert.deepEqual((await e.handle("POST", "/inbox/submitted", q, { id: "o1" })).json, { ok: false });
+  });
+});
+
+// DS3 (3 Dec): one tap on send reached a Claude Code bot twice. Claude Code took the typed message 7.5 s after the
+// Enter (its submit hook was slow), past the 8 s ack deadline counted from the typing; the transcript did not have it
+// yet, so the item went back in the queue to be typed again. The hook then came, matched nothing in flight and ran
+// as a turn of the TUI's own (a second row in the chat, no receipt); when that turn ended the item was typed again
+// and answered twice. An item once typed is the same message whatever path its evidence takes: its late hook, the
+// turn log that carries it, or the transcript checked again just before a retype all count as its delivery.
+describe("DS3: a typed item is delivered once, whatever the ack's timing", () => {
+  /** A TUI that takes the Enter `lagMs` after typing: herdr says `done` meanwhile, then the hook reports it. */
+  function slowSubmit(tui: FakeTui, e: CcEngine, lagMs: number, opts: { hook?: boolean; transcript?: string } = {}) {
+    tui.prompt = async (text: string) => {
+      tui.typed.push(text);
+      tui.st = "done";
+      setTimeout(() => {
+        tui.st = "working";
+        if (opts.transcript) writeFileSync(opts.transcript, JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: text } }) + "\n");
+        if (opts.hook !== false) void e.handle("POST", "/turn", q, { running: true, typed: true, text, origin: "composer" });
+      }, lagMs);
+      return { ok: true as const };
+    };
+  }
+
+  it("the hook comes after the ack deadline: that hook is the item's ack (its turn, its id), never typed again", async () => {
+    const { e, tui, started, events } = await setup({ ackMs: 40 });
+    const file = join(TMP, "ds3-late-hook.jsonl");
+    writeFileSync(file, "");
+    tui.transcript = file;
+    slowSubmit(tui, e, 120);
+    const text = "So, yeah, a long dictated message the owner sent once.";
+    e.enqueue(text, "msg_ds3_1");
+    await until(() => tui.typed.length === 1);
+    await until(() => tui.st === "working");
+    await tick(30);
+    // Its own turn, with its id (not a turn of the TUI's own with a second row).
+    assert.deepEqual(started(), ["msg_ds3_1"]);
+    await tui.finish();
+    await tui.compact(text);
+    tui.st = "idle";
+    await until(() => e.queued === 0);
+    await tick(60);
+    assert.equal(tui.typed.length, 1);
+    const users = e.memory.root.filter((x) => x.kind === "user");
+    assert.equal(users.length, 1);
+    assert.equal(users[0]!.receipt, "msg_ds3_1");
+    assert.equal(e.queued, 0);
+    assert.ok(!events.some((ev) => ev.type === "undelivered"));
+  });
+
+  it("the hook is lost too: the turn's log carries the typed item, so it is receipted and not typed again", async () => {
+    const { e, tui, started } = await setup({ ackMs: 40 });
+    slowSubmit(tui, e, 80, { hook: false });
+    const text = "a message whose hook post was lost";
+    e.enqueue(text, "msg_ds3_2");
+    await until(() => tui.typed.length === 1);
+    await until(() => tui.st === "working");
+    await tick(60);
+    // The turn ran it (herdr: working, so the engine waits); the trigger mod's turn end and compaction log it.
+    await tui.finish();
+    await tui.compact(text);
+    tui.st = "idle";
+    await until(() => e.queued === 0);
+    await tick(60);
+    assert.equal(tui.typed.length, 1);
+    const users = e.memory.root.filter((x) => x.kind === "user");
+    assert.equal(users.length, 1);
+    assert.equal(users[0]!.receipt, "msg_ds3_2");
+    assert.equal(e.queued, 0);
+    assert.deepEqual(started(), []);
+  });
+
+  it("before a retype the transcript is read again from the first typing: there, it is the item's, not typed again", async () => {
+    const { e, tui, started } = await setup({ ackMs: 40 });
+    const file = join(TMP, "ds3-before-retype.jsonl");
+    writeFileSync(file, "");
+    tui.transcript = file;
+    // Taken after the deadline, no hook, and the TUI idle again (a short turn): only the transcript knows.
+    tui.prompt = async (text: string) => {
+      tui.typed.push(text);
+      tui.st = "done";
+      setTimeout(() => writeFileSync(file, JSON.stringify({ type: "user", timestamp: new Date().toISOString(), message: { role: "user", content: text } }) + "\n"), 100);
+      return { ok: true as const };
+    };
+    e.enqueue("[dm 7 from ada] once only", "msg_ds3_3");
+    await until(() => tui.typed.length === 1);
+    await until(() => started().includes("msg_ds3_3"), 4000);
+    await tick(60);
+    assert.equal(tui.typed.length, 1);
+    assert.deepEqual(started(), ["msg_ds3_3"]);
+  });
+
+  it("SDK runtime: an ack by id for an item put back in the queue is its ack; it is not sent again", async () => {
+    // A delivery that acks by id (sdk-runtime.ts): the ack comes after the item was put back for a resend.
+    let listener: ((ev: any) => void) | null = null;
+    const sent: string[] = [];
+    let st = "idle";
+    const sdk: CcDelivery = {
+      state: async () => st,
+      prompt: async (_text, id) => {
+        sent.push(id!);
+        return { ok: true };
+      },
+      clear: async () => {},
+      sessionFile: async () => null,
+      subscribe: (l) => ((listener = l), () => (listener = null)),
+      selfAck: () => true,
+    };
+    const e = await CcEngine.open(`b${++n}`, join(TMP, `p${n}`), { delivery: sdk, tickMs: 5, ackMs: 40 });
+    open.push(e);
+    const events: CcEvent[] = [];
+    e.onEvent((ev) => events.push(ev));
+    e.enqueue("hello sdk", "msg_ds3_4");
+    await until(() => sent.length === 1);
+    await until(() => (e as any).items[0]?.state === "queued" || sent.length > 1, 3000);
+    st = "working";
+    listener!({ type: "ack", id: "msg_ds3_4", into: false });
+    await tick(30);
+    st = "idle";
+    await until(() => events.some((ev) => ev.type === "started"));
+    await tick(60);
+    assert.deepEqual(sent, ["msg_ds3_4"]);
+    assert.deepEqual(events.flatMap((ev) => (ev.type === "started" ? [ev.id] : [])), ["msg_ds3_4"]);
   });
 });
 
@@ -703,5 +827,41 @@ describe("herdr delivery (launch.ts)", () => {
     assert.equal(await d.sessionFile(), session);
     pane = "w1-9"; // another TUI: not its transcript
     assert.equal(await d.sessionFile(), null);
+  });
+});
+
+describe("DS3 in the chat: one send is one row and one delivery", () => {
+  it("Claude Code takes the message after the ack deadline: one row, its own turn, typed once, logged once with its id", async () => {
+    const { conn, host, tui, engine, send, turns, events } = await chat();
+    (engine as any).opts.ackMs = 40;
+    // As on 3 Dec: herdr says `done` while Claude Code's submit hook runs; the hook reports the prompt late.
+    tui.prompt = async (text: string) => {
+      tui.typed.push(text);
+      tui.st = "done";
+      setTimeout(() => {
+        tui.st = "working";
+        void engine.handle("POST", "/turn", q, { running: true, typed: true, text, origin: "composer" });
+      }, 120);
+      return { ok: true as const };
+    };
+    const text = "So, yeah, one long dictated message, sent with one tap.";
+    await send("msg_1796286478067_ds3", text);
+    // Its row and turn show at once; the engine gives up waiting for the ack (no-ack), then the hook comes.
+    await until(() => tui.st === "working" && engine.running);
+    // The app sends it again with the same id (an outbox retry after a reconnect): dropped.
+    await send("msg_1796286478067_ds3", text);
+    await tui.finish();
+    await engine.handle("POST", "/append", q, { messages: [{ kind: "user", text }, { kind: "talk", text: "ok" }] });
+    tui.st = "idle";
+    await until(() => turns().includes("msg_1796286478067_ds3:completed") && engine.queued === 0);
+    await tick(60);
+    assert.equal(tui.typed.length, 1);
+    const rows = events.flatMap((ev) => (ev.type === "timeline.item" && ev.item.type === "user_message" ? [(ev.item as any).text] : []));
+    assert.equal(rows.filter((r) => r === text).length, 1);
+    assert.deepEqual(turns().filter((t) => t.endsWith(":started")), ["msg_1796286478067_ds3:started"]);
+    const logged = engine.memory.root.filter((x) => x.kind === "user");
+    assert.deepEqual(logged.map((x) => x.receipt), ["msg_1796286478067_ds3"]);
+    await conn.close();
+    await host.close();
   });
 });

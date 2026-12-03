@@ -496,8 +496,12 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(roomsListRpc, (_input, { paseo }) => rooms.list(roomsSdk(paseo)));
   server.handle(roomsThreadRpc, ({ groupId, before, limit }, { paseo }) => rooms.thread(roomsSdk(paseo), groupId, before, limit));
-  server.handle(roomsPostRpc, ({ groupId, text, assign, clientMessageId }, { paseo }) =>
-    rooms.post(roomsSdk(paseo), groupId, text, { assign: assign === true, ...(clientMessageId ? { clientMessageId } : {}) }),
+  server.handle(roomsPostRpc, ({ groupId, text, assign, dictated, clientMessageId }, { paseo }) =>
+    rooms.post(roomsSdk(paseo), groupId, text, {
+      assign: assign === true,
+      ...(dictated === true ? { dictated: true } : {}),
+      ...(clientMessageId ? { clientMessageId } : {}),
+    }),
   );
   server.handle(roomsBotPostRpc, (input, { paseo }) => rooms.botPost(roomsSdk(paseo), input));
   // Group chat tools (settings `rooms.fullTools`): read fresh from the file, written keeping every other key.

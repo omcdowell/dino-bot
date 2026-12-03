@@ -84,7 +84,7 @@ export const fr: TranslationResources = {
       close: "Fermer le menu",
     },
     commandCenter: {
-      placeholder: "Rechercher des commandes, fichiers, espaces de travail et agents…",
+      placeholder: "Rechercher des commandes, discussions, fichiers, espaces de travail et agents…",
       filePlaceholder: "Rechercher des fichiers…",
       searchingFiles: "Recherche de fichiers…",
       noMatches: "Aucun résultat",
@@ -92,6 +92,8 @@ export const fr: TranslationResources = {
       files: "Fichiers",
       workspaces: "Espaces de travail",
       agents: "Agents",
+      chats: "Discussions",
+      archivedChat: "Archivée",
       newAgent: "Nouvel agent",
       open: "Ouvrir {{name}}",
       openInSidePane: "Ouvrir {{name}} dans le panneau latéral",
@@ -180,6 +182,7 @@ export const fr: TranslationResources = {
       noClipboardImage:
         "Aucune image dans le presse-papiers. Essayez de coller depuis votre clavier.",
       pasteImageFailed: "Impossible de coller l’image",
+      pasteFailed: "Impossible de coller le fichier",
       fileTooLarge: "{{fileName}} est trop volumineux (maximum {{size}})",
     },
     clientCommands: {

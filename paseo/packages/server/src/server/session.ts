@@ -1,5 +1,6 @@
 import { AgentDirectory } from "./agent/directory.js";
 import { searchTimeline } from "./agent/chat-search/index.js";
+import { ChatSearchCancelledError, searchChats } from "./agent/chat-search/chats.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -333,7 +334,10 @@ export function chunkJsonText(text: string, maxBytes: number): string[] {
   let start = 0;
   while (start < text.length) {
     let end = Math.min(text.length, start + maxBytes);
-    while (end > start + 1 && Buffer.byteLength(JSON.stringify(text.slice(start, end)), "utf8") > maxBytes)
+    while (
+      end > start + 1 &&
+      Buffer.byteLength(JSON.stringify(text.slice(start, end)), "utf8") > maxBytes
+    )
       end = start + Math.max(1, Math.floor((end - start) * 0.8));
     // never split a surrogate pair
     const code = text.charCodeAt(end - 1);
@@ -2801,6 +2805,8 @@ export class Session {
         return this.handleAgentTimelineAppendRequest(msg);
       case "agent.timeline.search.request":
         return this.handleAgentTimelineSearchRequest(msg, source);
+      case "agent.search.request":
+        return this.handleAgentSearchRequest(msg, source);
       case "agent.timeline.item.request":
         return this.handleAgentTimelineItemRequest(msg, source);
       case "agent.timeline.bodies.request":
@@ -8319,7 +8325,11 @@ export class Session {
     const singleSeq = msg.seqs?.length === 1 && msg.seqs[0][0] === msg.seqs[0][1];
     const priority =
       msg.priority ?? (keyCount === 1 && (singleSeq || !msg.seqs?.length) ? "tap" : undefined);
-    const base = { requestId: msg.requestId, agentId: msg.agentId, ...(priority ? { priority } : {}) };
+    const base = {
+      requestId: msg.requestId,
+      agentId: msg.agentId,
+      ...(priority ? { priority } : {}),
+    };
     const done = (fields: {
       sent: number;
       skipped: number;
@@ -8359,7 +8369,10 @@ export class Session {
         };
         const json = JSON.stringify(row.item);
         if (Buffer.byteLength(json, "utf8") <= BODY_CHUNK_BYTES) {
-          this.emitForSource({ type: "agent.timeline.body", payload: { ...head, item: row.item } }, source);
+          this.emitForSource(
+            { type: "agent.timeline.body", payload: { ...head, item: row.item } },
+            source,
+          );
         } else {
           const parts = chunkJsonText(json, BODY_CHUNK_BYTES);
           parts.forEach((part, index) =>
@@ -8453,6 +8466,63 @@ export class Session {
       }
     } catch (error) {
       reply({ error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+
+  /** One chat search runs per session: a new query (each keystroke) cancels the last one. */
+  private chatSearchAbort: AbortController | null = null;
+
+  private async handleAgentSearchRequest(
+    msg: Extract<SessionInboundMessage, { type: "agent.search.request" }>,
+    source?: object,
+  ): Promise<void> {
+    this.chatSearchAbort?.abort();
+    const abort = new AbortController();
+    this.chatSearchAbort = abort;
+    const reply = (
+      payload: Omit<
+        Extract<SessionOutboundMessage, { type: "agent.search.response" }>["payload"],
+        "requestId"
+      >,
+    ) =>
+      this.emitForSource(
+        { type: "agent.search.response", payload: { requestId: msg.requestId, ...payload } },
+        source,
+      );
+    try {
+      const records = (await this.agentStorage.list()).filter((record) => !record.internal);
+      const byId = new Map(records.map((record) => [record.id, record]));
+      const result = await searchChats({
+        candidates: records.map((record) => ({
+          id: record.id,
+          title: record.title ?? null,
+          labels: record.labels ?? {},
+          archivedAt: record.archivedAt ?? null,
+          workspaceId: record.workspaceId ?? null,
+          lastActivityAt: record.lastActivityAt ?? record.updatedAt ?? null,
+        })),
+        query: msg.query,
+        nameLabel: msg.nameLabel,
+        includeArchived: msg.includeArchived,
+        cursor: msg.cursor,
+        limit: msg.limit,
+        signal: abort.signal,
+        readMessages: async (candidate) =>
+          await this.agentManager.readSearchMessages(byId.get(candidate.id)!),
+      });
+      reply({ ...result, error: null });
+    } catch (error) {
+      if (error instanceof ChatSearchCancelledError) {
+        reply({ hits: [], nextCursor: null, cancelled: true, error: null });
+        return;
+      }
+      reply({
+        hits: [],
+        nextCursor: null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    } finally {
+      if (this.chatSearchAbort === abort) this.chatSearchAbort = null;
     }
   }
 
@@ -9323,6 +9393,7 @@ export class Session {
   public async cleanup(): Promise<void> {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
+    this.chatSearchAbort?.abort();
     await this.delivery.close();
 
     if (this.unsubscribeAgentEvents) {

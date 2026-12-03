@@ -24,11 +24,3 @@ export function keyboardTopFrom(kind: "show" | "hide" | "change", end: { screenY
   if (kind === "hide" || !end || !(end.height > 0)) return null;
   return end.screenY;
 }
-
-/** `swipe-dismiss.ts`: a quick, mostly vertical swipe down (not a late long-press selection drag). */
-export const SWIPE_MIN_DY = 20;
-export const SWIPE_MAX_MS = 450;
-
-export function isDismissSwipe(g: { dx: number; dy: number }, elapsedMs: number): boolean {
-  return g.dy > SWIPE_MIN_DY && g.dy > 2 * Math.abs(g.dx) && elapsedMs <= SWIPE_MAX_MS;
-}

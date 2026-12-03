@@ -53,7 +53,8 @@ export async function restoreOutboxRecordToComposer(record: OutboxRecord): Promi
     text: record.text,
     attachments: record.composerAttachments ?? [],
   });
-  store.saveDraftInput({ draftKey, draft: next });
+  // A dictated message keeps its flag in the draft it goes back into.
+  store.saveDraftInput({ draftKey, draft: next, ...(record.dictated ? { dictated: true } : {}) });
   const saved = useDraftStore.getState().getDraftInput(draftKey);
   if (!saved || saved.text !== next.text) {
     throw new Error("the text could not be put back in the composer");
