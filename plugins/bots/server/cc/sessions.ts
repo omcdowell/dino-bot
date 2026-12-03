@@ -12,6 +12,7 @@ import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { ProviderPersistence, ProviderSessionSummary } from "@getpaseo/plugin/server/provider";
 import { memoryDirectory } from "pi-optchat/api";
+import { engineOfProvider, readChatSetting } from "../../shared/engines";
 
 /** Log ranges [from, to) a chat no longer shows (rewound). */
 export type Hidden = Array<[number, number]>;
@@ -54,10 +55,10 @@ export function addHidden(hidden: Hidden, range: [number, number]): Hidden {
   return out;
 }
 
-const isCcChat = (dir: string) => {
+const isEngineChat = (dir: string, engine: string) => {
   try {
-    const p = JSON.parse(readFileSync(join(dir, ".bot.json"), "utf8"))?.chat?.provider;
-    return p === "optchat-cc" || (typeof p === "string" && p.startsWith("optchat-cc/"));
+    const chat = readChatSetting(JSON.parse(readFileSync(join(dir, ".bot.json"), "utf8"))?.chat);
+    return engineOfProvider(chat?.provider)?.id === engine;
   } catch {
     return false;
   }
@@ -82,12 +83,13 @@ function lastMessage(profileDir: string): { text?: string; at?: string } {
   return {};
 }
 
-/** The Claude Code bots under `botsRoot` (in `cwd`, if given), newest first, as the app's session list. */
+/** The bots on an engine (default Claude Code) under `botsRoot` (in `cwd`, if given), newest first, as the app's session list. */
 export function listCcSessions(
   input: { cwd?: string; query?: string; limit?: number },
   botsRoot: string,
   optchatHome: string,
   extra: Iterable<string> = [],
+  engine = "claude-code",
 ): ProviderSessionSummary[] {
   const root = resolve(botsRoot);
   let names: string[] = [];
@@ -103,7 +105,7 @@ export function listCcSessions(
     try {
       profile = readFileSync(join(dir, ".optchat-profile"), "utf8").trim();
     } catch {}
-    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) || !(open.has(bot) || isCcChat(dir))) continue;
+    if (!/^[a-z0-9][a-z0-9_-]{0,63}$/.test(profile) || !(open.has(bot) || isEngineChat(dir, engine))) continue;
     const last = lastMessage(join(optchatHome, "profiles", profile));
     const q = input.query?.trim().toLowerCase();
     if (q && !`${bot} ${last.text ?? ""}`.toLowerCase().includes(q)) continue;

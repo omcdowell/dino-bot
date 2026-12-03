@@ -59,6 +59,7 @@ import { normalizeParty, setUserName, userAliases, userName } from "../shared/pa
 import { httpPush, type PushPort } from "./push.ts";
 import { MAX_AGE_MS, defaultRegistryPath, latestLaunches, readRegistry } from "../server/workers.ts";
 import { defaultSlotsPath } from "../server/push-slot-notify.ts";
+import { isOptChatProvider } from "../shared/engines.ts";
 
 export const USAGE = `Usage: bot-dm <to> (--text <body> | --file <path|->) [options]
 
@@ -202,8 +203,6 @@ function profileName(dir: string): string | null {
   }
 }
 
-/** OptChat chats: on pi (optchat) or on Claude Code (optchat-cc). */
-const OPTCHAT_PROVIDERS = new Set(["optchat", "optchat-cc"]);
 
 /** The bot's current chat: labelled bot=<name> first, else an unlabelled OptChat agent in its folder (as the plugin's chatFor). */
 export function chatFor(name: string, agents: AgentInfo[], root: string): AgentInfo | null {
@@ -212,7 +211,7 @@ export function chatFor(name: string, agents: AgentInfo[], root: string): AgentI
   const candidates = labelled.length
     ? labelled
     : profileName(folder)
-      ? agents.filter((a) => !a.labels.bot && a.cwd === folder && OPTCHAT_PROVIDERS.has(a.provider))
+      ? agents.filter((a) => !a.labels.bot && a.cwd === folder && isOptChatProvider(a.provider))
       : [];
   return [...candidates].sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""))[0] ?? null;
 }
@@ -233,7 +232,7 @@ async function launchingBot(name: string, agents: AgentInfo[], root: string, env
 /** Bot name of a Paseo agent: its bot= label, else its folder under the bots root. */
 export function botNameOf(agent: AgentInfo, root: string): string | null {
   if (agent.labels.bot) return agent.labels.bot;
-  if (OPTCHAT_PROVIDERS.has(agent.provider) && dirname(agent.cwd) === root && profileName(agent.cwd)) return basename(agent.cwd);
+  if (isOptChatProvider(agent.provider) && dirname(agent.cwd) === root && profileName(agent.cwd)) return basename(agent.cwd);
   return null;
 }
 

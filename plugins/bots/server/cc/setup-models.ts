@@ -10,6 +10,7 @@
  */
 import type { HostModels, ModelPick } from "../settings";
 import type { CcModel } from "./models";
+import { chatProvider, engineById } from "../../shared/engines";
 
 export const CC_SETUP_PROVIDER = "claude-code";
 /** Claude Code's --effort levels (the same list the chat's effort picker shows, server/cc/provider.ts). */
@@ -35,7 +36,7 @@ export function ccSuggested(plan: string | null | undefined): HostModels {
 
 /** The chat provider a bots pick runs on: optchat-cc/<model> for Claude Code, else OptChat on pi. */
 export function ccChatProvider(pick: ModelPick): string {
-  return isCcPick(pick) ? `optchat-cc/${pick.model}` : `optchat/${pick.provider}/${pick.model}`;
+  return isCcPick(pick) ? chatProvider(engineById("claude-code")!, pick.model) : chatProvider(engineById("pi")!, `${pick.provider}/${pick.model}`);
 }
 
 /** A pick as an OptChat compactor/subagent: Claude Code's become `anthropic/claude-…` (Claude Code runs those). */

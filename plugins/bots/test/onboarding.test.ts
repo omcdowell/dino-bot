@@ -39,7 +39,7 @@ test("setup.apply: bots, compaction and workers models go to settings, default-f
     assert.ok(r.ok);
     assert.deepEqual(read(join(root, ".settings.json")).models, models);
     assert.equal(read(join(root, ".settings.json")).defaultModel, "openai-codex/gpt-6-sol");
-    assert.deepEqual(read(join(root, "juniper", ".bot.json")).chat, { provider: "optchat/openai-codex/gpt-6-sol", thinkingOptionId: "medium", setup: true });
+    assert.deepEqual(read(join(root, "juniper", ".bot.json")).chat, { engine: "pi", model: "openai-codex/gpt-6-sol", provider: "optchat/openai-codex/gpt-6-sol", thinkingOptionId: "medium", setup: true });
     assert.deepEqual(read(join(root, "picky", ".bot.json")).chat, { provider: "optchat/openrouter/x/y" }); // the user's own pick stays
     const cfg = read(join(optchat, "profiles", "juniper", "config.json"));
     assert.deepEqual(cfg.compactor, models.compaction);

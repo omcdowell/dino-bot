@@ -166,7 +166,8 @@ export function createPluginWorker(options: {
       typeof source.input.parseAsync !== "function" ||
       (source.fallbackFor !== undefined &&
         (!Array.isArray(source.fallbackFor) ||
-          !source.fallbackFor.every((sourceId) => typeof sourceId === "string" && sourceId)))
+          !source.fallbackFor.every((sourceId) => typeof sourceId === "string" && sourceId))) ||
+      (source.refresh !== undefined && source.refresh !== "automatic" && source.refresh !== "manual")
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -329,6 +330,7 @@ export function createPluginWorker(options: {
             ? await readPluginProviderIcon(message.pluginDirectory, source.icon)
             : undefined,
           fallbackFor: source.fallbackFor?.length ? [...source.fallbackFor] : undefined,
+          refresh: source.refresh === "manual" ? ("manual" as const) : undefined,
         })),
     );
     send({

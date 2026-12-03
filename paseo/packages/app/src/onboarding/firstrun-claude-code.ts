@@ -16,11 +16,12 @@ import { claudeCodeState, type ClaudeCodeCard } from "./engines-model";
 export const CLAUDE_CODE_FIRST_RUN_COPY = {
   /**
    * Two options (LO1, 15 Nov: "make it clear on the logins that its two options … the pi tui or
-   * the cc tui that they are picking between"). TUI is said in words first ("terminal app").
+   * the cc tui that they are picking between"). Claude Code bots run on the Agent SDK by default
+   * (3 Dec, "sdk for everyone"): no terminal app, so the lead and its card no longer say one.
    */
   choiceTitle: "Pick how your bots run: Claude Code or pi",
   choiceLead:
-    "There are two options. Each is a terminal app (a program in a text window on your computer) that your bots run in. You sign in here; your computer keeps the sign-in.",
+    "There are two options: each is a program on your computer that runs your bots. You sign in here; your computer keeps the sign-in.",
   optionOne: "Option 1",
   optionTwo: "Option 2",
   or: "or",
@@ -29,7 +30,7 @@ export const CLAUDE_CODE_FIRST_RUN_COPY = {
   label: "Claude Code",
   note: "Uses your Claude Pro/Max plan",
   detail:
-    "Your bots run in the Claude Code terminal app (CC TUI). Your computer logs in; no extra usage.",
+    "Your bots run on Claude Code on your computer. Your computer logs in; no extra usage.",
   piTitle: "pi",
   piDetail:
     "Your bots run in the pi terminal app (pi TUI), signed in with one of these providers.",

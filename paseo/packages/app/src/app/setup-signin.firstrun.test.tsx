@@ -271,13 +271,19 @@ describe("first run: Sign in for your bots", () => {
     expect(choice.textContent).toContain(
       "Pick how your bots run: Claude Code or pi"
     );
-    expect(choice.textContent).toContain("terminal app");
+    expect(choice.textContent).toContain(
+      "There are two options: each is a program on your computer that runs your bots."
+    );
     const card = byId("setup-signin-claude-code")!;
     expect(card.textContent).toContain("Option 1");
     expect(byId("setup-signin-claude-code-recommended")!.textContent).toBe(
       "(recommended)"
     );
-    expect(card.textContent).toContain("Claude Code terminal app (CC TUI)");
+    expect(card.textContent).toContain(
+      "Your bots run on Claude Code on your computer. Your computer logs in; no extra usage."
+    );
+    // The Agent SDK is the default runtime (3 Dec): no terminal app for Claude Code.
+    expect(card.textContent).not.toMatch(/terminal|TUI/);
     expect(
       card.querySelector("[data-testid='setup-signin-claude-code-choose']")!
         .textContent

@@ -17,6 +17,8 @@ export interface UsageSource {
   icon?: string;
   /** Source ids whose cards make this source's cards redundant in a listed host or agent list. */
   fallbackFor?: readonly string[];
+  /** "manual" fetches only on an explicit refresh; absent means "automatic". */
+  refresh?: "automatic" | "manual";
   discover(scope: UsageScope): Promise<unknown>;
   fetch(input: unknown): Promise<unknown>;
 }
@@ -60,6 +62,8 @@ export class UsageSourceRegistry {
   private readonly byAgent = new Map<string, AgentReports>();
   private readonly cache = new Map<string, { at: number; entry: UsageReportEntry }>();
   private readonly pending = new Map<string, Promise<UsageReportEntry>>();
+  /** A manual source's last result per report id, until its next explicit refresh. */
+  private readonly manual = new Map<string, UsageReportEntry>();
   // Bumped by register() so agent mappings discovered before a source existed are re-discovered.
   private sourceGeneration = 0;
 
@@ -87,6 +91,7 @@ export class UsageSourceRegistry {
     }
     for (const key of this.known.keys()) if (key.startsWith(`${id}:`)) this.known.delete(key);
     for (const key of this.cache.keys()) if (key.startsWith(`${id}:`)) this.cache.delete(key);
+    for (const key of this.manual.keys()) if (key.startsWith(`${id}:`)) this.manual.delete(key);
     for (const key of this.pending.keys()) if (key.startsWith(`${id}:`)) this.pending.delete(key);
   }
 
@@ -245,12 +250,24 @@ export class UsageSourceRegistry {
 
   private fetchId(id: string, known: KnownReport, forceRefresh = false): Promise<UsageReportEntry> {
     // Account identity groups cards; the ordered login set identifies a fetch result.
-    const cacheKey = `${id}:${createHash("sha256")
+    let cacheKey = `${id}:${createHash("sha256")
       .update(JSON.stringify([known.label, known.logins.map(loginKey)]))
       .digest("hex")}`;
-    const cached = this.cache.get(cacheKey);
+    // A manual source (each fetch costs the user, e.g. a vendor's quota check) is fetched only on an explicit
+    // refresh; its last result answers every other request, kept by report id (agents joining or leaving the
+    // account change its logins) and never aged out. Before the first refresh: a card that asks for one.
+    const manual = known.source.refresh === "manual";
+    const manualKey = `${id}:manual`;
+    if (manual && !forceRefresh) {
+      const kept = this.manual.get(manualKey);
+      if (kept) return Promise.resolve(kept);
+      if (this.pending.has(manualKey)) return this.pending.get(manualKey)!;
+      return Promise.resolve(this.notFetched(id, known));
+    }
+    const cached = manual ? undefined : this.cache.get(cacheKey);
     if (!forceRefresh && cached && this.now() - cached.at < this.ttlMs)
       return Promise.resolve(cached.entry);
+    if (manual) cacheKey = manualKey;
     const pending = this.pending.get(cacheKey);
     if (pending) return pending;
     const request = (async () => {
@@ -263,7 +280,10 @@ export class UsageSourceRegistry {
         fetchedAt: new Date(this.now()).toISOString(),
         ...(await this.fetchWithFallback(known)),
       };
-      if (this.sources.get(known.source.id) === known.source) this.writeCache(cacheKey, entry);
+      if (this.sources.get(known.source.id) === known.source) {
+        if (manual) this.manual.set(manualKey, entry);
+        else this.writeCache(cacheKey, entry);
+      }
       return entry;
     })();
     this.pending.set(cacheKey, request);
@@ -271,6 +291,25 @@ export class UsageSourceRegistry {
       if (this.pending.get(cacheKey) === request) this.pending.delete(cacheKey);
     });
     return request;
+  }
+
+  /** A manual source's card before its first refresh: no fetch, a line that says how to get one. */
+  private notFetched(id: string, known: KnownReport): UsageReportEntry {
+    return {
+      id,
+      sourceId: known.source.id,
+      sourceLabel: known.source.label,
+      icon: known.source.icon,
+      account: { label: known.label },
+      fetchedAt: new Date(this.now()).toISOString(),
+      report: {
+        status: "unavailable",
+        problem: {
+          kind: "no_quota",
+          detail: `Not checked yet. ${known.source.label} usage updates only when you refresh it.`,
+        },
+      },
+    };
   }
 
   private writeCache(id: string, entry: UsageReportEntry): void {

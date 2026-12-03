@@ -9,7 +9,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { headerTotal, progressLine } from "../lib/update.mjs";
+import { ccBotsAfterUpdate, headerTotal, progressLine } from "../lib/update.mjs";
 import { layout, PRODUCT_ID } from "../lib/util.mjs";
 
 const HERE = join(import.meta.dirname, "..");
@@ -237,7 +237,19 @@ describe("update: waits until no bot is mid-turn (bot-restart wait-idle), --now 
     assert.ok(out.indexOf("Waiting until no bot") < out.indexOf("Updated DinoBot"));
     assert.deepEqual(r.calls, ["start none restart"]);
     assert.equal(builtOf(L), "new");
-    assert.match(out, /Claude Code bots start their terminals again on 0\.1\.9 as soon as each is idle/);
+    assert.match(out, /Claude Code bots run on 0\.1\.9 from their next message \(their chats are kept\)\./);
+    assert.doesNotMatch(out, /terminals/, "the Agent SDK (the default) has no terminals");
+  });
+
+  it("on the TUI rollback (DINOBOT_CC_RUNTIME=tui in the daemon's env) says the terminals start again", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    writeFileSync(L.envFile, readFileSync(L.envFile, "utf8") + "DINOBOT_CC_RUNTIME=tui\n");
+    const { r, out } = runUpdate(L, { tarball: tar });
+    assert.equal(r.ok, true, out);
+    assert.match(out, /Claude Code bots start their terminals again on 0\.1\.9 as soon as each is idle \(their chats are kept\)\./);
+    assert.doesNotMatch(out, /from their next message/);
   });
 
   it("bots stay busy (exit 5): nothing swapped or restarted, says who and how to go on", () => {
@@ -330,5 +342,14 @@ describe("update: free disk space is checked before the download", () => {
     writeFileSync(join(d, "g"), "y".repeat(24));
     assert.equal(dirBytes(d), 1024);
     assert.equal(dirBytes(join(d, "missing")), 0);
+  });
+});
+
+describe("update: the Claude Code bots line follows the runtime", () => {
+  it("sdk (default, unset, unknown) vs tui (any case, spaces)", () => {
+    const sdk = "Claude Code bots run on 0.2.0 from their next message (their chats are kept).";
+    const tui = "Claude Code bots start their terminals again on 0.2.0 as soon as each is idle (their chats are kept).";
+    for (const r of [undefined, "", "sdk", "SDK", "nonsense"]) assert.equal(ccBotsAfterUpdate("0.2.0", r), sdk, String(r));
+    for (const r of ["tui", " TUI "]) assert.equal(ccBotsAfterUpdate("0.2.0", r), tui, r);
   });
 });

@@ -28,6 +28,7 @@ export interface PluginUsageSourceMetadata {
   label: string;
   icon?: string;
   fallbackFor?: string[];
+  refresh?: "automatic" | "manual";
 }
 
 export type PluginProcessRequest =
@@ -125,6 +126,7 @@ const usageSourceMetadataSchema = z
     label: z.string().min(1),
     icon: z.string().optional(),
     fallbackFor: z.array(z.string().min(1)).optional(),
+    refresh: z.enum(["automatic", "manual"]).optional(),
   })
   .strict();
 const providerConnectRequestSchema = z

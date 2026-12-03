@@ -14,6 +14,7 @@ import type { CcModel } from "./cc/models";
 import { CC_SETUP_PROVIDER, ccChatProvider, ccSetupModels, ccSuggested, isCcPick } from "./cc/setup-models";
 import { hostProfileConfig } from "./manage";
 import { MODEL_ROLES, parseModelPick, settingsPath, type BotsSettings, type HostModels, type ModelPick } from "./settings";
+import { writeChatSetting } from "../shared/engines";
 
 type Installer = {
   options(): Promise<{ options: unknown[]; signedIn: string[] }>;
@@ -268,7 +269,7 @@ export class Onboarding {
       const chat = meta.chat as { setup?: boolean } | undefined;
       if (chat && !chat.setup) continue; // the user picked this bot's model: keep it
       if (models.bots) {
-        meta.chat = { provider: ccChatProvider(models.bots), ...(models.bots.thinking ? { thinkingOptionId: models.bots.thinking } : {}), setup: true };
+        meta.chat = { ...writeChatSetting({ provider: ccChatProvider(models.bots), ...(models.bots.thinking ? { thinkingOptionId: models.bots.thinking } : {}) }), setup: true };
         await atomicWrite(join(dir, META_FILE), `${JSON.stringify(meta)}\n`, 0o664);
       }
       const profileName = readFileSync(join(dir, PROFILE_FILE), "utf8").trim() || id;

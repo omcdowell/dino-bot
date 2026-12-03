@@ -178,9 +178,10 @@ describe("Settings → Providers: two engines", () => {
     // The pi card comes before the Claude Code card.
     const html = container!.innerHTML;
     expect(html.indexOf("engine-pi")).toBeLessThan(html.indexOf("engine-claude-code"));
-    // LO1: Claude Code is marked recommended; both say which terminal app the bots run in.
+    // LO1: Claude Code is marked recommended. Its bots run on the Agent SDK by default (3 Dec): no terminal app.
     expect(byId("engine-claude-recommended")!.textContent).toContain("(recommended)");
-    expect(byId("engine-claude-code")!.textContent).toContain("Claude Code terminal app (CC TUI)");
+    expect(byId("engine-claude-code")!.textContent).toContain("Runs your bots on Claude Code on your computer, with OptChat memory.");
+    expect(byId("engine-claude-code")!.textContent).not.toMatch(/terminal|TUI/);
     expect(byId("engine-pi")!.textContent).toContain("pi terminal app (pi TUI)");
     expect(byId("engine-pi")!.textContent).not.toContain("(recommended)");
   });

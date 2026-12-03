@@ -1,6 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BOT_LABEL, KEEP_LIVE_LABEL, OPTCHAT_PROVIDER, SEND_BEHAVIOR_LABEL, type Bot } from "../shared/rpc";
+import { chatProvider, engineById, engineOfProvider, isOptChatProvider, providerModel, readChatSetting, type ChatRun } from "../shared/engines";
 
 /** The slice of the Paseo SDK this module uses, so tests can pass a fake. */
 export interface BotsPaseo {
@@ -65,10 +66,8 @@ export interface AgentLike {
   attentionTimestamp?: string | null;
 }
 
-export interface ChatConfig {
-  provider: string;
-  thinkingOptionId?: string;
-}
+/** A chat's run: the Paseo provider string (shared/engines.ts says which engine it is) and the effort. */
+export type ChatConfig = ChatRun;
 
 /** No model named: OptChat (pi) uses the model the user signed in with. */
 export const DEFAULT_CHAT_CONFIG: ChatConfig = { provider: OPTCHAT_PROVIDER };
@@ -86,8 +85,8 @@ export function setDefaultChatModel(model: string | null, thinking: string | nul
   defaultThinking = thinking;
 }
 
-/** Provider of bots on Claude Code (server/cc/provider.ts). */
-export const CC_CHAT_PROVIDER = "optchat-cc";
+/** Provider of bots on Claude Code (server/cc/provider.ts), from the engine table. */
+export const CC_CHAT_PROVIDER = engineById("claude-code")!.provider;
 let claudeCodeReady: () => Promise<boolean> = async () => false;
 /**
  * Whether new bot chats with no model chosen run on Claude Code: true when the host's Claude Code is logged in with a
@@ -99,7 +98,7 @@ export function setClaudeCodeReady(check: () => Promise<boolean>): void {
 
 let ccChatCreated: (bot: Bot, agentId: string) => void = () => {};
 /**
- * Called once a Claude Code chat is made (index.server.ts: when the bot's OptChat profile already has a log, the chat
+ * Called once a Claude Code or Antigravity chat is made (index.server.ts: when the bot's OptChat profile already has a log, the chat
  * is reloaded so it shows that history; a new chat opens with history "skip", so it looked empty until a refresh).
  */
 export function setCcChatCreated(hook: (bot: Bot, agentId: string) => void): void {
@@ -109,8 +108,10 @@ export function setCcChatCreated(hook: (bot: Bot, agentId: string) => void): voi
 /** Config for a new bot chat when no "bot" agent profile names a model. */
 export function defaultChatConfig(): ChatConfig {
   if (!defaultModel) return DEFAULT_CHAT_CONFIG;
-  // A Claude Code pick from setup ("claude-code/<model>", server/cc/setup-models.ts) runs on optchat-cc.
-  const provider = defaultModel.startsWith("claude-code/") ? `${CC_CHAT_PROVIDER}/${defaultModel.slice("claude-code/".length)}` : `${OPTCHAT_PROVIDER}/${defaultModel}`;
+  // A pick from setup names its engine first when it is not pi ("claude-code/<model>", server/cc/setup-models.ts).
+  const head = defaultModel.split("/")[0]!;
+  const engine = head !== "pi" ? engineById(head) : null;
+  const provider = engine ? chatProvider(engine, providerModel(defaultModel)) : chatProvider(engineById("pi")!, defaultModel);
   return { provider, ...(defaultThinking ? { thinkingOptionId: defaultThinking } : {}) };
 }
 
@@ -203,8 +204,8 @@ function recency(agent: AgentLike): string {
   return agent.lastActivityAt ?? agent.updatedAt ?? "";
 }
 
-/** An OptChat chat: on pi (optchat) or on Claude Code (optchat-cc). */
-const isOptChat = (provider: string | null | undefined) => provider === OPTCHAT_PROVIDER || provider === CC_CHAT_PROVIDER;
+/** An OptChat chat, on any engine of the table (shared/engines.ts). */
+const isOptChat = isOptChatProvider;
 
 /** The bot's current chat among `agents`: a labelled chat first, else an OptChat agent started by hand in its folder. */
 export function chatFor(bot: Pick<Bot, "id" | "cwd">, agents: AgentLike[]): AgentLike | null {
@@ -349,36 +350,29 @@ export async function chatConfig(paseo: Pick<BotsPaseo, "config">): Promise<Chat
  * app. Null when the chat is not OptChat or reports no model.
  */
 export function carriedChatConfig(agent: AgentLike | undefined): ChatConfig | null {
-  if (agent?.provider === CC_CHAT_PROVIDER) {
-    const model = agent.runtimeInfo?.model || agent.model;
-    const thinking = agent.effectiveThinkingOptionId || agent.runtimeInfo?.thinkingOptionId || agent.thinkingOptionId;
-    return { provider: model ? `${CC_CHAT_PROVIDER}/${model}` : CC_CHAT_PROVIDER, ...(thinking ? { thinkingOptionId: thinking } : {}) };
-  }
-  if (!agent || agent.provider !== OPTCHAT_PROVIDER) return null;
+  const engine = agent && isOptChatProvider(agent.provider) ? engineOfProvider(agent.provider) : null;
+  if (!agent || !engine) return null;
   const model = agent.runtimeInfo?.model || agent.model;
-  if (!model) return null;
+  if (!model && !engine.bareProvider) return null;
   const thinking = agent.effectiveThinkingOptionId || agent.runtimeInfo?.thinkingOptionId || agent.thinkingOptionId;
-  return { provider: `${OPTCHAT_PROVIDER}/${model}`, ...(thinking ? { thinkingOptionId: thinking } : {}) };
+  return { provider: chatProvider(engine, model), ...(thinking ? { thinkingOptionId: thinking } : {}) };
 }
 
-/** The model picked when the bot was made (`chat` in its .bot.json), if any. */
+/**
+ * The engine and model picked when the bot was made (`chat` in its .bot.json: `chat.engine`, or the older
+ * `chat.provider`), if any.
+ */
 export async function botChatConfig(cwd: string): Promise<ChatConfig | null> {
   try {
     const meta = JSON.parse(await readFile(join(cwd, META_FILE), "utf8")) as { chat?: unknown };
-    const chat = meta.chat as { provider?: unknown; thinkingOptionId?: unknown } | undefined;
-    const ok = (p: string) => p === CC_CHAT_PROVIDER || p.startsWith(`${CC_CHAT_PROVIDER}/`) || p.startsWith(`${OPTCHAT_PROVIDER}/`);
-    if (!chat || typeof chat.provider !== "string" || !ok(chat.provider)) return null;
-    return {
-      provider: chat.provider,
-      ...(typeof chat.thinkingOptionId === "string" && chat.thinkingOptionId ? { thinkingOptionId: chat.thinkingOptionId } : {}),
-    };
+    return readChatSetting(meta.chat);
   } catch {
     return null;
   }
 }
 
-/** The engine a chat config runs on: `optchat` (pi) or `optchat-cc` (Claude Code). */
-export const chatEngine = (config: ChatConfig) => config.provider.split("/")[0]!;
+/** The engine a chat config runs on (shared/engines.ts id: `pi`, `claude-code`); "" for none known. */
+export const chatEngine = (config: ChatConfig) => engineOfProvider(config.provider)?.id ?? "";
 
 export async function createChat(bot: Bot, paseo: BotsPaseo, carried?: ChatConfig | null): Promise<string> {
   const workspace = await paseo.workspaces.open(bot.cwd);
@@ -393,7 +387,8 @@ export async function createChat(bot: Bot, paseo: BotsPaseo, carried?: ChatConfi
     title: bot.name,
     labels: { [BOT_LABEL]: bot.id, [SEND_BEHAVIOR_LABEL]: "queue", [KEEP_LIVE_LABEL]: "1" },
   });
-  if (chatEngine(config) === CC_CHAT_PROVIDER)
+  // Both engines that keep OptChat memory in the plugin (Claude Code, Antigravity) open a new chat without history.
+  if (chatEngine(config) === "claude-code" || chatEngine(config) === "antigravity")
     try {
       ccChatCreated(bot, agent.id);
     } catch {}
@@ -566,8 +561,11 @@ export class BotsService {
     });
   }
 
-  /** Archives the bot's open chats (memory lives in the OptChat profile, not the chat) and starts a fresh one. */
-  newChat(botId: string, paseo: BotsPaseo) {
+  /**
+   * Archives the bot's open chats (memory lives in the OptChat profile, not the chat) and starts a fresh one. `carry`
+   * false: the new chat runs on the bot's setting, not the old chat's pick (after Edit bot changed the setting).
+   */
+  newChat(botId: string, paseo: BotsPaseo, opts: { carry?: boolean } = {}) {
     return this.locks.run(botId, async () => {
       const bot = await this.bot(botId, paseo);
       const agents = await activeAgents(paseo);
@@ -575,10 +573,10 @@ export class BotsService {
         (agent) =>
           !agent.archivedAt &&
           (agent.labels?.[BOT_LABEL] === bot.id ||
-            (!agent.labels?.[BOT_LABEL] && agent.cwd === bot.cwd && agent.provider === OPTCHAT_PROVIDER)),
+            (!agent.labels?.[BOT_LABEL] && agent.cwd === bot.cwd && isOptChat(agent.provider))),
       );
       // The new chat keeps the model and thinking of the chat it replaces (a switch made in the app).
-      const carried = carriedChatConfig(chatFor(bot, agents) ?? undefined);
+      const carried = opts.carry === false ? null : carriedChatConfig(chatFor(bot, agents) ?? undefined);
       try {
         for (const chat of open) await paseo.agents.ref(chat.id).archive();
         return { agentId: await createChat(bot, paseo, carried), archived: open.length };

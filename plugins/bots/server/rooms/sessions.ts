@@ -8,7 +8,8 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve, isAbsolute } from "node:path";
-import { botChatConfig, CC_CHAT_PROVIDER, chatConfig, type ChatConfig } from "../bots";
+import { botChatConfig, chatConfig, type ChatConfig } from "../bots";
+import { engineOfProvider, providerModel } from "../../shared/engines";
 import { OPTCHAT_PROVIDER } from "../../shared/rpc";
 import { CC_ALIASES, CcModels, type CcModel } from "../cc/models";
 import { defaultPiAgentDir, piSignIns } from "../manage";
@@ -109,7 +110,7 @@ export interface SessionsOptions {
 }
 
 let sharedCcModels: CcModels | null = null;
-const isCc = (provider: string) => provider === CC_CHAT_PROVIDER || provider.startsWith(`${CC_CHAT_PROVIDER}/`);
+const isCc = (provider: string) => engineOfProvider(provider)?.id === "claude-code";
 
 /**
  * A room seat's model. Room mode is pi-optchat's, so every seat runs on pi. A bot on Claude Code (its .bot.json chat,
@@ -126,7 +127,7 @@ export async function seatConfig(
   const own = await botChatConfig(botCwd);
   const config = own && isCc(own.provider) ? own : await chatConfig(paseo);
   if (!isCc(config.provider)) return config;
-  const model = config.provider.slice(CC_CHAT_PROVIDER.length + 1);
+  const model = providerModel(config.provider);
   // Claude Code's own default model (none chosen): pi's own default too.
   if (!model) return { provider: OPTCHAT_PROVIDER };
   if (!(opts.piSignIns ?? (() => piSignIns(defaultPiAgentDir())))().includes("anthropic"))

@@ -22,6 +22,7 @@
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { z } from "zod";
+import { CC_PROVIDER_ID } from "../../shared/engines";
 import {
   hashAccountKey,
   toneFromUsedPct,
@@ -34,7 +35,7 @@ import {
   type UsageWindow,
 } from "@getpaseo/plugin/server/usage";
 
-export const CC_USAGE_SOURCE = "optchat-cc";
+export const CC_USAGE_SOURCE = CC_PROVIDER_ID;
 /** The Claude sign-in usage source (the claude-usage-source plugin) whose card makes this one redundant. */
 export const CLAUDE_SIGN_IN_SOURCE = "claude";
 const BOT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;

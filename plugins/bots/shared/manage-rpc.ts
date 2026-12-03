@@ -93,6 +93,25 @@ export const botsUpdateRpc = defineRpc({
   output: z.object({ ok: z.literal(true), avatarHash: z.string().optional() }),
 });
 
+/** A bot's chat engine and model as its .bot.json says (`chat`); null: none chosen (the host's bot model). */
+const ChatRunSchema = z.object({ provider: z.string().min(1).max(200), thinkingOptionId: z.string().max(40).optional() });
+export const botsChatRpc = defineRpc({
+  name: "bots.chat",
+  input: z.object({ botId: BotIdSchema }),
+  output: z.object({ chat: ChatRunSchema.nullable() }),
+});
+
+/**
+ * Sets the bot's chat engine and model (.bot.json `chat`; the setting it replaces is kept as `chatBefore`, for a
+ * rollback). A change of engine or model starts a new chat on it (the old one is archived; memory stays in the
+ * OptChat profile). Refused while the bot is mid-turn on an engine that holds its profile.
+ */
+export const botsSetChatRpc = defineRpc({
+  name: "bots.set-chat",
+  input: z.object({ botId: BotIdSchema, chat: ChatRunSchema }),
+  output: z.object({ ok: z.literal(true), agentId: z.string().nullable() }),
+});
+
 /** New group in `~/bots/.groups.json` (same checks as the members editor). */
 export const roomsCreateRpc = defineRpc({
   name: "rooms.create",

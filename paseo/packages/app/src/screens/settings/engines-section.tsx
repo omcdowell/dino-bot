@@ -473,8 +473,8 @@ function ClaudeCodeCardView({
         testID="engine-claude-status"
       />
       <Text style={styles.blurb}>
-        Runs your bots in the Claude Code terminal app (CC TUI) on your computer, with OptChat
-        memory. Uses your Claude plan, not extra usage.
+        Runs your bots on Claude Code on your computer, with OptChat memory. Uses your Claude
+        plan, not extra usage.
       </Text>
       {card.warning ? <Text style={[styles.blurb, styles.warn]}>{card.warning}</Text> : null}
       {state === "error" && card.error ? (

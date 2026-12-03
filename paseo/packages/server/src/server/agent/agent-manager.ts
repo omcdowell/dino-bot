@@ -805,6 +805,24 @@ export interface RetiredInternalAgent {
   lastMessage: string | null;
 }
 
+
+/** A provider's own words for why it cannot run (a plugin provider's status diagnostic), or null. */
+async function providerUnavailableReason(client: AgentClient): Promise<string | null> {
+  try {
+    return (await client.unavailableReason?.())?.trim() || null;
+  } catch {
+    return null;
+  }
+}
+
+/** A chat cannot start or resume: the provider's own reason when it gives one, else the CLI hint. */
+async function unavailableProviderError(provider: string, client: AgentClient): Promise<Error> {
+  const reason = await providerUnavailableReason(client);
+  return new Error(
+    reason ?? `Provider '${provider}' is not available. Please ensure the CLI is installed.`,
+  );
+}
+
 export class AgentManager {
   private readonly pluginLifecycle: PluginLifecycle | undefined;
   private readonly retiredInternalAgents = new Map<
@@ -1211,9 +1229,7 @@ export class AgentManager {
     }
     const available = await client.isAvailable();
     if (!available) {
-      throw new Error(
-        `Provider '${normalizedConfig.provider}' is not available. Please ensure the CLI is installed.`,
-      );
+      throw await unavailableProviderError(normalizedConfig.provider, client);
     }
 
     if (client.listCommands) {
@@ -1248,9 +1264,7 @@ export class AgentManager {
     }
     const available = await client.isAvailable();
     if (!available) {
-      throw new Error(
-        `Provider '${normalizedConfig.provider}' is not available. Please ensure the CLI is installed.`,
-      );
+      throw await unavailableProviderError(normalizedConfig.provider, client);
     }
 
     if (client.listFeatures) {
@@ -1561,9 +1575,7 @@ export class AgentManager {
     const client = this.requireClient(handle.provider);
     const available = await client.isAvailable();
     if (!available) {
-      throw new Error(
-        `Provider '${handle.provider}' is not available. Please ensure the CLI is installed.`,
-      );
+      throw await unavailableProviderError(handle.provider, client);
     }
     this.paseoToolPolicies.set(resolvedAgentId, paseoToolPolicy);
     const launchContext = await this.buildLaunchContext(
@@ -5603,6 +5615,7 @@ export class AgentManager {
       if (available) {
         return client;
       }
+      unavailableReason = await providerUnavailableReason(client);
     } catch (error) {
       unavailableReason = error instanceof Error ? error.message : String(error);
     }

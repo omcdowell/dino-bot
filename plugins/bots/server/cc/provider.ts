@@ -17,7 +17,9 @@ import {
   type ProviderContent,
   type ProviderCommand,
 } from "@getpaseo/plugin/server/provider";
-import type { CcEngine, CcEvent, CcHost } from "./engine";
+import type { CcEngine, CcHost } from "./engine";
+import { CC_SDK_CAPS, CC_TUI_CAPS, ccSession, type CcEngineSession } from "../engine/cc";
+import { EngineError, type EngineAccepted, type EngineEvent } from "../engine/contract";
 import { ccProxyFor, findClaude } from "./launch";
 import type { CcLaunch } from "./runtime";
 import { aliasesOnly, CC_EFFORTS, CcModels, effortOption, modelSource, withModel, type CcModel } from "./models";
@@ -28,8 +30,9 @@ import { isBotTraffic, plainPrompt } from "./deliver";
 import { skillCommandText, skillPrompt, type CcSkill } from "./skills";
 import { addHidden, ccPersistence, hiddenOf, listCcSessions, rewindRange, shown, type Hidden } from "./sessions";
 import { OPTCHAT_COMMAND, optchatCommand, withProfileLock } from "./profile-tools";
+import { CC_PROVIDER_ID, readChatSetting } from "../../shared/engines";
 
-export const CC_PROVIDER = "optchat-cc";
+export const CC_PROVIDER = CC_PROVIDER_ID;
 /**
  * prompt.steer: a message sent while a turn runs is taken for that turn and goes into the inbox like any other; the
  * engine types it once the TUI is free (it never types into a running turn), so it is answered next.
@@ -183,10 +186,19 @@ export function firstProxiedBot(botsRoot: string): string | undefined {
 /** Why a turn failed, for the chat: Claude Code's own words when it gave any. */
 function turnError(reason: "refusal" | "error", detail: string | undefined): string {
   if (reason === "refusal") return `The model refused${detail ? `: ${detail}` : " this request."}`;
-  return detail ? `Claude Code: ${detail}` : "Claude Code stopped on an API error (see the bot's terminal).";
+  return detail ? `Claude Code: ${detail}` : "Claude Code stopped on an API error and gave no details.";
 }
 
 type TimelineItem = Extract<ProviderEvent, { type: "timeline.item" }>["item"];
+
+/** Why a turn ended in error, for the chat. */
+function endError(e: Extract<EngineEvent, { type: "turn.end" }>): string {
+  // Claude Code's own session gone (a new TUI said hello: the old one crashed, or its tab closed and started again).
+  if (e.error?.kind === "unavailable") return "Claude Code restarted during this turn.";
+  // Its end never came (contract rule 1: the next turn started).
+  if (e.error?.kind === "protocol") return "Claude Code started another turn before this one ended.";
+  return turnError("error", e.detail);
+}
 
 /**
  * A reopened chat's history from the bot's OptChat log (engine.recent): its messages, and each `tool` entry
@@ -251,7 +263,20 @@ interface Session {
   commands: string;
   /** Log ranges this chat rewound past (sessions.ts); they ride in its persistence. */
   hidden: Hidden;
-  stop: () => void;
+}
+
+/**
+ * A bot's engine behind the engine contract (engine/cc.ts), one per bot for all its chats: the chats share the bot's
+ * one Claude Code. `chats` routes each of its turns (by the contract's turn id) to the chat that shows it.
+ */
+interface Bridge {
+  engine: CcEngine;
+  session: CcEngineSession;
+  off: () => void;
+  /** Each running turn's chat (a session id), by turn id. */
+  chats: Map<string, string>;
+  /** The turn the bot runs now. */
+  turn: string | null;
 }
 
 /** The folder a catalogue is listed for: a bot's folder, else none (the daemon's default source, else the first bot with a proxy). */
@@ -271,8 +296,7 @@ export function catalogCwd(cwd: string | undefined, deps: Pick<CcProviderDeps, "
 function chatEngine(cwd: string | undefined): string {
   if (!cwd) return "";
   try {
-    const chat = (JSON.parse(readFileSync(join(cwd, ".bot.json"), "utf8")) as { chat?: { provider?: unknown } }).chat;
-    return typeof chat?.provider === "string" ? chat.provider : "";
+    return readChatSetting((JSON.parse(readFileSync(join(cwd, ".bot.json"), "utf8")) as { chat?: unknown }).chat)?.provider ?? "";
   } catch {
     return "";
   }
@@ -308,8 +332,74 @@ export function createCcProvider(deps: CcProviderDeps): ProviderRegistration {
 function connection(deps: CcProviderDeps, capabilities: readonly string[]): ProviderConnection {
   const listeners = new Set<(event: ProviderEvent) => void>();
   const sessions = new Map<string, Session>();
-  /** The session that shows a bot's turns: the one opened or prompted last. */
+  /** The session that shows a bot's turns no chat sent (typed in the terminal, bot DMs): the one opened or prompted last. */
   const owner = new Map<string, string>();
+  const bridges = new Map<string, Bridge>();
+  /** The session that sent a message (its id in the session's lists), of this bot. */
+  const holder = (bot: string, id: string) =>
+    [...sessions.values()].find((o) => o.bot === bot && (o.waiting.includes(id) || o.steered.has(id) || o.undelivered.has(id) || o.stopping.has(id)));
+  /** The chat of the turn the bot runs now, else the owner: where events outside any turn go. */
+  const current = (b: Bridge, bot: string) => (b.turn ? b.chats.get(b.turn) : undefined) ?? owner.get(bot);
+  /**
+   * The chat an engine event goes to. A turn goes to the chat whose message started it (by the message's id), and every
+   * event of that turn to the same chat, by its turn id (contract rule 5): a chat opened or prompted meanwhile (a
+   * scheduled run's workspace-naming agent in the same bot folder) neither takes that turn nor its end. Only a turn no
+   * chat sent goes to the owner.
+   */
+  const route = (b: Bridge, bot: string, e: EngineEvent): string | undefined => {
+    switch (e.type) {
+      case "turn.start": {
+        const sender = e.message !== null ? holder(bot, e.message) : undefined;
+        const to = sender?.id ?? owner.get(bot);
+        b.turn = e.turn;
+        if (to) b.chats.set(e.turn, to);
+        // The bot runs this turn on its chat's model and effort.
+        if (sender) sender.engine.setRun({ model: sender.model, effort: sender.effort });
+        return to;
+      }
+      case "turn.input":
+        return (e.message !== null ? holder(bot, e.message)?.id : undefined) ?? b.chats.get(e.turn);
+      case "text":
+      case "thinking":
+      case "tool":
+      case "turn.end":
+        return b.chats.get(e.turn);
+      case "permission":
+      case "usage":
+        return (e.turn ? b.chats.get(e.turn) : undefined) ?? current(b, bot);
+      case "permission.done":
+        return [...sessions.values()].find((o) => o.bot === bot && o.asks.has(e.id))?.id;
+      case "session":
+      case "notice":
+        return current(b, bot);
+    }
+  };
+  /** The bot's bridge on this engine: a new one when the engine is new (a profile swap opens another). */
+  const bridgeFor = (bot: string, engine: CcEngine): Bridge => {
+    const had = bridges.get(bot);
+    if (had?.engine === engine) return had;
+    if (had) closeBridge(bot);
+    const caps = deps.launcher.runtimeOf?.(bot) === "tui" ? CC_TUI_CAPS : CC_SDK_CAPS;
+    const b: Bridge = { engine, session: ccSession(bot, engine, deps.launcher, caps), off: () => {}, chats: new Map(), turn: null };
+    b.off = b.session.on((e) => {
+      const to = route(b, bot, e);
+      if (e.type === "turn.end") {
+        b.chats.delete(e.turn);
+        if (b.turn === e.turn) b.turn = null;
+      }
+      const s = to ? sessions.get(to) : undefined;
+      if (s && s.engine === engine) onEngine(s, e);
+    });
+    bridges.set(bot, b);
+    return b;
+  };
+  const closeBridge = (bot: string) => {
+    const b = bridges.get(bot);
+    if (!b) return;
+    bridges.delete(bot);
+    b.off();
+    void b.session.close();
+  };
   let closed = false;
   const emit = (event: ProviderEvent) => {
     if (!closed) for (const l of listeners) l(event);
@@ -366,11 +456,8 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
             await deps.host.close(s.bot);
             await withProfileLock(s.profileDir, s.bot, swap);
             const engine = await engineFor(s.bot, s.profileDir, s.env, s.cwd);
-            for (const o of mine) {
-              o.stop();
-              o.engine = engine;
-              o.stop = engine.onEvent((e) => onEngine(o, e));
-            }
+            for (const o of mine) o.engine = engine;
+            bridgeFor(s.bot, engine);
             const shower = mine.find((o) => owner.get(o.bot) === o.id) ?? s;
             engine.setRun({ model: shower.model, effort: shower.effort });
           },
@@ -385,7 +472,10 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
   /** The chat that shows the bot's turns; the TUI runs on its model and effort. */
   const own = (s: Session) => {
     owner.set(s.bot, s.id);
-    s.engine.setRun({ model: s.model, effort: s.effort });
+    // Not while another chat's turn runs: that turn goes on with its chat's (route sets this chat's when its turn starts).
+    const b = bridges.get(s.bot);
+    const running = b?.turn ? b.chats.get(b.turn) : undefined;
+    if (!running || running === s.id) s.engine.setRun({ model: s.model, effort: s.effort });
   };
 
   const unblock = (s: Session) => {
@@ -409,53 +499,45 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     emit({ type: "session.commands", sessionId: s.id, commands });
   };
 
-  function onEngine(s: Session, e: CcEvent) {
-    if (owner.get(s.bot) !== s.id) return;
+  function onEngine(s: Session, e: EngineEvent) {
     // The bot moved on: what held it in the terminal was answered there.
-    if (e.type !== "blocked" && e.type !== "usage" && e.type !== "extra-usage" && e.type !== "session" && e.type !== "warning" && e.type !== "permission" && e.type !== "permission-done" && e.type !== "rate-limits") unblock(s);
-    type Item = Extract<ProviderEvent, { type: "timeline.item" }>["item"];
-    const item = (it: Item) => emit({ type: "timeline.item", sessionId: s.id, item: it, timestamp: new Date().toISOString() });
-    /**
-     * A prompt the TUI submitted itself: Claude Code's notice that a background task ended is no message of the person's, a row for the task.
-     * `sentAs`: the inbox item's id when it was one Paseo sent before this session (a daemon restart): its clientMessageId.
-     */
-    const submitted = (raw: string, origin: string | undefined, id: string, sentAs?: string) => {
-      const text = plainPrompt(raw);
-      const notice = parseTaskNotification(text) ?? (origin === "task-notification" ? { taskId: null, toolUseId: null, status: null, summary: text.slice(0, 300) || null, outputFile: null } : null);
-      item(notice ? taskNotificationItem(notice, id) : { type: "user_message", id: `u-${id}`, text, ...(sentAs ? { clientMessageId: sentAs } : {}), revertToken: { turn: id } });
-    };
+    if (e.type === "turn.start" || e.type === "turn.input" || e.type === "text" || e.type === "thinking" || e.type === "tool" || e.type === "turn.end") unblock(s);
+    const item = (it: TimelineItem) => emit({ type: "timeline.item", sessionId: s.id, item: it, timestamp: new Date().toISOString() });
+    const submitted = (raw: string, engineOwn: boolean, id: string, sentAs?: string) => submittedRow(s, raw, engineOwn, id, sentAs);
     switch (e.type) {
-      case "started": {
-        const ours = e.id !== null && s.waiting.includes(e.id);
-        s.current = ours ? e.id : (e.id ?? `t-${Date.now().toString(36)}`);
+      case "turn.start": {
+        const id = e.message;
+        const ours = id !== null && s.waiting.includes(id);
+        s.current = ours ? id : (id ?? `t-${Date.now().toString(36)}`);
         s.step = 0;
-        s.waiting = s.waiting.filter((id) => id !== e.id);
-        if (e.id !== null && s.stopping.delete(e.id)) void deps.launcher.interrupt(s.bot).catch(() => {});
-        if (e.id !== null && s.undelivered.delete(e.id)) {
+        s.waiting = s.waiting.filter((w) => w !== id);
+        if (id !== null && s.stopping.delete(id)) void deps.launcher.interrupt(s.bot).catch(() => {});
+        if (id !== null && s.undelivered.delete(id)) {
           // Given up, then taken after all (a late ack): its notice goes, and its turn runs again; that turn's end
           // clears the chat's error (Paseo ignores an end for the failed turn itself). Its row is shown already.
-          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", dismissed: true } });
-          emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "started" });
-        } else if (e.id !== null && s.steered.delete(e.id)) {
+          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", dismissed: true } });
+          emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "started" });
+        } else if (id !== null && s.steered.delete(id)) {
           // A steered message, shown when it was sent: its turn starts now.
-          emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "started" });
+          emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "started" });
         } else if (!ours) {
-          submitted(e.text, e.origin, s.current!, e.id ?? undefined);
+          submitted(e.text ?? "", e.origin === "engine", s.current!, id ?? undefined);
           emit({ type: "session.turn", sessionId: s.id, turnId: s.current!, state: "started" });
         }
         return;
       }
-      case "into":
+      case "turn.input":
         // Into the running turn: its row, and the turn (the person's, say) goes on and ends as it would.
-        submitted(e.text, e.origin, `${s.current ?? "t"}-${Date.now().toString(36)}`);
-        return;
-      case "step":
+        if (e.message === null) return void submitted(e.text ?? "", e.origin === "engine", `${s.current ?? "t"}-${Date.now().toString(36)}`);
+        return merged(s, e.message, e.text ?? "");
+      case "text":
         // The same id while the answer streams (partial), as for thinking: Paseo shows only what is new.
-        if (s.current) item({ type: "assistant_message", id: `a-${s.current}-${e.partial ? s.step : s.step++}`, text: e.answer });
+        if (s.current) item({ type: "assistant_message", id: `a-${s.current}-${e.final ? s.step++ : s.step}`, text: e.text });
         return;
       case "thinking":
-        // The same id with the text grown: Paseo shows only what is new, as one thinking row (as for pi bots).
-        if (s.current) item({ type: "reasoning", id: `r-${s.current}-${e.block}`, text: e.text });
+        // The same id with the text grown: Paseo shows only what is new, as one thinking row (as for pi bots). The
+        // block's final event repeats its text: nothing new.
+        if (s.current && !e.final) item({ type: "reasoning", id: `r-${s.current}-${e.block}`, text: e.text });
         return;
       case "tool":
         if (!s.current) return;
@@ -469,44 +551,20 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
           ...(e.phase === "running" ? { status: "running", error: null } : e.isError ? { status: "failed", error: e.output ?? "failed" } : { status: "completed", error: null }),
         } as never);
         return;
-      case "usage":
-      case "extra-usage": {
+      case "usage": {
         const l = ledger(s.bot);
+        const u = e.usage;
+        if (u.rateLimits) return void l.limits(u.rateLimits as never);
         // A compaction with no known price still counts its tokens.
-        const usage = e.type === "usage" ? l.run(s.id, e.usage) : l.extra(s.id, e.tokens, e.costUsd ?? 0);
+        const usage = u.kind === "compaction" ? l.extra(s.id, u.raw as never, u.costUsd ?? 0) : l.run(s.id, u.raw as never);
         emit({ type: "session.usage", sessionId: s.id, ...(s.current ? { turnId: s.current } : {}), usage });
         return;
       }
-      case "merged":
-        // Answered inside the turn that was running: its own turn ends with it.
-        s.stopping.delete(e.id);
-        if (s.undelivered.delete(e.id)) {
-          // Given up, then taken into the running turn after all: its notice goes; that turn's end clears the error.
-          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", dismissed: true } });
-          return;
-        }
-        if (s.steered.delete(e.id)) return;
-        // Sent before this session (kept in the inbox through a daemon restart): its row was never shown here.
-        if (!s.waiting.includes(e.id)) return void submitted(e.text, undefined, e.id, e.id);
-        s.waiting = s.waiting.filter((id) => id !== e.id);
-        emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "completed" });
-        return;
-      case "undelivered":
-        s.stopping.delete(e.id);
-        s.undelivered.add(e.id);
-        if (s.steered.delete(e.id)) {
-          emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", description: `${e.reason}.` } });
-          return;
-        }
-        if (!s.waiting.includes(e.id)) return;
-        s.waiting = s.waiting.filter((id) => id !== e.id);
-        emit({ type: "session.turn", sessionId: s.id, turnId: e.id, state: "failed", error: { message: `Not delivered: ${e.reason}.` } });
-        emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${e.id}`, severity: "error", title: "Message not delivered", description: `${e.reason}.` } });
-        return;
-      case "blocked":
+      case "session":
+        if (e.state !== "blocked") return;
         // A card, not a notice: Paseo marks the chat for attention and pushes, as for a pi bot's permission request.
         unblock(s);
-        s.blocked = `blocked-${e.since}`;
+        s.blocked = `blocked-${e.since ?? Date.now()}`;
         emit({
           type: "session.permission",
           sessionId: s.id,
@@ -540,34 +598,91 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
           },
         });
         return;
-      case "rate-limits":
-        ledger(s.bot).limits(e.rateLimits);
-        return;
-      case "permission-done":
+      case "permission.done":
         if (s.asks.delete(e.id)) emit({ type: "session.permission_resolved", sessionId: s.id, permissionId: e.id });
         return;
-      case "warning":
+      case "notice":
         item({ type: "notification", id: `w-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, level: "error", message: e.text });
         return;
-      case "complete":
+      case "turn.end":
         if (!s.current) return;
-        // Only an interrupt is a cancel: a refusal or an API error (retries exhausted, the context limit) failed, with why.
-        if (e.reason === "refusal" || e.reason === "error")
-          emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: "failed", error: { message: turnError(e.reason, e.detail) } });
-        else emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: e.aborted ? "canceled" : "completed" });
-        s.current = null;
-        return;
-      case "session":
-        // A new TUI said hello (the old one crashed, or its tab closed and started again): the turn it ran is over,
-        // and no turn.complete will come for it. As pi's process exit: that turn failed.
-        if (!s.current) return;
-        emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: "failed", error: { message: "Claude Code restarted during this turn." } });
+        if (e.reason === "refused") emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: "failed", error: { message: turnError("refusal", e.detail) } });
+        else if (e.reason === "error")
+          // As pi's process exit when Claude Code's session went; else an API error (retries exhausted, the context limit), with why.
+          emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: "failed", error: { message: endError(e) } });
+        // Only an interrupt is a cancel.
+        else emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: e.reason === "stopped" ? "canceled" : "completed" });
         s.current = null;
         return;
     }
   }
 
+  /**
+   * A prompt the TUI submitted itself: Claude Code's notice that a background task ended is no message of the person's, a row for the task.
+   * `sentAs`: the inbox item's id when it was one Paseo sent before this session (a daemon restart): its clientMessageId.
+   */
+  function submittedRow(s: Session, raw: string, engineOwn: boolean, id: string, sentAs?: string) {
+    const text = plainPrompt(raw);
+    const notice = parseTaskNotification(text) ?? (engineOwn ? { taskId: null, toolUseId: null, status: null, summary: text.slice(0, 300) || null, outputFile: null } : null);
+    const it: TimelineItem = notice ? taskNotificationItem(notice, id) : { type: "user_message", id: `u-${id}`, text, ...(sentAs ? { clientMessageId: sentAs } : {}), revertToken: { turn: id } };
+    emit({ type: "timeline.item", sessionId: s.id, item: it, timestamp: new Date().toISOString() });
+  }
+
+  /** A message answered inside a turn that was running, or logged with no turn of its own: its own turn ends with it. */
+  function merged(s: Session, id: string, text: string) {
+    unblock(s);
+    s.stopping.delete(id);
+    if (s.undelivered.delete(id)) {
+      // Given up, then taken into the running turn after all: its notice goes; that turn's end clears the error.
+      emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", dismissed: true } });
+      return;
+    }
+    if (s.steered.delete(id)) return;
+    // Sent before this session (kept in the inbox through a daemon restart): its row was never shown here.
+    if (!s.waiting.includes(id)) return void submittedRow(s, text, false, id, id);
+    s.waiting = s.waiting.filter((w) => w !== id);
+    emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "completed" });
+  }
+
+  /** A message the engine never took: its turn failed, with why. */
+  function undelivered(s: Session, id: string, reason: string) {
+    unblock(s);
+    s.stopping.delete(id);
+    s.undelivered.add(id);
+    if (s.steered.delete(id)) {
+      emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", description: `${reason}.` } });
+      return;
+    }
+    if (!s.waiting.includes(id)) return;
+    s.waiting = s.waiting.filter((w) => w !== id);
+    emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "failed", error: { message: `Not delivered: ${reason}.` } });
+    emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", description: `${reason}.` } });
+  }
+
+  /**
+   * Hands a message to the bot's engine (contract send). Its turn's start and its steps come as engine events; what
+   * comes only as the send's answer: taken with no turn of its own (logged before, or merged as no turn ran), or never.
+   */
+  function deliver(s: Session, text: string, id: string) {
+    const b = bridgeFor(s.bot, s.engine);
+    b.session.send({ id, parts: [{ type: "text", text }] }).then(
+      (a: EngineAccepted) => {
+        const now = sessions.get(s.id);
+        if (a.accepted === "before" && now) merged(now, id, "");
+      },
+      (error: unknown) => {
+        const now = sessions.get(s.id);
+        if (now && error instanceof EngineError && error.kind === "undelivered") undelivered(now, id, error.message);
+        else if (now && !closed) warn(`cc ${s.bot}: ${(error as Error).message}`);
+      },
+    );
+  }
+
   async function open(input: Extract<ProviderInput, { type: "session.open" }>) {
+    // A throwaway session (Paseo's side agents: a workspace's title and branch name, a commit message) would be typed
+    // into the bot's one Claude Code conversation: kept in its memory, and queued with the bot's own turns (a
+    // scheduled run's). Refused, Paseo tries its next provider for it.
+    if (input.config.persist === false) throw new Error("A Claude Code bot keeps one conversation: it takes no throwaway sessions (titles, branch names).");
     const { bot, profileDir } = resolveBot(input.config.cwd, deps.botsRoot, deps.optchatHome);
     const env = { ...process.env, ...input.config.env };
     const engine = await engineFor(bot, profileDir, env, input.config.cwd);
@@ -590,10 +705,9 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       asks: new Set(),
       commands: "",
       hidden: hiddenOf(input.persistence),
-      stop: () => {},
     };
-    s.stop = engine.onEvent((e) => onEngine(s, e));
     sessions.set(s.id, s);
+    bridgeFor(bot, engine);
     own(s);
     emit({
       type: "session.opened",
@@ -666,16 +780,16 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       if (!active) return fail("No turn is running to steer into.");
       own(s);
       emit({ type: "timeline.item", sessionId: s.id, item: { type: "user_message", id: `u-${turnId}`, text: display, clientMessageId: turnId, revertToken: { turn: turnId } } });
-      s.engine.enqueue(text, turnId);
       s.steered.add(turnId);
+      deliver(s, text, turnId);
       emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "steer", turnId: active } });
       void startTui(s);
       return;
     }
     own(s);
     emit({ type: "timeline.item", sessionId: s.id, item: { type: "user_message", id: `u-${turnId}`, text: display, clientMessageId: turnId, revertToken: { turn: turnId } } });
-    s.engine.enqueue(text, turnId);
     s.waiting.push(turnId);
+    deliver(s, text, turnId);
     emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "turn", turnId } });
     emit({ type: "session.turn", sessionId: s.id, turnId, state: "started" });
     void startTui(s);
@@ -751,7 +865,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
           for (const id of s.waiting) {
             const text = s.engine.itemText(id);
             if (text !== undefined && isBotTraffic(text)) kept.push(id);
-            else if (s.engine.cancel(id) || text === undefined) emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "canceled" });
+            else if (bridgeFor(s.bot, s.engine).session.cancel(id) || text === undefined) emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "canceled" });
             else {
               kept.push(id);
               s.stopping.add(id);
@@ -766,9 +880,15 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       case "session.close": {
         const s = sessions.get(input.sessionId);
         if (s) {
-          s.stop();
           sessions.delete(s.id);
-          if (owner.get(s.bot) === s.id) owner.delete(s.bot);
+          // The bot's other chat opened last shows its turns from now (a side agent's chat closed, the bot's own stays).
+          if (owner.get(s.bot) === s.id) {
+            const next = [...sessions.values()].filter((o) => o.bot === s.bot).at(-1);
+            if (next) owner.set(s.bot, next.id);
+            else owner.delete(s.bot);
+          }
+          // No chat of the bot left: nothing reads its engine's events here.
+          if (![...sessions.values()].some((o) => o.bot === s.bot)) closeBridge(s.bot);
         }
         emit({ type: "session.closed", sessionId: input.sessionId });
         emit({ type: "request.completed", requestId: input.requestId });
@@ -793,7 +913,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     },
     async close() {
       closed = true;
-      for (const s of sessions.values()) s.stop();
+      for (const bot of [...bridges.keys()]) closeBridge(bot);
       sessions.clear();
       listeners.clear();
     },

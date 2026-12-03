@@ -1322,6 +1322,39 @@ test("sends new-agent run options when creating schedules", async () => {
   });
 });
 
+test("schedule run-once waits for the run to end instead of timing out after 60 s", async () => {
+  vi.useFakeTimers();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  let settled: string | null = null;
+  const run = client.scheduleRunOnce({ id: "schedule-1", requestId: "run-1" }).then(
+    () => (settled = "resolved"),
+    (error: Error) => (settled = error.message),
+  );
+  await vi.advanceTimersByTimeAsync(5 * 60_000);
+  expect(settled).toBeNull();
+
+  mock.triggerMessage(
+    wrapSessionMessage({
+      type: "schedule/run-once/response",
+      payload: { requestId: "run-1", schedule: null, error: null },
+    }),
+  );
+  await run;
+  expect(settled).toBe("resolved");
+});
+
 test("sends new-agent run options when updating schedules", async () => {
   const logger = createMockLogger();
   const mock = createMockTransport();

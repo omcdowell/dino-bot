@@ -619,6 +619,7 @@ export class PluginService {
           label: source.label,
           icon: source.icon,
           fallbackFor: source.fallbackFor,
+          refresh: source.refresh,
           discover: async (scope) => {
             const result = await this.runtime.discoverUsage(pluginId, source.id, scope);
             if (!Array.isArray(result))

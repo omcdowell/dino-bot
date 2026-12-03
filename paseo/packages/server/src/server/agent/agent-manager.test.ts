@@ -3773,6 +3773,40 @@ test("createAgent reports available providers when selected provider is unavaila
   );
 });
 
+test("an unavailable provider's own reason is the error; without one, the CLI hint", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const reason = "Antigravity (agy) is not installed on this computer.";
+  class ReasonClient extends TestAgentClient {
+    override async isAvailable(): Promise<boolean> {
+      return false;
+    }
+    async unavailableReason(): Promise<string | null> {
+      return reason;
+    }
+  }
+  class SilentClient extends TestAgentClient {
+    override async isAvailable(): Promise<boolean> {
+      return false;
+    }
+  }
+  const manager = new AgentManager({
+    clients: { codex: new ReasonClient(), opencode: new SilentClient(), claude: new TestAgentClient() },
+    registry: storage,
+    logger,
+  });
+
+  await expect(
+    manager.listDraftCommands({ provider: "codex", cwd: workdir, model: "m" }),
+  ).rejects.toThrow(reason);
+  await expect(
+    manager.listDraftCommands({ provider: "opencode", cwd: workdir, model: "m" }),
+  ).rejects.toThrow("Provider 'opencode' is not available. Please ensure the CLI is installed.");
+  await expect(
+    manager.createAgent({ provider: "codex", cwd: workdir }, undefined, { workspaceId: undefined }),
+  ).rejects.toThrow(`Provider 'codex' is not available. Reason: ${reason}.`);
+});
+
 test("createAgent rejects a disabled provider without creating a session", async () => {
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-test-"));
   const storagePath = join(workdir, "agents");

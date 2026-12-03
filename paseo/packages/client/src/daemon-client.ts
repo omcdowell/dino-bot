@@ -7117,6 +7117,9 @@ export class DaemonClient {
         scheduleId: options.id,
       },
       responseType: "schedule/run-once/response",
+      // The daemon answers when the run ends, which takes as long as the agent's turn. A started
+      // run is not a failed request: wait for the answer (a lost connection still rejects).
+      timeout: 0,
     });
   }
 

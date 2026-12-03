@@ -11,6 +11,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, Modal, TextInput, useToast } from "@getpaseo/plugin/client/react-native";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { ActivityIndicator, Image, Platform, Pressable, Text, View } from "react-native";
+import { engineOfProvider } from "../shared/engines";
 import { BOT_TEMPLATES, agentsMdFor, suggestedTemplate, type TemplateId } from "../shared/templates";
 import {
   botsAgentsMdRpc,
@@ -19,6 +20,8 @@ import {
   botsDeleteRpc,
   botsSetCompactorRpc,
   botsUpdateRpc,
+  botsChatRpc,
+  botsSetChatRpc,
   roomsCreateRpc,
   roomsRenameRpc,
   type Compactor,
@@ -34,7 +37,7 @@ import { avatarFor, toGroup } from "./group-data";
 import { avatarStack } from "./group-format";
 import type { RoomSummary } from "./group-types";
 import type { ArchivedItem } from "./manage-format";
-import { BOT_ENGINES, leadHint, newBotChat, toggleLead, toggleMember, type BotEngine } from "./manage-format";
+import { BOT_ENGINES, chatPick, chatPickChanged, leadHint, newBotChat, sheetChat, toggleLead, toggleMember, type BotEngine } from "./manage-format";
 import type { HostExtras } from "./manage-data";
 import { accentFill, accentOn, accentText } from "./accent";
 import { AVATAR_PACK, type AvatarJson } from "../shared/avatar";
@@ -189,6 +192,74 @@ function CompactorField({
           : "Writes this bot's memory summaries. Update the Paseo app to change it here."}
       </Text>
     </View>
+  );
+}
+
+/**
+ * The chat's engine (chips from the engine table, shared/engines.ts) and its model + thinking (the app's own picker,
+ * listing what the engine's provider offers: for Antigravity, `agy models`). Server-driven: a new engine shows in any
+ * app that has the picker.
+ */
+function ChatModelField({
+  c,
+  extras,
+  serverId,
+  engine,
+  model,
+  onEngine,
+  onModel,
+}: {
+  c: Colors;
+  extras: HostExtras;
+  serverId: string;
+  engine: BotEngine;
+  model: { modelId: string; thinkingId: string | null } | null;
+  onEngine(engine: BotEngine): void;
+  onModel(model: { modelId: string; thinkingId: string | null }): void;
+}) {
+  const Picker = extras.ModelPickerField;
+  if (!Picker) return null;
+  return (
+    <>
+      <View testID="bots-sheet-engines" style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginBottom: 8 }}>
+        {BOT_ENGINES.map((e) => {
+          const on = e.provider === engine;
+          return (
+            <Pressable
+              key={e.provider}
+              accessibilityRole="button"
+              accessibilityState={{ selected: on }}
+              testID={`bots-sheet-engine-${e.provider}`}
+              onPress={() => {
+                if (!on) onEngine(e.provider);
+              }}
+              style={{
+                paddingHorizontal: 14,
+                paddingVertical: 8,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: on ? accentFill(c) : c.border,
+                backgroundColor: on ? accentFill(c) : c.surface2,
+              }}
+            >
+              <Text style={{ fontSize: 15, fontWeight: on ? "600" : "400", color: on ? accentOn(c) : c.foreground }}>{e.label}</Text>
+            </Pressable>
+          );
+        })}
+      </View>
+      <View style={{ backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 }}>
+        <Picker
+          key={engine}
+          serverId={serverId}
+          provider={engine}
+          modelId={model?.modelId ?? ""}
+          thinkingId={model?.thinkingId ?? null}
+          thinkingLabel="Thinking"
+          testID="bots-sheet-model-picker"
+          onChange={(next) => onModel(next)}
+        />
+      </View>
+    </>
   );
 }
 
@@ -369,6 +440,10 @@ export function BotSheet({
   const [loadedRunner, setLoadedRunner] = useState<{ runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null } | null>(null);
   const create = useRpc(botsCreateRpc);
   const update = useRpc(botsUpdateRpc);
+  const loadChat = useRpc(botsChatRpc);
+  const setChat = useRpc(botsSetChatRpc);
+  // Edited bot: its saved chat (.bot.json `chat`); undefined while loading or on a host without bots.chat.
+  const [savedChat, setSavedChat] = useState<{ provider: string; thinkingOptionId?: string } | null | undefined>(undefined);
   const [name, setName] = useState("");
   const [avatar, setAvatar] = useState<string | null>(null);
   const [agents, setAgents] = useState("");
@@ -412,8 +487,20 @@ export function BotSheet({
     setLoadedCompactor(null);
     setRunner(null);
     setLoadedRunner(null);
+    setSavedChat(undefined);
     if (!bot) return;
     let live = true;
+    loadChat({ botId: bot.id })
+      .then(({ chat }) => {
+        if (!live) return;
+        setSavedChat(chat);
+        const pick = chatPick(chat);
+        if (pick) {
+          setChatEngine(pick.engine);
+          setChatModel(pick.model.modelId ? pick.model : null);
+        }
+      })
+      .catch(() => {});
     // The host's avatar.json (to start the designer from it, and so the next save's revision goes above it).
     avatarApi
       .get({ botId: bot.id })
@@ -450,8 +537,9 @@ export function BotSheet({
   const runnerDirty = !!runner && !!loadedRunner && runner !== loadedRunner.runner;
   const compactorDirty =
     (!!compactor && !!loadedCompactor && compactorLabel(compactor) !== compactorLabel(loadedCompactor)) || runnerDirty;
+  const chatDirty = !!bot && savedChat !== undefined && chatPickChanged(savedChat, chatEngine, chatModel);
   const dirty =
-    !!avatar || !!designed || (bot ? name.trim() !== bot.name || agentsDirty || compactorDirty : name.trim().length > 0);
+    !!avatar || !!designed || (bot ? name.trim() !== bot.name || agentsDirty || compactorDirty || chatDirty : name.trim().length > 0);
   const pick = async () => {
     if (!extras.pickImage) return;
     try {
@@ -476,7 +564,9 @@ export function BotSheet({
           ...(avatar ? { avatar } : {}),
         });
         if (compactorDirty && compactor) await saveCompactor({ botId: bot.id, compactor, ...(runnerDirty && runner ? { runner } : {}) });
-        toast.show(`${name.trim()} saved`, { variant: "success" });
+        const chat = chatDirty ? sheetChat(chatEngine, chatModel) : undefined;
+        if (chat) await setChat({ botId: bot.id, chat });
+        toast.show(chat ? `${name.trim()} saved. A new chat starts on the new model.` : `${name.trim()} saved`, { variant: "success" });
       } else {
         // Empty AGENTS.md: the host builds it from template + purpose (and adds the bot-dm block).
         const chat = newBotChat(chatEngine, chatModel);
@@ -608,46 +698,18 @@ export function BotSheet({
             {extras.ModelPickerField ? (
               <>
                 <Label c={c}>Model</Label>
-                <View testID="bots-sheet-engines" style={{ flexDirection: "row", gap: 8, marginBottom: 8 }}>
-                  {BOT_ENGINES.map((e) => {
-                    const on = e.provider === chatEngine;
-                    return (
-                      <Pressable
-                        key={e.provider}
-                        accessibilityRole="button"
-                        accessibilityState={{ selected: on }}
-                        testID={`bots-sheet-engine-${e.provider}`}
-                        onPress={() => {
-                          if (on) return;
-                          setChatEngine(e.provider);
-                          setChatModel(null);
-                        }}
-                        style={{
-                          paddingHorizontal: 14,
-                          paddingVertical: 8,
-                          borderRadius: 999,
-                          borderWidth: 1,
-                          borderColor: on ? accentFill(c) : c.border,
-                          backgroundColor: on ? accentFill(c) : c.surface2,
-                        }}
-                      >
-                        <Text style={{ fontSize: 15, fontWeight: on ? "600" : "400", color: on ? accentOn(c) : c.foreground }}>{e.label}</Text>
-                      </Pressable>
-                    );
-                  })}
-                </View>
-                <View style={{ backgroundColor: c.surface2, borderWidth: 1, borderColor: c.border, borderRadius: 14, paddingHorizontal: 12, paddingVertical: 6 }}>
-                  <extras.ModelPickerField
-                    key={chatEngine}
-                    serverId={serverId}
-                    provider={chatEngine}
-                    modelId={chatModel?.modelId ?? ""}
-                    thinkingId={chatModel?.thinkingId ?? null}
-                    thinkingLabel="Thinking"
-                    testID="bots-sheet-model-picker"
-                    onChange={(next) => setChatModel(next)}
-                  />
-                </View>
+                <ChatModelField
+                  c={c}
+                  extras={extras}
+                  serverId={serverId}
+                  engine={chatEngine}
+                  model={chatModel}
+                  onEngine={(e) => {
+                    setChatEngine(e);
+                    setChatModel(null);
+                  }}
+                  onModel={setChatModel}
+                />
                 <Text style={{ marginTop: 8, fontSize: 13, color: c.foregroundMuted }}>
                   {chatModel ? "Change it later from the chat's model menu." : "Not chosen: your default bot model."}
                 </Text>
@@ -715,7 +777,40 @@ export function BotSheet({
         )}
         </>
         ) : null}
-        {bot ? (
+        {bot && savedChat !== undefined && extras.ModelPickerField ? (
+          <View testID="bots-sheet-chat">
+            <Label
+              c={c}
+              right={chatDirty ? <Text style={{ fontSize: 13, fontWeight: "600", color: c.statusWarning }}>● Unsaved changes</Text> : null}
+            >
+              Engine and model
+            </Label>
+            <ChatModelField
+              c={c}
+              extras={extras}
+              serverId={serverId}
+              engine={chatEngine}
+              model={chatModel}
+              onEngine={(e) => {
+                setChatEngine(e);
+                setChatModel(null);
+              }}
+              onModel={setChatModel}
+            />
+            <Text style={{ marginTop: 8, fontSize: 13, color: c.foregroundMuted }}>
+              {chatDirty
+                ? "Saving starts a new chat on this engine. Memory carries over."
+                : savedChat
+                  ? "What this bot's chats run on."
+                  : "Not chosen: your default bot model."}
+            </Text>
+          </View>
+        ) : null}
+        {bot && savedChat !== undefined && engineOfProvider(chatEngine)?.id === "antigravity" ? (
+          <Text testID="bots-sheet-agy-summaries" style={{ marginTop: 14, fontSize: 13, color: c.foregroundMuted }}>
+            Memory summaries run on this bot's Antigravity model (agy -p).
+          </Text>
+        ) : bot ? (
           <CompactorField
             c={c}
             serverId={serverId}

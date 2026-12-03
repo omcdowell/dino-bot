@@ -24,6 +24,7 @@ import {
 } from "../shared/manage";
 import { BOT_ID_RE } from "../shared/rooms/schema";
 import { agentsMdFor } from "../shared/templates";
+import { engineOfProvider, readChatSetting, runnableProvider, writeChatSetting, type ChatRun } from "../shared/engines";
 import { readSettingsAt, type HostModels, type ModelPick } from "./settings";
 import { parseRunner, resolveRunner, type CompactorRunner } from "./cc/compactor-runner";
 import { ccCompactorPick } from "./cc/setup-models";
@@ -221,7 +222,7 @@ export function piSignIns(piAgentDir: string): string[] {
 }
 
 export function signInCompactor(input: { chatProvider?: string | null; piSignIns: readonly string[] }): CompactorChoice | null {
-  const cc = !!input.chatProvider && (input.chatProvider === "optchat-cc" || input.chatProvider.startsWith("optchat-cc/"));
+  const cc = engineOfProvider(input.chatProvider)?.id === "claude-code";
   if (cc || input.piSignIns.includes("anthropic")) return { ...CLAUDE_COMPACTOR };
   if (input.piSignIns.includes("openai-codex")) return { ...CHATGPT_COMPACTOR };
   return null;
@@ -356,10 +357,10 @@ export class BotFiles {
 
   /** The host's compactor (setup), else the sign-in default for this bot (signInCompactor), else pi-optchat's own. */
   private async hostCompactor(botId: string): Promise<CompactorChoice> {
-    const chat = (await this.readMeta(botId)).chat as { provider?: unknown } | undefined;
+    const chat = readChatSetting((await this.readMeta(botId)).chat);
     return (
       choiceOf(readSettingsAt(this.root).models.compaction) ??
-      signInCompactor({ chatProvider: typeof chat?.provider === "string" ? chat.provider : null, piSignIns: piSignIns(this.piAgentDir) }) ?? { ...DEFAULT_COMPACTOR }
+      signInCompactor({ chatProvider: chat?.provider ?? null, piSignIns: piSignIns(this.piAgentDir) }) ?? { ...DEFAULT_COMPACTOR }
     );
   }
 
@@ -413,6 +414,29 @@ export class BotFiles {
     } catch {
       return {};
     }
+  }
+
+  /** The bot's chat setting (.bot.json `chat`) as the run it names; null when none can run (the host's bot model). */
+  async chat(botId: string): Promise<ChatRun | null> {
+    const dir = this.botDir(botId);
+    if (!existsSync(join(dir, PROFILE_FILE))) throw new ManageError(`Unknown bot: ${botId}`);
+    return readChatSetting((await this.readMeta(botId)).chat);
+  }
+
+  /**
+   * Writes the bot's chat setting; the one it replaces stays as `chatBefore` (the rollback: put it back as `chat`).
+   * Resolves whether the run changed (engine, model or thinking).
+   */
+  async setChat(botId: string, run: ChatRun): Promise<boolean> {
+    if (!runnableProvider(run.provider)) throw new ManageError(`No engine runs ${run.provider}`);
+    const dir = this.botDir(botId);
+    if (!existsSync(join(dir, PROFILE_FILE))) throw new ManageError(`Unknown bot: ${botId}`);
+    const meta = await this.readMeta(botId);
+    const before = readChatSetting(meta.chat);
+    const same = before?.provider === run.provider && (before?.thinkingOptionId ?? "") === (run.thinkingOptionId ?? "");
+    if (same) return false;
+    await this.updateMeta(botId, { chat: writeChatSetting(run), ...(meta.chat ? { chatBefore: meta.chat } : {}) });
+    return true;
   }
 
   /** Merges `patch` into `.bot.json`, keeping every other key; the old file goes to `.bot.json.bak`. */
@@ -541,9 +565,8 @@ export class BotFiles {
       }
     }
     const avatar = designed ? designed.rendered.pngs[AVATAR_PNG_SIZE] : input.avatar ? decodePng(input.avatar) : null;
-    // OptChat on pi (optchat/<model>) or on Claude Code (optchat-cc, optchat-cc/<model>: server/cc/provider.ts).
-    const chatOk = (p: string) => p.startsWith("optchat/") || p === "optchat-cc" || p.startsWith("optchat-cc/");
-    if (input.chat && !chatOk(input.chat.provider)) throw new ManageError("Pick an OptChat model.");
+    // An engine of the table with a model it can run (shared/engines.ts: pi needs one, Claude Code may use its own).
+    if (input.chat && !runnableProvider(input.chat.provider)) throw new ManageError("Pick an OptChat model.");
     const body = input.agentsMd?.trim() ? input.agentsMd : agentsMdFor({ name, template: input.template, purpose: input.purpose });
     // Only the bot's own text: the bot-dm, worker, room and house rules are the "DinoBot bot" prompt section (bot-prompt.ts).
     const agentsMd = body.endsWith("\n") ? body : `${body}\n`;
@@ -565,7 +588,8 @@ export class BotFiles {
         order: 10,
         icon: "Bot",
         ...(avatar ? { avatar: "avatar.png" } : {}),
-        ...(input.chat ? { chat: { provider: input.chat.provider, ...(input.chat.thinkingOptionId ? { thinkingOptionId: input.chat.thinkingOptionId } : {}) } } : {}),
+        // `chat.engine` and its model, with the older `chat.provider` kept beside them for a rollback.
+        ...(input.chat ? { chat: writeChatSetting(input.chat) } : {}),
       })}\n`,
       0o664,
     );

@@ -620,3 +620,33 @@ test("a fallback source's card is listed only when the source it stands in for h
   signedIn = false;
   expect((await registry.listReports()).map((entry) => entry.id)).toEqual(["optchat-cc:bot"]);
 });
+
+test("a manual source is fetched only on an explicit refresh, and its result is kept until the next", async () => {
+  let now = 0;
+  let fetches = 0;
+  const registry = new UsageSourceRegistry(() => now);
+  registry.register({
+    ...source({
+      id: "quota",
+      discover: async () => [{ key: "me", input: {} }],
+      fetch: async () => {
+        fetches++;
+        return { status: "available", windows: [{ id: "wk", label: `fetch ${fetches}`, usedPct: 10, remainingPct: 90, resetsAt: null }] };
+      },
+    }),
+    refresh: "manual",
+  });
+  const first = await registry.listReports();
+  expect(fetches).toBe(0);
+  expect(first[0]?.report).toMatchObject({ status: "unavailable", problem: { kind: "no_quota" } });
+  const refreshed = await registry.listReports({ forceRefresh: true });
+  expect(fetches).toBe(1);
+  expect(refreshed[0]?.report.status).toBe("available");
+  // Hours later, a list (a poll, a reopened card) shows the same result and fetches nothing.
+  now = 10 * 3_600_000;
+  const later = await registry.listReports();
+  expect(fetches).toBe(1);
+  expect(later[0]).toEqual(refreshed[0]);
+  await registry.listReports({ reportIds: ["quota:me"], forceRefresh: true });
+  expect(fetches).toBe(2);
+});

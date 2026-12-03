@@ -45,7 +45,7 @@ export interface HistoryReloadDeps {
   warn?: (s: string) => void;
 }
 
-/** Reloads a new Claude Code chat when its bot's profile has a log; resolves true when a reload ran and worked. */
+/** Reloads a new Claude Code or Antigravity chat when its bot's profile has a log; resolves true when a reload ran and worked. */
 export async function reloadIfHistory(cwd: string, agentId: string, deps: HistoryReloadDeps): Promise<boolean> {
   let profileDir: string;
   try {
@@ -60,6 +60,6 @@ export async function reloadIfHistory(cwd: string, agentId: string, deps: Histor
   delete env.PASEO_HOST;
   const bin = join(paseoCliDist(env), "..", "bin", "paseo");
   const r = await (deps.run ?? runFile)(process.execPath, ["--disable-warning=DEP0040", bin, "agent", "reload", agentId], env);
-  if (!r.ok) deps.warn?.(`[bots] new Claude Code chat ${agentId}: reload for its history failed: ${r.detail}`);
+  if (!r.ok) deps.warn?.(`[bots] new bot chat ${agentId}: reload for its history failed: ${r.detail}`);
   return r.ok;
 }

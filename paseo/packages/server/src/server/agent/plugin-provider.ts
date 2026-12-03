@@ -986,6 +986,11 @@ class PluginAgentClient implements AgentClient {
     return { diagnostic: status.diagnostic ?? "Provider is available" };
   }
 
+  async unavailableReason(): Promise<string | null> {
+    const status = await this.runtime.status();
+    return status.available ? null : (status.diagnostic ?? null);
+  }
+
   async listImportableSessions(
     options: ListImportableSessionsOptions = {},
   ): Promise<ImportableProviderSession[]> {

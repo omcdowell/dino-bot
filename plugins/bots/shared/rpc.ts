@@ -1,3 +1,4 @@
+import { PI_PROVIDER } from "./engines";
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
 
@@ -86,4 +87,4 @@ export const SEND_BEHAVIOR_LABEL = "paseo.send-behavior";
  */
 export const KEEP_LIVE_LABEL = "paseo.keep-live";
 /** Paseo provider id of the OptChat provider (custom provider extending pi). */
-export const OPTCHAT_PROVIDER = "optchat";
+export const OPTCHAT_PROVIDER = PI_PROVIDER;

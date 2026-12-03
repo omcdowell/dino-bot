@@ -250,7 +250,11 @@ describe("cc models: a stale list is rebuilt", () => {
     assert.ok(a?.startsWith(`${cwd} optchat-cc/claude-opus-5-5 http://127.0.0.1:9/x `));
     writeFileSync(join(cwd, ".bot.json"), JSON.stringify({ cc: { baseUrl: "http://127.0.0.1:9/y" }, chat: { provider: "optchat-cc/claude-opus-5-5" } }));
     assert.ok((await key())?.includes("http://127.0.0.1:9/y"));
+    // The key follows the run the chat setting names (shared/engines.ts readChatSetting): chat.engine as well as the
+    // older chat.provider; a setting no engine can run names none.
+    writeFileSync(join(cwd, ".bot.json"), JSON.stringify({ cc: { baseUrl: "http://127.0.0.1:9/y" }, chat: { engine: "claude-code", model: "sonnet" } }));
+    assert.ok((await key())?.includes(" optchat-cc/sonnet "));
     writeFileSync(join(cwd, ".bot.json"), JSON.stringify({ cc: { baseUrl: "http://127.0.0.1:9/y" }, chat: { provider: "pi/x" } }));
-    assert.ok((await key())?.includes(" pi/x "));
+    assert.ok((await key())?.startsWith(`${cwd}  http://127.0.0.1:9/y `));
   });
 });

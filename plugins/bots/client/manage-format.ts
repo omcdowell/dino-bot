@@ -5,6 +5,7 @@
  */
 import { botKey, groupKey, MAX_PINS, pinProblem, type HomeState } from "../shared/manage";
 import { homeOrder, mingle, type ChatRow } from "./home-format";
+import { ENGINES, engineOfProvider, providerModel } from "../shared/engines";
 
 export type PinnedItem<B, G> = { kind: "bot"; key: string; bot: B } | { kind: "group"; key: string; group: G };
 export type ArchivedItem<B, G> = PinnedItem<B, G> & { at: string };
@@ -249,15 +250,34 @@ export function isDarkSurface(color: string): boolean {
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b! < 0.5;
 }
 
-/** What a new bot's chat can run on: OptChat on pi, or on Claude Code (the app's model picker lists each one's models). */
-export const BOT_ENGINES = [
-  { provider: "optchat", label: "pi" },
-  { provider: "optchat-cc", label: "Claude Code" },
-] as const;
-export type BotEngine = (typeof BOT_ENGINES)[number]["provider"];
+/**
+ * What a new bot's chat can run on: the engine table's entries (shared/engines.ts), each by the Paseo provider its
+ * model picker lists models for.
+ */
+export const BOT_ENGINES: ReadonlyArray<{ provider: string; label: string }> = ENGINES.map((e) => ({ provider: e.provider, label: e.label }));
+export type BotEngine = string;
 
 /** The new bot's `chat` (its .bot.json): the engine and the model picked on it; undefined when none was picked. */
 export function newBotChat(provider: BotEngine, model: { modelId: string; thinkingId: string | null } | null): { provider: string; thinkingOptionId?: string } | undefined {
   if (!model?.modelId) return undefined;
   return { provider: `${provider}/${model.modelId}`, ...(model.thinkingId ? { thinkingOptionId: model.thinkingId } : {}) };
+}
+
+/** A bot's saved chat (bots.chat) as the Edit sheet's engine chip and picker value; null: none saved. */
+export function chatPick(chat: { provider: string; thinkingOptionId?: string } | null): { engine: BotEngine; model: { modelId: string; thinkingId: string | null } } | null {
+  const engine = chat ? engineOfProvider(chat.provider) : null;
+  if (!chat || !engine) return null;
+  return { engine: engine.provider, model: { modelId: providerModel(chat.provider), thinkingId: chat.thinkingOptionId ?? null } };
+}
+
+/** The Edit sheet's engine and model as a chat run: a bare engine (one that has its own default) runs with no model. */
+export function sheetChat(engine: BotEngine, model: { modelId: string; thinkingId: string | null } | null): { provider: string; thinkingOptionId?: string } | undefined {
+  return newBotChat(engine, model) ?? (ENGINES.some((e) => e.provider === engine && e.bareProvider) ? { provider: engine } : undefined);
+}
+
+/** Whether the sheet's pick differs from the saved chat. */
+export function chatPickChanged(saved: { provider: string; thinkingOptionId?: string } | null, engine: BotEngine, model: { modelId: string; thinkingId: string | null } | null): boolean {
+  const next = sheetChat(engine, model);
+  if (!next) return false;
+  return !saved || saved.provider !== next.provider || (saved.thinkingOptionId ?? "") !== (next.thinkingOptionId ?? "");
 }

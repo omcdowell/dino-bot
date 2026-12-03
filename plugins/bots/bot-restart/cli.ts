@@ -8,6 +8,7 @@ import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSyn
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import { engineOfProvider } from "../shared/engines.ts";
 
 export const USAGE = `Usage: bot-restart <action> [options]
 
@@ -61,7 +62,8 @@ type HerdrAgent = { name?: string; agent_status?: string; tab_id?: string; pane_
 /** A Claude Code TUI closed by `agents`: its herdr name and the pane it had (null: it was not running). */
 type CcClosed = { bot: string; herdr: string; tab: string | null; pane: string | null };
 
-const CC_PROVIDER = /^optchat-cc/;
+/** A Claude Code bot's chat (shared/engines.ts): its TUI runs in herdr. */
+const isCcChat = (provider: string | undefined) => engineOfProvider(provider)?.id === "claude-code";
 /** The herdr agent of a Claude Code bot's TUI: cc-<bot folder> (start-bot.sh), the folder from the agent's cwd. */
 export function ccHerdrName(a: Agent): string {
   const folder = a.cwd?.replace(/\/+$/, "").split("/").pop();
@@ -322,7 +324,7 @@ function describe(a: Action, deps: Deps): string {
     a.agents
       .map((x) => {
         const reload = `paseo agent reload ${x.shortId ?? x.id} (${x.name ?? "?"})`;
-        if (!CC_PROVIDER.test(x.provider ?? "")) return reload;
+        if (!isCcChat(x.provider)) return reload;
         const tui = herdrAgent(deps, ccHerdrName(x));
         const close = tui?.tab_id ? `herdr tab close ${tui.tab_id} (${ccHerdrName(x)}, its Claude Code TUI)` : `no ${ccHerdrName(x)} TUI running (nothing to close)`;
         return `${close}, then ${reload}`;
@@ -408,7 +410,7 @@ function act(action: Action, deps: Deps): { ok: true; before: string; cc?: CcClo
   const errors: string[] = [];
   const cc: CcClosed[] = [];
   for (const a of action.agents) {
-    if (CC_PROVIDER.test(a.provider ?? "")) {
+    if (isCcChat(a.provider)) {
       const name = ccHerdrName(a);
       const tui = herdrAgent(deps, name);
       if (tui?.tab_id) {
@@ -461,7 +463,7 @@ async function verify(action: Action, before: string, deps: Deps, cc: CcClosed[]
       }
       const now = agents(deps);
       // A Claude Code bot is listed idle (nothing woke it); a pi bot idle or running.
-      const missing = action.agents.filter((a) => !now.some((x) => x.id === a.id && (x.status === "idle" || (x.status === "running" && !CC_PROVIDER.test(a.provider ?? "")))));
+      const missing = action.agents.filter((a) => !now.some((x) => x.id === a.id && (x.status === "idle" || (x.status === "running" && !isCcChat(a.provider)))));
       // Its old TUI is gone: no herdr agent on the pane it had (a fresh TUI gets a new pane).
       const closed = cc.filter((c) => c.tab);
       const oldTui = closed.filter((c) => c.pane && herdrAgent(deps, c.herdr)?.pane_id === c.pane);

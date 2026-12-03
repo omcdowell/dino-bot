@@ -30,11 +30,13 @@ import { CC_PROVIDER, createCcProvider } from "./server/cc/provider";
 import { CcRuntimes } from "./server/cc/runtime";
 import { SdkRuntime } from "./server/cc/sdk-runtime";
 import { createCcUsageSource } from "./server/cc/usage-source";
+import { AgyHost } from "./server/agy/engine";
+import { createAgyProvider } from "./server/agy/provider";
+import { createAgyUsageSource } from "./server/agy/usage-source";
 import { BotPrompts, onPath } from "./server/bot-prompt";
 import { stripProfiles } from "./server/bot-dm-block";
 import { botEnv, loadSettings, readSettingsAt, writeRoomFullTools } from "./server/settings";
 import { isUserParty, setUserName } from "./shared/party";
-import { OPTCHAT_PROVIDER } from "./shared/rpc";
 import { PushSlotNotifier, SLOT_SENDER, TICK_MS } from "./server/push-slot-notify";
 import { httpPush } from "./server/apns-push";
 import { dmsReplyRpc, dmsSummaryRpc, dmsThreadRpc, dmsThreadsRpc } from "./shared/dm-rpc";
@@ -69,6 +71,8 @@ import {
   botsDeleteRpc,
   botsSetCompactorRpc,
   botsUpdateRpc,
+  botsChatRpc,
+  botsSetChatRpc,
   homeArchiveRpc,
   homePinRpc,
   homeStateRpc,
@@ -98,6 +102,7 @@ import {
   roomsSettingsSetRpc,
   roomsThreadRpc,
 } from "./shared/rooms/rpc";
+import { isOptChatProvider } from "./shared/engines";
 
 export default function contribute(server: PluginServerContext) {
   const root = process.env.PASEO_BOTS_ROOT ?? join(homedir(), "bots");
@@ -119,7 +124,7 @@ export default function contribute(server: PluginServerContext) {
   // Bots on Claude Code (provider optchat-cc): OptChat memory here, the TUI in herdr (server/cc/). A host with no pi
   // model chosen and a Claude plan login starts new bot chats there.
   setClaudeCodeReady(() => claudePlanReady(process.env));
-  // A new Claude Code chat for a bot with a history shows it (server/cc/history-reload.ts).
+  // A new Claude Code or Antigravity chat for a bot with a history shows it (server/cc/history-reload.ts).
   setCcChatCreated((bot, agentId) => {
     void reloadIfHistory(bot.cwd, agentId, {
       botsRoot: root,
@@ -127,7 +132,10 @@ export default function contribute(server: PluginServerContext) {
       warn: (line) => console.warn(line),
     });
   });
-  const ccHost = new CcHost(join(root, ".cc"));
+  // A bot's profile has one holder: an engine switch (Claude Code <-> Antigravity) lets the other host's idle engine go.
+  let agyHost: AgyHost | null = null;
+  const ccHost = new CcHost(join(root, ".cc"), (bot) => agyHost?.releaseIdle(bot) ?? Promise.resolve());
+  agyHost = new AgyHost(join(root, ".agy"), (bot) => ccHost.releaseIdle(bot));
   // Cache marks in the view for bots that ask (cc.viewCache / DINOBOT_CC_VIEW_CACHE=1): started on the first one; off by default.
   const viewCache = new ViewCacheShim({ stateDir: join(root, ".cc"), warn: (line) => console.warn(line) });
   const ccMods = ccModsDir(process.env);
@@ -155,6 +163,18 @@ export default function contribute(server: PluginServerContext) {
   // Plan usage cards (5-hour, weekly) for those bots, from the windows their Claude Code reports (server/cc/usage-source.ts).
   // Paseo finds them through the plugin session's usage scope (daemon: PluginAgentSession.usageSession()).
   server.registerUsageSource(createCcUsageSource({ botsRoot: root, botDir: (bot) => ccHost.botDir(bot), provider: CC_PROVIDER }));
+  // Bots on Antigravity (provider optchat-agy): OptChat memory here, turns through `agy acp` (server/agy/), the owner's
+  // own agy sign-in. The quota card refreshes only on the owner's refresh (server/agy/usage-source.ts).
+  server.registerProvider(
+    createAgyProvider({
+      host: agyHost,
+      skillsDir: pluginSkillsDirFor(ccMods),
+      botsRoot: root,
+      optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
+      warn: (message) => console.warn(message),
+    }),
+  );
+  server.registerUsageSource(createAgyUsageSource({ botsRoot: root }));
   // Project and agent lists: listed once, then followed through the daemon's lifecycle hooks with a
   // full resync every LISTS_RESYNC_MS (server/bots.ts DaemonLists). Without hooks every read lists.
   const lists = new DaemonLists();
@@ -556,6 +576,19 @@ export default function contribute(server: PluginServerContext) {
   // Compaction model (OptChat profile config.json `compactor`): the Edit sheet's model + thinking.
   server.handle(botsCompactorRpc, ({ botId }) => botFiles.compactor(botId));
   server.handle(botsSetCompactorRpc, ({ botId, compactor, runner }) => botFiles.setCompactor(botId, compactor, runner));
+  // The bot's engine and model (Edit bot): .bot.json `chat`, then a new chat on it. The engine holding the bot's
+  // profile lets it go first, and refuses while the bot is mid-turn (the setting is not written then).
+  server.handle(botsChatRpc, async ({ botId }) => ({ chat: await botFiles.chat(botId) }));
+  server.handle(botsSetChatRpc, async ({ botId, chat }, { paseo }) => {
+    const before = await botFiles.chat(botId);
+    if (before?.provider === chat.provider && (before.thinkingOptionId ?? "") === (chat.thinkingOptionId ?? "")) return { ok: true as const, agentId: null };
+    await ccHost.releaseIdle(botId);
+    await agyHost!.releaseIdle(botId);
+    await botFiles.setChat(botId, chat);
+    const result = await service.newChat(botId, sdk(paseo), { carry: false });
+    syncKeepLive(paseo, true);
+    return { ok: true as const, agentId: result.agentId };
+  });
   server.handle(botsUpdateRpc, async ({ botId, name, agentsMd, avatar, avatarJson }) => {
     if (avatar && avatarJson) throw new Error("Send a picture or a designed avatar, not both.");
     // AGENTS.md first: it is the one write that can be refused (changed on the host).
@@ -628,7 +661,7 @@ export default function contribute(server: PluginServerContext) {
   // the bots' herdr instance, so `herdr agent start` from a bot never lands in the user's herdr.
   before?.("agent.session_open", async ({ request }) => {
     const roomed = rooms.sessionOpen(request);
-    if (request.provider !== OPTCHAT_PROVIDER && request.provider !== CC_PROVIDER) return roomed;
+    if (!isOptChatProvider(request.provider)) return roomed;
     const base = roomed ?? request;
     // A bot's main chat (not a room session) also gets its "DinoBot bot" prompt section.
     const prompt = roomed ? null : botPrompts.envFor(request.cwd);
@@ -645,6 +678,7 @@ export default function contribute(server: PluginServerContext) {
 
   return () => {
     void ccHost.close();
+    void agyHost.close();
     viewCache.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);

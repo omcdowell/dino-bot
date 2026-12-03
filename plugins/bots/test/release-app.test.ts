@@ -117,7 +117,8 @@ test("create: template + purpose + chosen model, AGENTS.md without any bot-dm bl
     assert.match(md, /^# Margot\n\nWhat Margot is for: Drafts my posts\n\nMargot drafts and edits/);
     assert.doesNotMatch(md, /bot-dm/);
     const meta = JSON.parse(readFileSync(join(h.root, "margot", ".bot.json"), "utf8"));
-    assert.deepEqual(meta.chat, { provider: "optchat/openrouter/z-ai/glm-5.3", thinkingOptionId: "low" });
+    // chat.engine and its model, with the older provider beside them (a rollback reads it).
+    assert.deepEqual(meta.chat, { engine: "pi", model: "openrouter/z-ai/glm-5.3", provider: "optchat/openrouter/z-ai/glm-5.3", thinkingOptionId: "low" });
     assert.deepEqual(await botChatConfig(join(h.root, "margot")), { provider: "optchat/openrouter/z-ai/glm-5.3", thinkingOptionId: "low" });
     // Own AGENTS.md text wins over the template; the block is still added.
     await files.create({ name: "Own", agentsMd: "# Own\nMine.", template: "coder" });

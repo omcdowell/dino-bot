@@ -820,6 +820,8 @@ export interface AgentClient {
    */
   isAvailable(signal?: AbortSignal, options?: FetchCatalogOptions): Promise<boolean>;
   getDiagnostic?(): Promise<{ diagnostic: string }>;
+  /** Why the provider is unavailable, in words for the user (a plugin provider's status diagnostic); null when available. */
+  unavailableReason?(): Promise<string | null>;
   /**
    * Archive a durable native session (best-effort). Runtime release belongs to AgentSession.close().
    * Called when Paseo archives an agent so the provider's own UI reflects the same state.

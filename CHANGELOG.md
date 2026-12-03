@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.1.21
+
+### Engines
+
+- One engine setting per bot (`chat.engine` in `.bot.json`, with model and thinking level), read from one engine
+  table; the old `chat.provider` is still written, so going back to an older version keeps working.
+- Claude Code runs behind the engine contract (one session per bot, turns routed by message and turn id), with a
+  conformance suite every engine passes.
+- New engine: Antigravity (`agy acp`), with OptChat memory (view first, zoom and search as tools), summaries by
+  `agy -p`, attachments readable without asking, readable sign-in, quota and executor errors, and a quota card in
+  the Usage sheet (refreshed by hand). Edit bot picks engine, model and thinking; switching back keeps the memory.
+
+### Fixed
+
+- Claude Code bots: a turn ends in the chat that sent it. A scheduled run no longer stays "already running" when
+  Paseo's workspace-naming side agent opened after it; throwaway side sessions are refused and never typed into the
+  bot's Claude Code. `run-once` waits for a run that started.
+- Wording: `dinobot update`, the sign-in card and Settings > Providers say what Claude Code bots run on now that the
+  Agent SDK is the default; an API error with no text no longer points at the bot's terminal.
+
 ## v0.1.20
 
 ### Chat

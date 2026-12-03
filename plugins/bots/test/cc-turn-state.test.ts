@@ -109,14 +109,14 @@ describe("H4: a turn Claude Code ended on an API error or a refusal is a failure
     assert.match(turn("c1", "failed").error.message, /529 overloaded/);
   });
 
-  it("an API error with no text: failed, pointing at the bot's terminal", async () => {
+  it("an API error with no text: failed, saying so (no terminal: the SDK is the default runtime)", async () => {
     const { tui, send, turn } = await chat();
     await send("c1", "do it");
     await until(() => tui.typed.length === 1);
     await tick(20);
     await tui.end({ answered: false, reason: "error" });
     await tick(10);
-    assert.match(turn("c1", "failed").error.message, /API error.*terminal/);
+    assert.equal(turn("c1", "failed").error.message, "Claude Code stopped on an API error and gave no details.");
   });
 
   it("a refusal: failed, with the API's explanation", async () => {

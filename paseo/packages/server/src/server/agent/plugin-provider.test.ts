@@ -1269,6 +1269,9 @@ describe("plugin provider launch and status", () => {
       expect(await client.getDiagnostic!()).toEqual({
         diagnostic: "paseo-nonexistent-provider-executable not found on PATH",
       });
+      expect(await client.unavailableReason!()).toBe(
+        "paseo-nonexistent-provider-executable not found on PATH",
+      );
       expect(harness.inputs).toEqual([]);
     } finally {
       await registry.shutdown();

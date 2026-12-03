@@ -128,7 +128,7 @@ test("setup.apply with Claude Code picks: bots chat on optchat-cc, compaction ru
     const r = await ob.apply({ models });
     assert.ok(r.ok);
     assert.deepEqual(read(join(root, ".settings.json")).models, models);
-    assert.deepEqual(read(join(root, "juniper", ".bot.json")).chat, { provider: "optchat-cc/opus", thinkingOptionId: "high", setup: true });
+    assert.deepEqual(read(join(root, "juniper", ".bot.json")).chat, { engine: "claude-code", model: "opus", provider: "optchat-cc/opus", thinkingOptionId: "high", setup: true });
     const cfg = read(join(optchat, "profiles", "juniper", "config.json"));
     assert.deepEqual(cfg.compactor, { provider: "anthropic", model: "claude-sonnet", thinking: "medium" });
     assert.deepEqual(cfg.subagent, { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" });
