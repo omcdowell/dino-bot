@@ -11,15 +11,13 @@
  */
 import { closeSync, mkdirSync, openSync, readSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import type { MemoryHost } from "./memory-host";
 
 /**
- * What a delivery that sees its own acks tells the engine (the SDK runtime, sdk-runtime.ts):
- * - ack: Claude Code took the item with this id (its message's command_lifecycle `started`); `into`: into a turn
- *   already running (it started none);
+ * What the SDK runtime (sdk-runtime.ts) tells the engine besides its own inbox work (attach):
  * - permission: a tool call waits for the owner's answer (canUseTool); permission-done: answered or gone.
  */
 export type CcDeliveryEvent =
-  | { type: "ack"; id: string; into: boolean }
   | { type: "permission"; id: string; tool: string; input: Record<string, unknown>; title?: string; description?: string }
   | { type: "permission-done"; id: string }
   /** The plan's windows as the API reported them (rate_limit_event); percentUsed 0-100. */
@@ -35,13 +33,20 @@ export interface CcDelivery {
    * SDK runtime sends it as a user message instead (`id`: the item's, its ack names it).
    */
   prompt(text: string, id?: string): Promise<{ ok: true } | { ok: false; code: string; message?: string }>;
-  /**
-   * A delivery that reports acks by the item's id (the SDK runtime): the engine takes them from here, not from the
-   * inbox mod's prompt.submit text. Absent for the TUI.
-   */
+  /** The SDK runtime's permission requests and rate limits. Absent for the TUI. */
   subscribe?(listener: (e: CcDeliveryEvent) => void): () => void;
-  /** Whether acks come by id from subscribe now (the bot runs on the SDK runtime); absent or false: the TUI's ways. */
+  /**
+   * The SDK runtime takes the bot's inbox over (sdk-runtime.ts): it sends each item itself, once, and reports its
+   * ack by id, its fold into a running turn, or its drop as the engine's events. Absent for the TUI. -> detach.
+   */
+  attach?(host: MemoryHost): () => void;
+  /**
+   * Whether the bot's delivery is the SDK runtime's now (attach): the engine's pump then only asks it to send what it
+   * can (flush), with no typing, ack deadline or retype. Absent or false: the TUI's ways.
+   */
   selfAck?(): boolean;
+  /** Sends the next item if it can now (SDK runtime). */
+  flush?(): Promise<void>;
   /** Starts OptChat's compaction after a turn (the SDK runtime: a /compact message); absent: the trigger mod does it. */
   startCompaction?(): Promise<void>;
   /** Clears the composer of a text typed there and not submitted (before it is typed again). */

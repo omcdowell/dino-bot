@@ -228,7 +228,50 @@ paseo plugin reload bots
 
 ### Engine parity (pi and Claude Code)
 
-Both engines run a turn through one module, `optchat/src/turn.ts` (open, between turns, log, end, close). `test/engines.test.ts` runs one scenario suite on both: message, stream, tool, stop, steer, crash, error, room talk, compaction, usage, images, guard. A feature merges when it passes the suite on both engines, or joins `CC_UNSUPPORTED` in that file with a one-line reason. A listed scenario must still fail on Claude Code, so the list shrinks when Claude Code gains it.
+Every new provider implements the engine contract (`server/engine/contract.ts`) and passes the conformance suite, `test/engine-contract.test.ts`. pi is the one exception: it stays on Paseo's own pi provider, which the suite checks through `test/pi-bench.ts` against `PI_CAPS`.
+
+Both engines run a turn through one module, `optchat/src/turn.ts` (open, between turns, log, end, close). `test/engines.test.ts` runs one scenario suite on both: message, stream, tool, stop, steer, crash, error, room talk, compaction, usage, images, guard. A feature merges when it passes the suite on both engines, or names the capability it needs in `NEEDS` in that file: a scenario runs on an engine whose caps (`PARITY_CAPS`: the engine table's, plus whether its log has a stop line and a failed call) have it, and must still fail on one that lacks it, so a stale flag shows.
+
+## Bot schedules (in-service scheduler)
+
+The plugin runs bot schedules itself, the same way on Linux and macOS: no systemd timers or
+launchd jobs. A schedule is a command run on a calendar or interval, one JSON file per schedule in
+`DINOBOT_HOME/data/schedules/<name>.json`:
+
+```json
+{ "name": "daily-standup", "calendar": ["Mon..Fri *-*-* 06:00:00 Europe/London"],
+  "command": ["./standup.sh"], "cwd": "/path/to/bot", "timeoutSec": 1800, "catchUp": "one" }
+```
+
+- `calendar` takes systemd's `OnCalendar=` forms (weekdays, dates, ranges, steps, a time zone),
+  or use `"every": "15min"` instead.
+- `timeoutSec` is a hard limit per run (30 min by default). A run past it gets SIGTERM, then
+  SIGKILL 10 s later, and the owner gets one DM saying it was stopped.
+- `catchUp`: `"one"` runs a missed slot once when the daemon is back (like `Persistent=true`),
+  `"skip"` drops it. `catchUpWithinSec` drops slots older than that.
+- A run never overlaps itself: a slot that comes while the last run is still going is recorded as
+  skipped. A run left over from before a daemon restart is adopted, not started again.
+- One DM per failed, stopped or lost run (to `notify`, else the coordinator), from
+  `worker:bot-schedule.<name>`. Successful runs are silent. Output goes to
+  `DINOBOT_HOME/logs/schedules/<name>.log`.
+
+The app's Schedules screen lists them next to any timers still on systemd, and pauses or resumes
+them. From a shell:
+
+```sh
+bot-schedule list
+bot-schedule pause <name> | resume <name>
+bot-schedule migrate --dry-run         # which systemd user timers would move, and which stay
+bot-schedule migrate [--only a,b]      # move them: the timer is disabled, the schedule takes over
+bot-schedule migrate --undo [--only a,b]   # give them back to systemd, as they were
+```
+
+Migration only takes simple timers (one `ExecStart=`, no `EnvironmentFile=`, `ExecStartPre=` and
+the like); the rest stay on systemd and are listed with the reason.
+
+Rollback for this release: start the daemon with `DINOBOT_SCHEDULER=systemd` (DinoBot:
+`dinobot config set bots.scheduler systemd`, then restart) and the plugin runs no schedules (the Schedules screen shows systemd timers only, as before); run
+`bot-schedule migrate --undo` first so the migrated timers are back on systemd.
 
 ## bot-room (a main chat posts a room task's result to the group)
 

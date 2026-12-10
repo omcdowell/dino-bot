@@ -1,5 +1,6 @@
 import { useRouter, type Href } from "expo-router";
-import { ChevronRight, WifiOff } from "lucide-react-native";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import WifiOff from "lucide-react-native/icons/wifi-off";
 import { memo, useCallback } from "react";
 import { useTranslation } from "react-i18next";
 import { Pressable, Text, View } from "react-native";

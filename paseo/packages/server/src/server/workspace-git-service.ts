@@ -79,7 +79,6 @@ import { checkoutLiteFromGitSnapshot } from "./workspace-registry-model.js";
 import { createWatcherLivenessCanary } from "./watcher-liveness-canary.js";
 
 const WORKSPACE_GIT_WATCH_DEBOUNCE_MS = 1_000;
-const BACKGROUND_GIT_FETCH_INTERVAL_MS = 180_000;
 const FETCH_METADATA_ECHO_TTL_MS = 5_000;
 export const WORKSPACE_GIT_OBSERVATION_REENSURE_INTERVAL_MS = 60_000;
 const FORGE_PR_STATUS_POLL_FAST_INTERVAL_MS = 20_000;
@@ -398,6 +397,11 @@ interface WorkspaceGitServiceOptions {
   worktreesRoot?: string;
   fileObserver?: FileObserver;
   deps?: Partial<WorkspaceGitServiceDependencies>;
+  /**
+   * Re-fetch each observed repository's remotes this often. Off (undefined) by default: a
+   * repository is fetched once when observation starts and its refs watch reports the rest.
+   */
+  backgroundFetchIntervalMs?: number;
 }
 
 class WorkspaceGitServiceDisposedError extends Error {
@@ -510,6 +514,8 @@ interface WorkingTreeWatchTarget {
   fallbackPolling: boolean;
   fallbackPollTimer: NodeJS.Timeout | null;
   fallbackPollQuietTickCount: number;
+  /** Debounces the check that follows a `.git` appearing in a plain (non-Git) folder. */
+  gitAppearedTimer: NodeJS.Timeout | null;
   recovery: WatchRecoveryState;
   listeners: Set<() => void>;
   closed: boolean;
@@ -532,7 +538,6 @@ function setsEqual(left: ReadonlySet<string>, right: ReadonlySet<string>): boole
 }
 
 type WorkingTreeWatchFallbackReason =
-  | "not_a_git_checkout"
   | "watcher_error"
   | "watcher_setup_failed"
   | "watcher_update_failed";
@@ -587,6 +592,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   private readonly logger: pino.Logger;
   private readonly paseoHome: string;
   private readonly worktreesRoot: string | undefined;
+  private readonly backgroundFetchIntervalMs: number | null;
   private readonly fileObserver: FileObserver;
   private readonly deps: WorkspaceGitServiceDependencies;
   private readonly forgeResolver: ForgeResolver;
@@ -638,6 +644,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     this.logger = options.logger.child({ module: "workspace-git-service" });
     this.paseoHome = options.paseoHome;
     this.worktreesRoot = options.worktreesRoot;
+    this.backgroundFetchIntervalMs = options.backgroundFetchIntervalMs ?? null;
     this.fileObserver = options.fileObserver ?? createFileObserver();
     this.deps = resolveWorkspaceGitServiceDeps(
       this.fileObserver.subscribe.bind(this.fileObserver),
@@ -1362,6 +1369,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       fallbackPolling: false,
       fallbackPollTimer: null,
       fallbackPollQuietTickCount: 0,
+      gitAppearedTimer: null,
       recovery: { attemptCount: 0, timer: null, establishedAt: null },
       listeners: new Set(),
       closed: false,
@@ -1369,12 +1377,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     this.workingTreeWatchTargets.set(cwd, target);
     this.workingTreeWatchAliases.set(cwd, cwd);
+    // A plain folder is not polled: its watch reports a `.git` appearing (see the callback).
+    // Only a watcher that cannot start falls back to polling.
     await this.startWorkingTreeSubscription(target);
     this.assertNotDisposed();
-
-    if (repoRoot === null) {
-      this.startWorkingTreeWatchFallback(target, "not_a_git_checkout");
-    }
 
     return target;
   }
@@ -1469,6 +1475,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
   // replaceWorkingTreeIgnoredDirectories's applied-vs-desired gate so both
   // compute the same resolved ignore list.
   private workingTreeIgnoreList(target: WorkingTreeWatchTarget): string[] {
+    // A plain folder keeps `.git` in view so `git init` (or a clone into it) is noticed.
+    if (target.repoRoot === null) {
+      return [...target.ignoredDirectories];
+    }
     return [join(target.watchPath, ".git"), ...target.ignoredDirectories];
   }
 
@@ -1508,6 +1518,16 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
           if (watcherErrored) {
             return;
           }
+          if (target.repoRoot === null) {
+            // No Git state to refresh in a plain folder: file changes there used to run a
+            // failing `git rev-parse` each. Only a `.git` appearing matters.
+            const gitDir = join(target.watchPath, ".git");
+            if (events.some((event) => isRealpathInsideRoot(gitDir, event.path))) {
+              this.scheduleGitAppearedCheck(target);
+            }
+            this.notifyWorkingTreeConsumers(target);
+            return;
+          }
           const discovered = this.noteWorkingTreeDirectories(target, events);
           if (events.some((event) => basename(event.path) === ".gitignore")) {
             void this.refreshWorkingTreeIgnoredDirectories(target);
@@ -1542,7 +1562,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       // `scheduleWorkingTreeWatchRecovery` only resets the ladder once this
       // one has survived long enough to prove itself durable.
       target.recovery.establishedAt = this.deps.now().getTime();
-      if (options?.replaceFallback && target.repoRoot !== null) {
+      if (options?.replaceFallback) {
         target.fallbackPolling = false;
         if (target.fallbackPollTimer) {
           clearTimeout(target.fallbackPollTimer);
@@ -1565,6 +1585,50 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
         this.startWorkingTreeWatchFallback(target, "watcher_setup_failed");
       }
       return false;
+    }
+  }
+
+  /**
+   * A `.git` appeared in a watched plain folder: once its events settle, re-read the folder and,
+   * when it is now a checkout, set up the full Git observation (refs watch and so on).
+   */
+  private scheduleGitAppearedCheck(target: WorkingTreeWatchTarget): void {
+    if (target.closed) {
+      return;
+    }
+    if (target.gitAppearedTimer) {
+      clearTimeout(target.gitAppearedTimer);
+    }
+    target.gitAppearedTimer = setTimeout(() => {
+      target.gitAppearedTimer = null;
+      if (target.closed || this.workingTreeWatchTargets.get(target.cwd) !== target) {
+        return;
+      }
+      for (const workspaceKey of target.workspaceKeys) {
+        const workspaceTarget = this.workspaceTargets.get(workspaceKey);
+        if (!workspaceTarget) {
+          continue;
+        }
+        void this.observeIfNowGit(workspaceTarget);
+      }
+      this.notifyWorkingTreeConsumers(target);
+    }, WORKSPACE_GIT_WATCH_DEBOUNCE_MS);
+  }
+
+  private async observeIfNowGit(workspaceTarget: WorkspaceGitTarget): Promise<void> {
+    await this.refreshWorkspaceTarget(workspaceTarget, {
+      force: false,
+      refreshStructure: true,
+      refreshWorktree: true,
+      includeForge: false,
+      reason: "git-appeared",
+      notify: true,
+      queueIfBusy: true,
+      movedRemoteRefs: new Set(),
+    });
+    if (workspaceTarget.latestGit?.isGit === true) {
+      workspaceTarget.observationSetupComplete = false;
+      this.scheduleWorkspaceObservationSetup(workspaceTarget);
     }
   }
 
@@ -2181,9 +2245,11 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (!hasOrigin) {
       return;
     }
-    repoTarget.intervalId = setInterval(() => {
-      void this.runRepoFetch(repoTarget);
-    }, BACKGROUND_GIT_FETCH_INTERVAL_MS);
+    if (this.backgroundFetchIntervalMs !== null) {
+      repoTarget.intervalId = setInterval(() => {
+        void this.runRepoFetch(repoTarget);
+      }, this.backgroundFetchIntervalMs);
+    }
     void this.runRepoFetch(repoTarget);
   }
 
@@ -3729,6 +3795,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     if (target.fallbackPollTimer) {
       clearTimeout(target.fallbackPollTimer);
       target.fallbackPollTimer = null;
+    }
+    if (target.gitAppearedTimer) {
+      clearTimeout(target.gitAppearedTimer);
+      target.gitAppearedTimer = null;
     }
     target.fallbackPolling = false;
     if (target.recovery.timer) {

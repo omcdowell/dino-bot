@@ -13,6 +13,8 @@ export interface WorkerDefaultDeps {
   claudeSignedIn: () => Promise<boolean>;
   /** Providers pi is signed in to (manage.ts piSignIns). */
   piSignIns: () => string[];
+  /** agy (Antigravity) is installed (agy/cli.ts findAgy); absent: false. Only a warning in the app: agy is never automatic. */
+  agyInstalled?: () => boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -22,7 +24,14 @@ export async function workerDefault(root: string, deps: WorkerDefaultDeps): Prom
   // A proxy for cc workers (CC_WORKER_BASE_URL) holds the login itself: Claude Code counts as signed in.
   const claudeCode = !!env.CC_WORKER_BASE_URL?.trim() || (await deps.claudeSignedIn().catch(() => false));
   const pi = deps.piSignIns().length > 0;
-  return { engine: engine ?? "auto", effective: engine ?? (claudeCode ? "cc" : "pi"), claudeCode, pi };
+  const agy = (() => {
+    try {
+      return deps.agyInstalled?.() === true;
+    } catch {
+      return false;
+    }
+  })();
+  return { engine: engine ?? "auto", effective: engine ?? (claudeCode ? "cc" : "pi"), claudeCode, pi, agy };
 }
 
 export async function setWorkerDefault(root: string, engine: WorkerDefaultDto["engine"], deps: WorkerDefaultDeps): Promise<WorkerDefaultDto> {

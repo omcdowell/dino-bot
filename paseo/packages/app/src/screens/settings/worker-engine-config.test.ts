@@ -17,7 +17,9 @@ describe("workers default engine setting", () => {
   });
 
   it("offers one global choice and sends per-bot defaults to the bot", () => {
-    expect(WORKER_ENGINE_OPTIONS.map((o) => o.value)).toEqual(["auto", "cc", "pi"]);
+    expect(WORKER_ENGINE_OPTIONS.map((o) => o.value)).toEqual(["auto", "cc", "pi", "agy"]);
+    expect(WORKER_ENGINE_OPTIONS.find((o) => o.value === "agy")?.label).toBe("Antigravity");
+    expect(WORKER_ENGINE_HINT).toMatch(/Antigravity uses your Google AI plan/);
     expect(WORKER_ENGINE_HINT).toMatch(
       /Claude Code when it is signed in on this computer, else pi/,
     );
@@ -25,7 +27,7 @@ describe("workers default engine setting", () => {
   });
 
   it("parses the plugin's answer; anything else hides the card", () => {
-    const answer = { engine: "auto", effective: "cc", claudeCode: true, pi: false };
+    const answer = { engine: "auto", effective: "cc", claudeCode: true, pi: false, agy: false };
     expect(parseWorkerEngineAnswer(answer)).toEqual(answer);
     expect(parseWorkerEngineAnswer({ engine: "codex", effective: "cc" })).toBeNull();
     expect(parseWorkerEngineAnswer({ fullTools: true })).toBeNull();
@@ -67,5 +69,22 @@ describe("workers default engine setting", () => {
     });
     expect(busy.isDisabled).toBe(true);
     expect(busy.errorText).toBe("nope");
+  });
+
+  it("offers Antigravity as the default: parses it, and warns when agy is not installed", () => {
+    const state = (a: Parameters<typeof parseWorkerEngineAnswer>[0]) =>
+      getWorkerEngineCardState({
+        isConnected: true,
+        answer: parseWorkerEngineAnswer(a),
+        isPending: false,
+        error: null,
+      });
+    const agy = { engine: "agy", effective: "agy", claudeCode: true, pi: true, agy: true };
+    expect(parseWorkerEngineAnswer(agy)).toEqual(agy);
+    expect(state(agy).value).toBe("agy");
+    expect(state(agy).statusText).toBeNull();
+    expect(state({ ...agy, agy: false }).statusText).toMatch(/Antigravity \(agy\) is not installed/);
+    // An older plugin without the agy field: parsed, agy counted as not installed.
+    expect(parseWorkerEngineAnswer({ engine: "cc", effective: "cc", claudeCode: true, pi: true })?.agy).toBe(false);
   });
 });

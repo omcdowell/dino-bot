@@ -37,7 +37,12 @@ export type {
   ReplicaRowKind,
   ReplicaRowStore,
 } from "./row-store";
-export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
+export {
+  DEVICE_SERVER_ID,
+  REPLICA_ROW_KINDS,
+  REPLICA_ROW_STORE_SCHEMA_VERSION,
+  REPLICA_SINGLETON_ROW_ID,
+} from "./row-store-schema";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 // Version 2 adds INDEX_STORE: keys, sizes and access times without payloads, so a cold start

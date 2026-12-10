@@ -26,6 +26,7 @@ import {
   type PluginSidebarItemContribution,
   type PluginSurfaceProps,
   type PluginTimelineRendererContribution,
+  type PluginAgentModelMenuContribution,
   type PluginTimelineTransformerContribution,
   type PluginWorkspacePanelContribution,
   type PluginButtonRegistration,
@@ -165,6 +166,7 @@ export function runPluginClientBundle(
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    agentModelMenus: [],
   };
   const surfaceIds = new Set<string>();
   const settingsScreenIds = new Set<string>();
@@ -179,6 +181,7 @@ export function runPluginClientBundle(
   const themeIds = new Set<string>();
   const timelineTransformerIds = new Set<string>();
   const timelineRendererIds = new Set<string>();
+  const agentModelMenuIds = new Set<string>();
   const removals = new Set<PluginCleanup>();
   let setupComplete = false;
   let stopped = false;
@@ -479,6 +482,22 @@ export function runPluginClientBundle(
         timelineRendererIds.delete(rendererId),
       );
     },
+    addAgentModelMenu(contribution: PluginAgentModelMenuContribution) {
+      const normalizedId = requireId(contribution.id, "agent model menu id");
+      if (agentModelMenuIds.has(normalizedId)) {
+        throw new Error(`Duplicate agent model menu: ${normalizedId}`);
+      }
+      if (typeof contribution.matches !== "function") {
+        throw new Error(`Agent model menu ${normalizedId} has no matches()`);
+      }
+      if (!isComponentType(contribution.Component)) {
+        throw new Error(`Agent model menu ${normalizedId} is not a component`);
+      }
+      agentModelMenuIds.add(normalizedId);
+      return register(collector.agentModelMenus, { ...contribution, id: normalizedId }, () =>
+        agentModelMenuIds.delete(normalizedId),
+      );
+    },
     addComposerPill(contribution) {
       if (stopped) throw new Error("Plugin has stopped");
       return trackButton(runtime.addComposerPill(contribution));
@@ -574,5 +593,6 @@ export function runPluginClientBundle(
     themes: collector.themes,
     timelineTransformers: collector.timelineTransformers,
     timelineRenderers: collector.timelineRenderers,
+    agentModelMenus: collector.agentModelMenus,
   };
 }

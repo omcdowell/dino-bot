@@ -158,6 +158,7 @@ export class PluginRegistry {
           themes: [],
           timelineTransformers: [],
           timelineRenderers: [],
+          agentModelMenus: [],
         };
         this.clients.set(installation, client);
         const seed =

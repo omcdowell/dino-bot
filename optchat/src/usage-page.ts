@@ -184,3 +184,24 @@ export function showUsage(ctx: ExtensionContext, options: Omit<Options, 'rows' |
       }),
   );
 }
+
+/** The usage page as plain text, for hosts with no TUI (pi's RPC mode, where Paseo shows a notification as a chat row). */
+export function usageText(options: { profile: string; session: string; usage: UsageLedger; now?: number }) {
+  const { profile, session, usage, now } = options;
+  const lines = [`OptChat · ${oneLine(profile)} · Usage`];
+  for (const range of ['This session', 'Today', 'All time'] as const) {
+    const entries = usage.select(range, session, now);
+    const { total, groups } = summarizeUsage(entries);
+    if (!entries.length) {
+      lines.push(`${range}: none.`);
+      continue;
+    }
+    lines.push(`${range}: ${dollars(total.cost.total)} estimated · ${short(total.totalTokens)} tokens · ${cached(total)} cached`);
+    if (range !== 'This session') continue;
+    const order = ['main', 'subagent', 'compactor', 'import'] as const;
+    for (const g of groups.sort((a, b) => order.indexOf(a.role) - order.indexOf(b.role) || b.usage.cost.total - a.usage.cost.total))
+      lines.push(`  ${roleNames[g.role]} ${oneLine(g.model)}: ${dollars(g.usage.cost.total)} · ${short(g.usage.output)} out · ${cached(g.usage)} cached`);
+  }
+  lines.push('Estimated at API prices, not your subscription bill.', ...usage.warnings);
+  return lines.join('\n');
+}

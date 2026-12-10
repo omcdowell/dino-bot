@@ -12,6 +12,11 @@ import {
   ProviderLaunchSchema,
 } from "@getpaseo/plugin/server/provider";
 import { z } from "zod";
+import type {
+  DeliveredNotification,
+  PluginNotification,
+  PluginNotifyOutcome,
+} from "@getpaseo/plugin/server";
 
 export interface PluginProviderMetadata {
   hasCatalogCacheKey?: boolean;
@@ -70,6 +75,12 @@ export type PluginProcessRequest =
       input: ProviderInput;
     }
   | { type: "provider.close"; connectionId: string }
+  /** The notifier asks the plugin's notify transport to deliver; answered with `result`. */
+  | { type: "notify.deliver"; requestId: string; notification: DeliveredNotification }
+  /** How many devices the plugin's notify transport reaches; answered with `result`. */
+  | { type: "notify.devices"; requestId: string }
+  /** The notifier's answer to the plugin's `notify`. */
+  | { type: "notify.result"; requestId: string; outcome: PluginNotifyOutcome }
   | { type: "shutdown" }
   | { type: "paseo_frame"; data: string | Uint8Array; isBinary: boolean; link?: number }
   | { type: "paseo_close"; link?: number };
@@ -84,7 +95,11 @@ export type PluginProcessMessage =
       providers: PluginProviderMetadata[];
       usageSources?: PluginUsageSourceMetadata[];
       hooks?: { events: string[]; before: string[] };
+      /** The plugin registered a notify transport. */
+      notifyTransport?: boolean;
     }
+  /** Ask the daemon's notifier to buzz the phone; answered with `notify.result`. */
+  | { type: "notify"; requestId: string; notification: PluginNotification }
   | { type: "result"; requestId: string; output: unknown }
   | { type: "error"; requestId: string; error: string }
   | { type: "fatal"; error: string }
@@ -136,6 +151,35 @@ const providerConnectRequestSchema = z
     capabilities: z.array(z.string()),
   })
   .strict();
+export const PluginNotificationSchema = z
+  .object({
+    sender: z.string().min(1),
+    limitKey: z.string().min(1).optional(),
+    urgency: z.enum(["attention", "message"]),
+    title: z.string(),
+    body: z.string(),
+    data: z.record(z.string(), z.unknown()).optional(),
+    collapseId: z.string().min(1).optional(),
+  })
+  .strict();
+
+const NotifyOutcomeSchema = z.discriminatedUnion("kind", [
+  z
+    .object({ kind: z.literal("sent"), sent: z.number(), nextSlotAt: z.string().nullable() })
+    .strict(),
+  z.object({ kind: z.literal("duplicate") }).strict(),
+  z
+    .object({
+      kind: z.literal("rate_limited"),
+      retryAt: z.string(),
+      retryInSeconds: z.number(),
+      message: z.string(),
+    })
+    .strict(),
+  z.object({ kind: z.literal("no_device"), message: z.string() }).strict(),
+  z.object({ kind: z.literal("failed"), message: z.string() }).strict(),
+]);
+
 /**
  * The child's DaemonClient dials a new transport (a "link") each time it reconnects, all over the
  * one IPC channel. Frames and closes name their link so neither end acts on a frame meant for a
@@ -246,6 +290,21 @@ export const PluginProcessRequestSchema: z.ZodType<PluginProcessRequest> = z.dis
       })
       .strict(),
     z.object({ type: z.literal("provider.close"), connectionId: z.string().min(1) }).strict(),
+    z
+      .object({
+        type: z.literal("notify.deliver"),
+        requestId: z.string().min(1),
+        notification: PluginNotificationSchema.extend({ source: z.string().min(1) }),
+      })
+      .strict(),
+    z.object({ type: z.literal("notify.devices"), requestId: z.string().min(1) }).strict(),
+    z
+      .object({
+        type: z.literal("notify.result"),
+        requestId: z.string().min(1),
+        outcome: NotifyOutcomeSchema,
+      })
+      .strict(),
     z.object({ type: z.literal("shutdown") }).strict(),
     z.object({ type: z.literal("paseo_frame"), ...frameFields }).strict(),
     z.object({ type: z.literal("paseo_close"), ...linkField }).strict(),
@@ -271,6 +330,14 @@ export const PluginProcessMessageSchema: z.ZodType<PluginProcessMessage> = z.dis
         providers: z.array(providerMetadataSchema),
         usageSources: z.array(usageSourceMetadataSchema).optional(),
         hooks: hooksSchema.optional(),
+        notifyTransport: z.boolean().optional(),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("notify"),
+        requestId: z.string().min(1),
+        notification: PluginNotificationSchema,
       })
       .strict(),
     z

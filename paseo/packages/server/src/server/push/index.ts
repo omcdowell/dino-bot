@@ -11,6 +11,8 @@ export interface PushNotifications {
   renew(token: string): void;
   revoke(token: string): void;
   send(payload: PushPayload): Promise<void>;
+  /** Expo push tokens registered and not expired. */
+  activeTokenCount(): number;
 }
 
 export type PushNotificationSender = Pick<PushNotifications, "send">;
@@ -34,6 +36,9 @@ export function createPushNotifications(options: {
     },
     revoke(token) {
       store.revokeToken(token);
+    },
+    activeTokenCount() {
+      return store.getActiveTokens().length;
     },
     async send(payload) {
       const tokens = store.getActiveTokens();

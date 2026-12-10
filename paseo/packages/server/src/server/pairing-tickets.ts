@@ -10,7 +10,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { join } from "node:path";
+import { secretFilePath } from "./secret-files.js";
 
 /**
  * One-use pairing tickets (QR2). The pairing QR carries a ticket instead of the daemon password:
@@ -43,7 +43,11 @@ export interface MintedPairingTicket {
 }
 
 function keyPath(paseoHome: string): string {
-  return join(paseoHome, PAIRING_TICKET_KEY_FILE);
+  return secretFilePath(paseoHome, PAIRING_TICKET_KEY_FILE);
+}
+
+function usedPath(paseoHome: string): string {
+  return secretFilePath(paseoHome, PAIRING_TICKET_USED_FILE);
 }
 
 function parseKey(text: string): Buffer | null {
@@ -201,9 +205,10 @@ export class PairingTicketVerifier {
 
   private loadUsed(): void {
     try {
-      const parsed = JSON.parse(
-        readFileSync(join(this.paseoHome, PAIRING_TICKET_USED_FILE), "utf8"),
-      ) as { version?: unknown; used?: unknown };
+      const parsed = JSON.parse(readFileSync(usedPath(this.paseoHome), "utf8")) as {
+        version?: unknown;
+        used?: unknown;
+      };
       if (parsed?.version !== 1 || !parsed.used || typeof parsed.used !== "object") return;
       const now = this.now();
       for (const [nonce, value] of Object.entries(parsed.used as Record<string, unknown>)) {
@@ -224,7 +229,7 @@ export class PairingTicketVerifier {
   }
 
   private saveUsed(): void {
-    const path = join(this.paseoHome, PAIRING_TICKET_USED_FILE);
+    const path = usedPath(this.paseoHome);
     const tmp = `${path}.${process.pid}.tmp`;
     try {
       writeFileSync(

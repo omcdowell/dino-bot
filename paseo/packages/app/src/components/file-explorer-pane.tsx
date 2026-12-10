@@ -27,7 +27,12 @@ import { StyleSheet, useUnistyles, withUnistyles } from "react-native-unistyles"
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { isWeb } from "@/constants/platform";
 import * as Clipboard from "expo-clipboard";
-import { ChevronDown, Eye, EyeOff, FilePlus, FolderPlus, RotateCw } from "lucide-react-native";
+import ChevronDown from "lucide-react-native/icons/chevron-down";
+import Eye from "lucide-react-native/icons/eye";
+import EyeOff from "lucide-react-native/icons/eye-off";
+import FilePlus from "lucide-react-native/icons/file-plus";
+import FolderPlus from "lucide-react-native/icons/folder-plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
 import { MaterialFileIcon } from "@/components/material-file-icon";
 import {
   TreeChevron,

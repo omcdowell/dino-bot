@@ -249,6 +249,23 @@ describe("test-daemon-connection connectToDaemon", () => {
     expect(probe.createdConfigs()[0]?.trace).toBe(trace);
   });
 
+  it("gives the probe client the hello's sync cursors, as it becomes the host's client (R10)", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    const resumeCursors = () => ({ heads: { e: "epoch", s: 4 } });
+    const result = await connectToDaemon(
+      {
+        id: "direct:lan:6767",
+        type: "directTcp",
+        endpoint: "lan:6767",
+      },
+      { resumeCursors },
+      probe.deps,
+    );
+    await result.client.close();
+
+    expect(probe.createdConfigs()[0]?.resumeCursors).toBe(resumeCursors);
+  });
+
   it("uses relay TLS from the stored connection", async () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const tlsResult = await connectToDaemon(

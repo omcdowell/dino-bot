@@ -1,4 +1,5 @@
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import { DataLog } from "./data-log/data-log.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
 import { createServer as createHTTPServer, type IncomingMessage, type ServerResponse } from "http";
@@ -216,6 +217,7 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
+import { mountOtaUpdates } from "./ota/ota-routes.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { createGitMutationService } from "./session/git-mutation/git-mutation-service.js";
@@ -799,6 +801,10 @@ export async function createPaseoDaemon(
   // classification and host/CORS handling, but before daemon bearer auth, so
   // static app files load without the daemon password while API/WebSocket calls
   // remain protected.
+  // Signed Expo Updates for the phone app (ota/ota-routes.ts). Before daemon auth: expo-updates
+  // cannot send the password, and the phone trusts the update's signature, not this daemon.
+  mountOtaUpdates(app, { paseoHome: config.paseoHome, logger });
+
   mountWebUi(app, config, logger);
 
   let localCredential: string | null = null;
@@ -923,6 +929,11 @@ export async function createPaseoDaemon(
     logger,
     paseoHome: config.paseoHome,
     worktreesRoot: config.worktreesRoot,
+    // Off unless set: refs watches report local changes; this only re-reads remotes.
+    backgroundFetchIntervalMs:
+      Number(process.env.PASEO_GIT_FETCH_INTERVAL_MS) > 0
+        ? Number(process.env.PASEO_GIT_FETCH_INTERVAL_MS)
+        : undefined,
     deps: {
       forgeOverrides: { github },
     },
@@ -969,8 +980,14 @@ export async function createPaseoDaemon(
     if (git) configureGitProcessPolicy(git);
   });
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
+  // DinoBot's data root (DINOBOT_HOME): the normalised chat log and the usage ledger. Not set on a
+  // plain Paseo host, which then writes neither.
+  const dataLog = DataLog.fromEnv(process.env, (err, what) =>
+    logger.warn({ err }, `data root: ${what} not written`),
+  );
   const agentManager = new AgentManager({
     pluginLifecycle: pluginRuntime,
+    dataLog,
     clients: initialAgentManagerState.clients,
     providerDefinitions: initialAgentManagerState.providerDefinitions,
     registry: agentStorage,
@@ -1391,6 +1408,10 @@ export async function createPaseoDaemon(
     createDirectoryWorkspace: createScheduleLocalWorkspaceExternal,
     createPaseoWorktreeWorkspace: createSchedulePaseoWorktreeExternal,
     archiveWorkspace: archiveScheduleWorkspaceExternal,
+    runTimeLimitMs:
+      Number(process.env.PASEO_SCHEDULE_RUN_LIMIT_MS) > 0
+        ? Number(process.env.PASEO_SCHEDULE_RUN_LIMIT_MS)
+        : undefined,
   });
   await scheduleService.start();
   agentManager.setAgentArchivedCallback(async (agentId) => {
@@ -1773,9 +1794,17 @@ export async function createPaseoDaemon(
               workspaceLabelService,
             );
             pluginRuntime.bindPaseoSessionHost(wsServer);
+            pluginRuntime.bindNotifier(wsServer.notifier);
+            const pluginsStartedAt = performance.now();
             await pluginRuntime.start();
+            const pluginsMs = Math.round(performance.now() - pluginsStartedAt);
             providerSnapshotManager.settlePluginProviders();
             wsServer.beginAcceptingConnections();
+            // performance.now() counts from process start: the daemon's start time, as measured.
+            logger.info(
+              { startupMs: Math.round(performance.now()), pluginsMs },
+              "Daemon accepting connections",
+            );
             const relaySecurityLogger = logger.child({ module: "relay-security" });
             relayRuntime = createRelayRuntime({
               config: {

@@ -21,7 +21,7 @@ import type {
   SessionInboundMessage,
   SessionOutboundMessage,
 } from "../../messages.js";
-import { FileUploadStore } from "../../file-upload/index.js";
+import { FileUploadStore, uploadAcksEnabled } from "../../file-upload/index.js";
 import type { DownloadTokenStore } from "../../file-download/token-store.js";
 import {
   createExplorerEntry,
@@ -380,17 +380,32 @@ export class WorkspaceFilesSession {
 
   handleFileUploadRequest(request: FileUploadRequest, ownership: SessionDelivery): void {
     let cancel: (() => Promise<void>) | undefined;
+    const acks = uploadAcksEnabled();
+    const { ack: _ack, resumeKey: _resumeKey, ...legacyRequest } = request;
     const operation = ownership.operation(
       (message) =>
-        message.type === "file.upload.response" && message.payload.requestId === request.requestId,
+        (message.type === "file.upload.response" || message.type === "file.upload.ack") &&
+        message.payload.requestId === request.requestId,
       () => cancel?.(),
     );
-    cancel = this.fileUploads.beginUpload(request, operation.source, (response) => {
-      if (response) operation.emit(response);
-      void operation
-        .release()
-        .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
-    });
+    cancel = this.fileUploads.beginUpload(
+      acks ? request : legacyRequest,
+      operation.source,
+      (response) => {
+        if (response) operation.emit(response);
+        void operation
+          .release()
+          .catch((error) => this.logger.error({ err: error }, "Upload cleanup failed"));
+      },
+      // R11: the acknowledged upload window; PASEO_UPLOAD_ACKS=0 turns it off.
+      acks
+        ? (offset) =>
+            operation.emit({
+              type: "file.upload.ack",
+              payload: { requestId: request.requestId, offset },
+            })
+        : undefined,
+    );
   }
 
   async handleFileTransferFrame(frame: FileTransferFrame, source: object): Promise<void> {

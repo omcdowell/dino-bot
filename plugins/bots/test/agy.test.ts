@@ -8,16 +8,17 @@ import { chmodSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { agyEnv, agySlug, classify, findAgy, parseAgyModels, agyPrint, AgyError } from "../server/agy/cli";
-import { AgyEngine, AgyHost, uploadPaths } from "../server/agy/engine";
-import { agyTurnError, pickerModels, splitModel, streamedText, undeliveredText } from "../server/agy/provider";
-import { EngineError } from "../server/engine/contract";
+import { AgyEngine, AgyHost, agyAcpArgs, agyAsksPermissions, uploadPaths, type AgyEngineOptions } from "../server/agy/engine";
+import { createAgyProvider, agyTurnError, pickerModels, splitModel, streamedText, undeliveredText } from "../server/agy/provider";
+import { EngineError, type EngineEvent } from "../server/engine/contract";
 import { createAgyUsageSource, usageReport } from "../server/agy/usage-source";
 import { acpSession, modelPick } from "../server/engine/acp/session";
 import { blockers, capsMismatch } from "../server/engine/contract";
 import { AGY_CAPS, AGY_PROVIDER_ID, engineById, engineOfProvider, readChatSetting, writeChatSetting } from "../shared/engines";
 import { BotFiles } from "../server/manage";
-import { chatPick, chatPickChanged, sheetChat } from "../client/manage-format";
+import { chatOfPick, pickChanged, pickOfChat } from "../shared/engine-menu";
 import { FakeAgent, TEST_TIMEOUTS, until } from "./acp-fake-agent";
+import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 
 const TMP = join(import.meta.dirname, "..", ".test-tmp-agy");
 rmSync(TMP, { recursive: true, force: true });
@@ -198,16 +199,16 @@ describe("engine table", () => {
 
 describe("Edit bot: engine and model", () => {
   it("the sheet's pick, from and to the saved chat", () => {
-    assert.deepEqual(chatPick({ provider: "optchat-agy/gemini-4-neon", thinkingOptionId: "high" }), { engine: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "high" } });
-    assert.equal(chatPick(null), null);
-    assert.deepEqual(sheetChat("optchat-agy", { modelId: "gemini-4-neon", thinkingId: "medium" }), { provider: "optchat-agy/gemini-4-neon", thinkingOptionId: "medium" });
+    assert.deepEqual(pickOfChat({ provider: "optchat-agy/gemini-4-neon", thinkingOptionId: "high" }), { provider: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "high" } });
+    assert.equal(pickOfChat(null), null);
+    assert.deepEqual(chatOfPick({ provider: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "medium" } }), { provider: "optchat-agy/gemini-4-neon", thinkingOptionId: "medium" });
     // A bare engine (its own default model) may be picked without a model; pi needs one.
-    assert.deepEqual(sheetChat("optchat-agy", null), { provider: "optchat-agy" });
-    assert.equal(sheetChat("optchat", null), undefined);
+    assert.deepEqual(chatOfPick({ provider: "optchat-agy", model: null }), { provider: "optchat-agy" });
+    assert.equal(chatOfPick({ provider: "optchat", model: null }), undefined);
     const saved = { provider: "optchat-cc/opus", thinkingOptionId: "high" };
-    assert.equal(chatPickChanged(saved, "optchat-cc", { modelId: "opus", thinkingId: "high" }), false);
-    assert.equal(chatPickChanged(saved, "optchat-agy", { modelId: "gemini-4-neon", thinkingId: "medium" }), true);
-    assert.equal(chatPickChanged(saved, "optchat", null), false);
+    assert.equal(pickChanged(saved, { provider: "optchat-cc", model: { modelId: "opus", thinkingId: "high" } }), false);
+    assert.equal(pickChanged(saved, { provider: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "medium" } }), true);
+    assert.equal(pickChanged(saved, { provider: "optchat", model: null }), false);
   });
   it("setChat writes .bot.json `chat` and keeps the one it replaced as `chatBefore` (the rollback)", async () => {
     const root = join(TMP, "bots");
@@ -228,7 +229,10 @@ describe("Edit bot: engine and model", () => {
 
 describe("AgyEngine over a fake agy acp", () => {
   let k = 0;
-  async function engine(prints: Array<{ prompt: string; model?: string; cwd: string }> = [], agentOptions: ConstructorParameters<typeof FakeAgent>[0] = {}) {
+  /** What the engine would have run (`agy` and its arguments) before the fake agent replaces them. */
+  let spawned: Array<{ command: string; args: string[] }> = [];
+  async function engine(prints: Array<{ prompt: string; model?: string; cwd: string }> = [], agentOptions: ConstructorParameters<typeof FakeAgent>[0] = {}, extra: AgyEngineOptions = {}) {
+    spawned = [];
     const agent = await new FakeAgent(agentOptions).listen();
     cleanup.push(() => agent.close());
     const root = join(TMP, `e${++k}`);
@@ -239,9 +243,10 @@ describe("AgyEngine over a fake agy acp", () => {
     cleanup.push(() => host.close());
     const open = () =>
       host.engine("kit", profile, {
-        env: { ...process.env, DINOBOT_USER: "Owner" },
+        env: { ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "" },
         catalogue: () => parseAgyModels(MODELS),
-        acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
+        acp: (o) => (spawned.push({ command: o.command, args: o.args }), acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS })),
+        ...extra,
         print: async (o) => {
           prints.push(o);
           return { text: "the summary", result: { status: "SUCCESS", response: "the summary", usage: { input_tokens: 100, cache_read_tokens: 60, output_tokens: 5 } } };
@@ -276,14 +281,119 @@ describe("AgyEngine over a fake agy acp", () => {
     await until(() => e.quiet(), "the second turn's end");
   });
 
-  it("summaries run on the one-shot completion with the chat's model at its level, text only", async () => {
+  // Live run, 4 Dec: agy's prompt had the view and the message only. The system prompt says the previous exchange may
+  // follow </chat> (as Claude Code and pi send it), so with only its last answer's summary the model zoomed for it
+  // before every follow-up ("what is waiting on me?" 3/3 zoomed on agy, 0/3 on Claude Code).
+  it("the previous exchange follows the view in full: the last request and answer, after </chat>, before the message", async () => {
+    const { agent, e, profile } = await engine();
+    const answer = "Waiting on you:\n1. Renew the certificate 'Release 2026'.\n2. Pay invoice INV-3381.";
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "what is open for the release?" }] });
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    assert.doesNotMatch(text(agent.prompts[0]!), /<previous_exchange>/, "no exchange before the first turn");
+    await agent.say(["Checking the log."]);
+    await agent.tool("t1", "run_command", { output: "ok" });
+    await agent.say([answer]);
+    await agent.finish();
+    await until(() => e.quiet(), "the first turn's end");
+    await e.session.send({ id: "m2", parts: [{ type: "text", text: "what is waiting on me?" }] });
+    await until(() => agent.prompts.length === 2, "the second prompt");
+    const second = text(agent.prompts[1]!);
+    const end = second.indexOf("</chat>");
+    const ex = second.indexOf("<previous_exchange>");
+    assert.ok(end >= 0 && ex > end, "the exchange comes after the view");
+    assert.ok(second.indexOf("what is waiting on me?", ex) > second.indexOf("</previous_exchange>"), "and before the message");
+    const block = second.slice(ex, second.indexOf("</previous_exchange>"));
+    assert.ok(block.includes("<request>\nwhat is open for the release?\n</request>"), "the request in full");
+    assert.ok(block.includes(`<answer>\n${answer}\n</answer>`), "the final answer in full");
+    assert.doesNotMatch(block, /Checking the log|run_command/, "no commentary or tool output");
+    await agent.say(["Two things."]);
+    await agent.finish();
+    await until(() => e.quiet(), "the second turn's end");
+
+    // Off in the profile's settings: the view alone.
+    writeFileSync(join(profile, "config.json"), JSON.stringify({ previousExchange: false }));
+    await e.session.send({ id: "m3", parts: [{ type: "text", text: "thanks" }] });
+    await until(() => agent.prompts.length === 3, "the third prompt");
+    assert.doesNotMatch(text(agent.prompts[2]!), /<previous_exchange>/, "off: no exchange");
+    await agent.tool("t2", "run_command", { output: "done" });
+    await agent.finish();
+    await until(() => e.quiet(), "the third turn's end");
+
+    // A turn that ended on a tool has no final answer: no exchange.
+    writeFileSync(join(profile, "config.json"), JSON.stringify({}));
+    await e.session.send({ id: "m4", parts: [{ type: "text", text: "and now?" }] });
+    await until(() => agent.prompts.length === 4, "the fourth prompt");
+    assert.doesNotMatch(text(agent.prompts[3]!), /<previous_exchange>/, "ended on a tool: no exchange");
+    await agent.say(["x".repeat(2000)]);
+    await agent.finish();
+    await until(() => e.quiet(), "the fourth turn's end");
+
+    // Over the limit (1 KB here): left out, the summaries and zoom cover it.
+    writeFileSync(join(profile, "config.json"), JSON.stringify({ previousExchangeKB: 1 }));
+    await e.session.send({ id: "m5", parts: [{ type: "text", text: "short?" }] });
+    await until(() => agent.prompts.length === 5, "the fifth prompt");
+    assert.doesNotMatch(text(agent.prompts[4]!), /<previous_exchange>/, "over the limit: no exchange");
+    await agent.finish();
+    await until(() => e.quiet(), "the fifth turn's end");
+  });
+
+  it("the previous exchange survives a daemon restart: it is read from the memory's log", async () => {
+    const { agent, e, host, open } = await engine();
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "the code is 4417, keep it" }] });
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    await agent.say(["Kept: 4417."]);
+    await agent.finish();
+    await until(() => e.quiet(), "the first turn's end");
+    await host.close();
+    const again = await open();
+    again.resume();
+    await again.session.send({ id: "m2", parts: [{ type: "text", text: "the code?" }] });
+    await until(() => agent.prompts.length === 2, "the prompt after the restart");
+    const second = text(agent.prompts[1]!);
+    assert.ok(second.includes("<request>\nthe code is 4417, keep it\n</request>\n<answer>\nKept: 4417.\n</answer>"), second.slice(second.indexOf("</chat>")));
+    await agent.finish();
+    await until(() => again.quiet(), "the second turn's end");
+  });
+
+  // AS2 (10 Dec): Hydrogen, agy's cheapest Gemini 4, on low, whatever the chat's model or level.
+  it("summaries run on gemini-4-hydrogen-low when the account lists it, whatever the chat's model and level", async () => {
+    const prints: Array<{ prompt: string; model?: string; cwd: string }> = [];
+    const listed = `${MODELS}gemini-4-hydrogen-medium\tGemini 4 Hydrogen (Medium)\ngemini-4-hydrogen-low\tGemini 4 Hydrogen (Low)\n`;
+    const { e } = await engine(prints, {}, { catalogue: () => parseAgyModels(listed) });
+    e.setRun({ model: "gemini-4-neon", effort: "high" });
+    const line = await e.compress({ context: "<chat></chat>", source: "a long message that needs a summary ".repeat(20), merge: false }, new AbortController().signal);
+    assert.equal(line, "the summary");
+    assert.equal(prints[0]!.model, "gemini-4-hydrogen-low");
+    e.setRun({ model: "gemini-4-flash" });
+    assert.equal(e.summaryModel(), "gemini-4-hydrogen-low", "a model without levels: still Hydrogen");
+    e.setRun({});
+    assert.equal(e.summaryModel(), "gemini-4-hydrogen-low", "a bare chat (agy's default model): still Hydrogen");
+    e.setRun({ model: "gemini-4-hydrogen", effort: "xhigh" });
+    assert.equal(e.summaryModel(), "gemini-4-hydrogen-low", "a Hydrogen chat on another level: low for summaries");
+    assert.match(prints[0]!.cwd, /agy-summaries$/);
+  });
+
+  it("summaries without Hydrogen in the list: the chat's model at its lowest level; no list yet: the chat's model", async () => {
+    let list: ReturnType<typeof parseAgyModels> | null = parseAgyModels("gemini-4-hydrogen\tGemini 4 Hydrogen\n");
+    const { e } = await engine([], {}, { catalogue: () => list });
+    e.setRun({ model: "gemini-4-neon" });
+    assert.equal(e.summaryModel(), "gemini-4-hydrogen", "Hydrogen listed without levels: its own slug");
+    list = null;
+    assert.equal(e.summaryModel(), "gemini-4-neon", "no catalogue yet: the chat's model, as before");
+  });
+
+  // Live run, 4 Dec: summaries ran at the chat's level (medium); thinking was 93% of their output, for one short line.
+  it("without Hydrogen in the list, summaries run on the chat's model at its lowest level, whatever the chat's, text only", async () => {
     const prints: Array<{ prompt: string; model?: string; cwd: string }> = [];
     const { e } = await engine(prints);
     e.setRun({ model: "gemini-4-neon", effort: "high" });
     const line = await e.compress({ context: "<chat></chat>", source: "a long message that needs a summary ".repeat(20), merge: false }, new AbortController().signal);
     assert.equal(line, "the summary");
     assert.equal(prints.length, 1);
-    assert.equal(prints[0]!.model, "gemini-4-neon-high");
+    assert.equal(prints[0]!.model, "gemini-4-neon-low");
+    assert.equal(e.summaryModel(), "gemini-4-neon-low");
+    e.setRun({ model: "gemini-4-flash" });
+    assert.equal(e.summaryModel(), "gemini-4-flash", "a model without levels: its own slug");
     assert.match(prints[0]!.prompt, /text only/i);
     assert.match(prints[0]!.cwd, /agy-summaries$/);
   });
@@ -344,6 +454,52 @@ describe("AgyEngine over a fake agy acp", () => {
     await until(() => again.quiet(), "the third turn's end");
   });
 
+  // The owner, 4 Dec: "agy default for everyone should be dangerously approve all". Live agy 1.5.23 with the flag sent no
+  // permission request for a shell command, a read outside cwd or an MCP tool; one it still sent would be allowed too.
+  it("agy runs with --dangerously-skip-permissions by default, and a stray permission request is allowed without a card", async () => {
+    const { agent, e } = await engine();
+    assert.deepEqual(spawned.at(-1)!.args, ["acp", "--dangerously-skip-permissions"]);
+    const events: Array<{ type: string }> = [];
+    e.session.on((ev) => events.push(ev));
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "run ls" }] });
+    await until(() => agent.prompts.length === 1, "the prompt");
+    assert.deepEqual(await agent.ask("run_command", { CommandLine: "ls" }), { allow: true });
+    assert.ok(!events.some((ev) => ev.type === "permission"), "no card");
+    await agent.finish();
+    await until(() => e.quiet(), "the turn's end");
+  });
+
+  it("DINOBOT_AGY_ASK_PERMISSIONS=1 omits the flag and keeps the permission cards", async () => {
+    const { agent, e } = await engine([], {}, { env: { ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "1" } });
+    assert.deepEqual(spawned.at(-1)!.args, ["acp"]);
+    const events: Array<{ type: string; id?: string; tool?: string }> = [];
+    e.session.on((ev) => events.push(ev as (typeof events)[number]));
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "run ls" }] });
+    await until(() => agent.prompts.length === 1, "the prompt");
+    const asked = agent.ask("run_command", { CommandLine: "ls" });
+    await until(() => events.some((ev) => ev.type === "permission"), "the card");
+    const card = events.find((ev) => ev.type === "permission")!;
+    assert.equal(card.tool, "run_command");
+    await e.session.permission!(card.id!, { allow: false, message: "no" });
+    assert.deepEqual(await asked, { allow: false });
+    // The memory's own tools still go without a card.
+    assert.deepEqual(await agent.ask("optchat.zoom", {}), { allow: true });
+    assert.equal(events.filter((ev) => ev.type === "permission").length, 1);
+    await agent.finish();
+    await until(() => e.quiet(), "the turn's end");
+  });
+
+  it("the permission setting: askPermissions wins over the env; the env takes 1/true/yes; default auto-approve", () => {
+    assert.equal(agyAsksPermissions({ env: {} }), false);
+    assert.equal(agyAsksPermissions({ env: { DINOBOT_AGY_ASK_PERMISSIONS: "1" } }), true);
+    assert.equal(agyAsksPermissions({ env: { DINOBOT_AGY_ASK_PERMISSIONS: "true" } }), true);
+    assert.equal(agyAsksPermissions({ env: { DINOBOT_AGY_ASK_PERMISSIONS: "0" } }), false);
+    assert.equal(agyAsksPermissions({ env: { DINOBOT_AGY_ASK_PERMISSIONS: "1" }, askPermissions: false }), false);
+    assert.equal(agyAsksPermissions({ env: {}, askPermissions: true }), true);
+    assert.deepEqual(agyAcpArgs(false), ["acp", "--dangerously-skip-permissions"]);
+    assert.deepEqual(agyAcpArgs(true), ["acp"]);
+  });
+
   it("an agent that does not offer additionalDirectories is not sent them", async () => {
     const { agent, e } = await engine();
     await e.session.send({ id: "m1", parts: [{ type: "text", text: "hi" }] });
@@ -400,5 +556,180 @@ describe("AgyEngine over a fake agy acp", () => {
     const { e } = await engine();
     assert.deepEqual(capsMismatch(e.session), []);
     assert.ok(e instanceof AgyEngine);
+  });
+  // Live run, 4 Dec: agy takes a second session/prompt mid-turn (it steers), but a message sent while a turn ran
+  // waited in the inbox and ran as the next turn: the app showed it delivered at once, the model saw it only later,
+  // and the chat looked idle while the next turn's session opened.
+  it("a message sent while a turn runs goes into that turn: one session, logged in order, receipted once", async () => {
+    const { agent, e, profile } = await engine();
+    const events: EngineEvent[] = [];
+    e.session.on((x) => events.push(x));
+    const first = await e.session.send({ id: "m1", parts: [{ type: "text", text: "list ten birds" }] });
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    await agent.say(["1. Robin\n2. Wren"]);
+    await until(() => events.some((x) => x.type === "text" && x.text.includes("Wren")), "the reply so far");
+    const got = await e.session.send({ id: "m2", parts: [{ type: "text", text: "stop at three, say PELICAN" }] });
+    assert.deepEqual(got, { accepted: "into-turn", turn: first.turn });
+    await until(() => agent.prompts.length === 2, "the steer");
+    assert.equal(agent.prompts[1]!.sessionId, agent.prompts[0]!.sessionId, "into the running turn's session");
+    assert.equal(text(agent.prompts[1]!), "stop at three, say PELICAN");
+    await agent.say(["3. Gull. PELICAN"]);
+    await agent.finish();
+    await until(() => e.quiet(), "the turn's end");
+    assert.equal(events.filter((x) => x.type === "turn.start").length, 1);
+    assert.equal(events.filter((x) => x.type === "turn.end").length, 1);
+    assert.equal(agent.newSessions.length, 1);
+    const log = e.memory.root.map((x) => `${x.kind}: ${x.text}`);
+    const at = (s: string) => log.findIndex((l) => l.includes(s));
+    assert.ok(at("list ten birds") < at("Wren") && at("Wren") < at("say PELICAN") && at("say PELICAN") < at("Gull. PELICAN"), log.join("\n"));
+    assert.equal(log.filter((l) => l.includes("say PELICAN")).length, 1);
+    assert.equal(e.known("m1"), "done");
+    assert.equal(e.known("m2"), "done");
+    const steps = readFileSync(join(profile, "cc-delivery.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).filter((l) => l.id === "m2").map((l) => l.ev);
+    assert.deepEqual(steps, ["queued", "steered", "logged"]);
+  });
+
+  it("a message to an idle bot starts a turn at once (a DM, a worker report)", async () => {
+    const { agent, e } = await engine();
+    const got = await e.session.send({ id: "d1", parts: [{ type: "text", text: "[from worker:x] tests passed" }] });
+    assert.equal(got.accepted, "turn");
+    await until(() => agent.prompts.length === 1, "its prompt");
+    await agent.finish();
+    await until(() => e.quiet(), "its end");
+  });
+
+  it("a message waiting behind a turn that cannot take it (held for background tools) runs next, in order", async () => {
+    const { agent, e } = await engine();
+    const events: EngineEvent[] = [];
+    e.session.on((x) => events.push(x));
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "build" }] });
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    agent.toolStart("call_1", "run_command", { CommandLine: "make" });
+    await agent.finish();
+    await until(() => events.some((x) => x.type === "usage" && x.usage.input === 100), "agy's end_turn while the command runs");
+    const second = e.session.send({ id: "m2", parts: [{ type: "text", text: "then deploy" }] });
+    agent.toolEnd("call_1", { output: "ok" });
+    await agent.finish();
+    assert.equal((await second).accepted, "turn");
+    await until(() => agent.prompts.length === 2, "the next turn");
+    assert.equal(agent.newSessions.length, 2);
+    await agent.finish();
+    await until(() => e.quiet(), "its end");
+  });
+});
+
+describe("agy usage counts as agy counts it", () => {
+  // Live run, 4 Dec: the ledger took the cache reads off agy's input, but agy's input has none in it, so emmet showed
+  // 5.8K uncached for a real 293K. The figures below are agy's own records (its conversation store, 3 Dec, cross-checked
+  // with agy -p's JSON on 9 Dec): in a later step input 2,309 < cache reads 40,139, so input cannot include them.
+  it("a summary's tokens: agy -p's input as is, its cache reads apart, thinking not counted twice", async () => {
+    // `agy -p --output-format json`, 9 Dec (gemini-4-neon-low): output 15 holds the 13 thinking; total = input + output.
+    const probe = { input_tokens: 11252, output_tokens: 15, thinking_tokens: 13, cache_read_tokens: 0, total_tokens: 11267 };
+    assert.equal(probe.input_tokens + probe.output_tokens, probe.total_tokens);
+    // A 3 Dec summary as agy stored it (19.5K prompt like its uncached neighbours: 10,743 + 8,786), in agy -p's shape.
+    const summary = { input_tokens: 10743, output_tokens: 1462, thinking_tokens: 1280, cache_read_tokens: 8786, total_tokens: 12205 };
+    const root = join(TMP, "usage-summary");
+    const profile = join(root, "p");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "config.json"), JSON.stringify({ compactorRunner: "engine" }));
+    const agent = await new FakeAgent().listen();
+    cleanup.push(() => agent.close());
+    const host = new AgyHost(join(root, "agy"));
+    cleanup.push(() => host.close());
+    const e = await host.engine("kit", profile, {
+      env: { ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "" },
+      catalogue: () => parseAgyModels(MODELS),
+      acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
+      print: async () => ({ text: "the summary", result: { status: "SUCCESS", response: "the summary", usage: summary } }),
+    });
+    e.setRun({ model: "gemini-4-neon", effort: "medium" });
+    await e.compress({ context: "<chat></chat>", source: "a long message that needs a summary ".repeat(20), merge: false }, new AbortController().signal);
+    const logged = readFileSync(join(profile, "compactor-usage.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(logged[0].usage, { input_tokens: 10743, output_tokens: 1462, cache_read_input_tokens: 8786, cache_creation_input_tokens: 0 });
+    assert.equal(logged[0].model, "gemini-4-neon-low");
+  });
+});
+
+describe("agy provider: a message while a turn runs", () => {
+  // Live run, 4 Dec: Ctrl+Enter in a bot chat and a bot-dm to a busy bot (both steer) showed the row at once, but agy
+  // got the message only after the turn, and the chat showed idle while the next turn's session opened.
+  it("a steered message joins the running turn: its row, no turn of its own, the reply after it in the same turn", async () => {
+    const agent = await new FakeAgent().listen();
+    cleanup.push(() => agent.close());
+    // Short paths: the profile's lock socket must fit the system's socket path limit in a deep checkout.
+    const root = TMP;
+    const bots = join(root, "b");
+    const oc = join(root, "o");
+    mkdirSync(join(bots, "kit"), { recursive: true });
+    writeFileSync(join(bots, "kit", ".optchat-profile"), "kit\n");
+    const profile = join(oc, "profiles", "kit");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "config.json"), JSON.stringify({}));
+    const host = new AgyHost(join(root, "ah"));
+    cleanup.push(() => host.close());
+    // The engine on the fake agent, opened first: the provider finds it open.
+    await host.engine("kit", profile, { env: { ...process.env, DINOBOT_USER: "Owner" }, catalogue: () => parseAgyModels(MODELS), acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }) });
+    const provider = createAgyProvider({ host, botsRoot: bots, optchatHome: oc, models: async () => parseAgyModels(MODELS) });
+    const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer", "session.persistence"] });
+    cleanup.push(() => conn.close());
+    const events: ProviderEvent[] = [];
+    conn.onEvent((x) => events.push(x));
+    await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "skip", config: { cwd: join(bots, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } } as never);
+    await until(() => events.some((x) => x.type === "session.ready"), "the session");
+    const from = events.length;
+    await conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: "c1", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "list birds" }] } } } as never);
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    await agent.say(["1. Robin\n2. Wren"]);
+    await until(() => events.some((x) => x.type === "timeline.item" && (x.item as { text?: string }).text?.includes("Wren")), "the reply so far");
+    await conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: "c2", delivery: "steer", input: { type: "message", content: [{ type: "text", text: "now say PELICAN" }] } } } as never);
+    await until(() => agent.prompts.length === 2, "the steer, mid-turn");
+    assert.equal(agent.prompts[1]!.sessionId, agent.prompts[0]!.sessionId);
+    await agent.say(["PELICAN"]);
+    await agent.finish();
+    await until(() => events.some((x) => x.type === "session.turn" && x.state === "completed"), "the turn's end");
+    const shown = events.slice(from).flatMap((x) =>
+      x.type === "timeline.item" && x.item.type === "user_message" ? [`user ${(x.item as { text: string }).text}`]
+      : x.type === "timeline.item" && x.item.type === "assistant_message" ? [`${x.item.id}`]
+      : x.type === "session.turn" ? [`turn ${x.turnId} ${x.state}`]
+      : x.type === "session.prompt_result" ? [`result ${(x.result as { type: string }).type}`]
+      : [],
+    );
+    // Partial rows repeat their id: the order of first sight is what the app shows.
+    const firsts = shown.filter((l, i) => shown.indexOf(l) === i);
+    assert.deepEqual(firsts, ["user list birds", "result turn", "turn c1 started", "a-c1-0", "user now say PELICAN", "result steer", "a-c1-1", "turn c1 completed"]);
+  });
+
+  it("a turn's tokens in the chat's usage: agy's input as is (it has no cache reads in it), the cache reads apart", async () => {
+    const agent = await new FakeAgent().listen();
+    cleanup.push(() => agent.close());
+    const root = join(TMP, "u");
+    const bots = join(root, "b");
+    const oc = join(root, "o");
+    mkdirSync(join(bots, "kit"), { recursive: true });
+    writeFileSync(join(bots, "kit", ".optchat-profile"), "kit\n");
+    const profile = join(oc, "profiles", "kit");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "config.json"), JSON.stringify({}));
+    const host = new AgyHost(join(root, "ah"));
+    cleanup.push(() => host.close());
+    await host.engine("kit", profile, { env: { ...process.env, DINOBOT_USER: "Owner" }, catalogue: () => parseAgyModels(MODELS), acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }) });
+    const provider = createAgyProvider({ host, botsRoot: bots, optchatHome: oc, models: async () => parseAgyModels(MODELS) });
+    const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer", "session.persistence"] });
+    cleanup.push(() => conn.close());
+    const events: ProviderEvent[] = [];
+    conn.onEvent((x) => events.push(x));
+    await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "skip", config: { cwd: join(bots, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } } as never);
+    await until(() => events.some((x) => x.type === "session.ready"), "the session");
+    await conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: "c1", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "hello" }] } } } as never);
+    await until(() => agent.prompts.length === 1, "the prompt");
+    await agent.say(["Hello."]);
+    // A live yoda turn, 3 Dec, as agy stored its two model calls: 42,196 + 2,309 uncached, 40,139 cached, 148 + 66 out.
+    await agent.finish("end_turn", { inputTokens: 44505, cachedReadTokens: 40139, outputTokens: 214, totalTokens: 44719 });
+    await until(() => events.some((x) => x.type === "session.turn" && x.state === "completed"), "the turn's end");
+    const counted = events.flatMap((x) => (x.type === "session.usage" && (x.usage as { inputTokens?: number }).inputTokens ? [x.usage as { inputTokens: number; cachedInputTokens: number; outputTokens: number }] : []));
+    const last = counted.at(-1)!;
+    assert.equal(last.inputTokens, 44505, "uncached input as agy counts it (was 4,366: the cache reads taken off)");
+    assert.equal(last.cachedInputTokens, 40139);
+    assert.equal(last.outputTokens, 214);
   });
 });

@@ -25,6 +25,24 @@ export const revokeRpc = defineRpc({
   output: z.object({ ok: z.boolean(), removed: z.boolean() }),
 });
 
+const ExpoToken = z.string().regex(/^Expo(?:nent)?PushToken\[[A-Za-z0-9_-]{8,200}\]$/, "not an Expo push token");
+
+/**
+ * App builds with push transport "expo" (e.g. the DinoBot TestFlight build) register their Expo push
+ * token here; alerts then go through Expo's push service next to the raw-APNs devices.
+ */
+export const registerExpoRpc = defineRpc({
+  name: "register-expo",
+  input: z.object({ token: ExpoToken, name: z.string().max(80).nullable().optional() }),
+  output: z.object({ ok: z.boolean(), devices: z.number(), reason: z.string().nullable() }),
+});
+
+export const revokeExpoRpc = defineRpc({
+  name: "revoke-expo",
+  input: z.object({ token: ExpoToken }),
+  output: z.object({ ok: z.boolean(), removed: z.boolean() }),
+});
+
 const Appearance = z.enum(["light", "dark"]);
 /** The app's Lock Screen dino setting: 3 or 6 fps (the app sends nothing else). */
 const DinoLayers = z.union([z.literal(3), z.literal(6)]);

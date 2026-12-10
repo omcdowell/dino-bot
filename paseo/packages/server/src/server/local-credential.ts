@@ -1,21 +1,27 @@
 import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { chmod, rename, unlink, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import {
   normalizeLoopbackToLocalhost,
   parseConnectionUri,
 } from "@getpaseo/protocol/daemon-endpoints";
+import { secretFilePath } from "./secret-files.js";
 
 const FILE_NAME = "local-credential";
 
+function credentialPath(home: string): string {
+  return secretFilePath(home, FILE_NAME);
+}
+
 export async function writeLocalCredential(home: string): Promise<string> {
   const token = randomBytes(32).toString("base64url");
-  const temporary = join(home, `${FILE_NAME}.${randomUUID()}.tmp`);
+  const target = credentialPath(home);
+  const temporary = join(dirname(target), `${FILE_NAME}.${randomUUID()}.tmp`);
   try {
     await writeFile(temporary, `${token}\n`, { mode: 0o600, flag: "wx" });
     await chmod(temporary, 0o600);
-    await rename(temporary, join(home, FILE_NAME));
+    await rename(temporary, target);
     return token;
   } finally {
     await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
@@ -25,14 +31,14 @@ export async function writeLocalCredential(home: string): Promise<string> {
 }
 
 export async function deleteLocalCredential(home: string): Promise<void> {
-  await unlink(join(home, FILE_NAME)).catch((error: NodeJS.ErrnoException) => {
+  await unlink(credentialPath(home)).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== "ENOENT") throw error;
   });
 }
 
 export function readLocalCredential(home: string): string | null {
   try {
-    const token = readFileSync(join(home, FILE_NAME), "utf8").trim();
+    const token = readFileSync(credentialPath(home), "utf8").trim();
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null;
   } catch {
     return null;

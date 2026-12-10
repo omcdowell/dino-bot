@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chat-log-line.schema.json",
+  "title": "One line of DINOBOT_HOME/data/chats/<id>/log.jsonl (format 1)",
+  "type": "object",
+  "required": ["v", "seq", "ts", "kind"],
+  "properties": {
+    "v": { "const": 1 },
+    "seq": { "type": "integer", "minimum": 1 },
+    "ts": { "type": "string", "format": "date-time" },
+    "kind": { "enum": ["user", "assistant", "reasoning", "tool", "turn", "error", "notice", "compaction"] },
+    "text": { "type": "string" },
+    "images": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "mimeType"],
+        "properties": { "id": { "type": "string" }, "mimeType": { "type": "string" }, "fileName": { "type": "string" } },
+        "additionalProperties": false
+      }
+    },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["fileName", "mimeType", "path"],
+        "properties": {
+          "fileName": { "type": "string" },
+          "mimeType": { "type": "string" },
+          "size": { "type": "number" },
+          "path": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "callId": { "type": "string" },
+    "name": { "type": "string" },
+    "status": { "enum": ["completed", "failed", "canceled"] },
+    "error": { "type": "string" },
+    "session": { "type": "string" },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "inputTokens": { "type": "number" },
+        "cachedInputTokens": { "type": "number" },
+        "outputTokens": { "type": "number" },
+        "totalCostUsd": { "type": "number" }
+      },
+      "additionalProperties": false
+    },
+    "message": { "type": "string" },
+    "level": { "type": "string" },
+    "trigger": { "type": "string" },
+    "preTokens": { "type": "number" }
+  },
+  "additionalProperties": false,
+  "allOf": [
+    { "if": { "properties": { "kind": { "enum": ["user", "assistant", "reasoning"] } } }, "then": { "required": ["text"] } },
+    { "if": { "properties": { "kind": { "const": "tool" } } }, "then": { "required": ["callId", "name", "status"] } },
+    { "if": { "properties": { "kind": { "const": "turn" } } }, "then": { "required": ["status"] } },
+    { "if": { "properties": { "kind": { "enum": ["error", "notice"] } } }, "then": { "required": ["message"] } }
+  ]
+}

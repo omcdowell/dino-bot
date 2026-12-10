@@ -27,6 +27,21 @@ import type {
 import type { FirstAgentContext } from "@getpaseo/protocol/messages";
 
 const SCHEDULE_TICK_INTERVAL_MS = 1000;
+// A scheduled run that has not finished after this is stopped and recorded as failed, so a hung
+// agent cannot hold its schedule for hours (a 4 h 14 min hang on 3 Dec 2026). Override with
+// PASEO_SCHEDULE_RUN_LIMIT_MS (bootstrap) or the runTimeLimitMs option.
+export const DEFAULT_SCHEDULE_RUN_LIMIT_MS = 2 * 60 * 60 * 1000;
+
+export class ScheduleRunTimeLimitError extends Error {
+  constructor(limitMs: number) {
+    const span =
+      limitMs >= 60_000
+        ? `${Math.round(limitMs / 60_000)} min`
+        : `${Math.max(1, Math.round(limitMs / 1000))} s`;
+    super(`Run stopped: it ran past its ${span} time limit`);
+    this.name = "ScheduleRunTimeLimitError";
+  }
+}
 
 // A run failed because its target no longer exists: the agent was deleted or
 // archived, or a new-agent cwd was removed. These are permanent, so the schedule
@@ -208,6 +223,7 @@ type ScheduleAgentManager = Pick<
 > &
   Pick<
     AgentManager,
+    | "cancelAgentRun"
     | "createAgent"
     | "getRegisteredProviderIds"
     | "hydrateTimelineFromProvider"
@@ -237,6 +253,8 @@ export interface ScheduleServiceOptions {
   archiveWorkspace: (workspaceId: string) => Promise<void>;
   now?: () => Date;
   runner?: (schedule: StoredSchedule, runId: string) => Promise<ScheduleExecutionResult>;
+  /** Hard limit per run (ms); default DEFAULT_SCHEDULE_RUN_LIMIT_MS. */
+  runTimeLimitMs?: number;
 }
 
 export class ScheduleService {
@@ -258,6 +276,7 @@ export class ScheduleService {
     runId: string,
   ) => Promise<ScheduleExecutionResult>;
   private readonly runningScheduleIds = new Set<string>();
+  private readonly runTimeLimitMs: number;
   private tickTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: ScheduleServiceOptions) {
@@ -271,6 +290,7 @@ export class ScheduleService {
     this.archiveWorkspace = options.archiveWorkspace;
     this.now = options.now ?? (() => new Date());
     this.runner = options.runner ?? ((schedule, runId) => this.executeSchedule(schedule, runId));
+    this.runTimeLimitMs = options.runTimeLimitMs ?? DEFAULT_SCHEDULE_RUN_LIMIT_MS;
   }
 
   async start(): Promise<void> {
@@ -706,7 +726,7 @@ export class ScheduleService {
       const scheduleWithRun = await this.appendRunningRun(schedule.id, runningRun);
 
       try {
-        const result = await this.runner(scheduleWithRun, runId);
+        const result = await this.runWithTimeLimit(scheduleWithRun, runId);
         await this.finishRun({
           scheduleId: schedule.id,
           runId,
@@ -731,6 +751,55 @@ export class ScheduleService {
       }
     } finally {
       this.runningScheduleIds.delete(schedule.id);
+    }
+  }
+
+  /** The runner, raced against the run's time limit; on the limit the agent's turn is stopped. */
+  private async runWithTimeLimit(
+    schedule: StoredSchedule,
+    runId: string,
+  ): Promise<ScheduleExecutionResult> {
+    const run = this.runner(schedule, runId);
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const limit = new Promise<never>((_, reject) => {
+      timer = setTimeout(
+        () => reject(new ScheduleRunTimeLimitError(this.runTimeLimitMs)),
+        this.runTimeLimitMs,
+      );
+      (timer as unknown as { unref?: () => void }).unref?.();
+    });
+    try {
+      return await Promise.race([run, limit]);
+    } catch (error) {
+      if (error instanceof ScheduleRunTimeLimitError) {
+        run.catch(() => {});
+        await this.stopTimedOutRun(schedule, runId);
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  }
+
+  private async stopTimedOutRun(schedule: StoredSchedule, runId: string): Promise<void> {
+    const current = await this.store.get(schedule.id);
+    const agentId =
+      current?.runs.find((run) => run.id === runId)?.agentId ??
+      (schedule.target.type === "agent" ? schedule.target.agentId : null);
+    this.logger.warn(
+      { scheduleId: schedule.id, runId, agentId },
+      "Scheduled run hit its time limit",
+    );
+    if (!agentId) {
+      return;
+    }
+    try {
+      await this.agentManager.cancelAgentRun(agentId, { force: true });
+    } catch (error) {
+      this.logger.warn(
+        { err: error, scheduleId: schedule.id, agentId },
+        "Failed to stop a timed-out scheduled run",
+      );
     }
   }
 

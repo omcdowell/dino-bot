@@ -1,4 +1,4 @@
-import { defineLanguageFacet, Language, StreamLanguage } from "@codemirror/language";
+import type { StreamParser } from "@codemirror/language";
 import { dart } from "@codemirror/legacy-modes/mode/clike";
 import { swift } from "@codemirror/legacy-modes/mode/swift";
 import { parser as jsParser } from "@lezer/javascript";
@@ -16,94 +16,113 @@ import { parser as xmlParser } from "@lezer/xml";
 import { parser as yamlParser } from "@lezer/yaml";
 import { parser as elixirParser } from "lezer-elixir";
 import type { Parser } from "@lezer/common";
-import { csharpLanguage } from "./csharp/language.js";
+import { parser as csharpParser } from "./csharp/parser.js";
+import { parser as nixParser } from "./nix/parser.js";
 import { astroParser } from "./astro/parser.js";
 import { vueParser } from "./vue/parser.js";
-import { nixLanguage } from "./nix/language.js";
 import { parser as svelteBaseParser } from "./svelte/parser.js";
 import { configureNesting, defaultNesting } from "./svelte/nesting.js";
 
-function language(parser: Parser): Language {
-  return new Language(defineLanguageFacet(), parser);
+/**
+ * The grammar for each file extension, as plain Lezer parsers and legacy stream modes. This module
+ * and the static highlighter never import @codemirror/view or state: the phone bundles them and has
+ * no editor (R6). The editor's Language objects live in codemirror.ts.
+ */
+export type Grammar =
+  | { kind: "lezer"; parser: Parser }
+  | { kind: "stream"; mode: StreamParser<unknown> };
+
+const js = jsParser;
+const cpp = cppParser;
+
+function lezer(parser: Parser): Grammar {
+  return { kind: "lezer", parser };
 }
 
-const languagesByExtension: Record<string, Language> = {
+function stream(mode: StreamParser<unknown>): Grammar {
+  return { kind: "stream", mode };
+}
+
+const grammarsByExtension: Record<string, Grammar> = {
   // JavaScript/TypeScript
-  js: language(jsParser),
-  jsx: language(jsParser.configure({ dialect: "jsx" })),
-  ts: language(jsParser.configure({ dialect: "ts" })),
-  tsx: language(jsParser.configure({ dialect: "ts jsx" })),
-  mjs: language(jsParser),
-  cjs: language(jsParser),
+  js: lezer(js),
+  jsx: lezer(js.configure({ dialect: "jsx" })),
+  ts: lezer(js.configure({ dialect: "ts" })),
+  tsx: lezer(js.configure({ dialect: "ts jsx" })),
+  mjs: lezer(js),
+  cjs: lezer(js),
   // C / C++ / Objective-C
-  c: language(cppParser),
-  h: language(cppParser),
-  cc: language(cppParser),
-  cpp: language(cppParser),
-  cxx: language(cppParser),
-  hpp: language(cppParser),
-  hxx: language(cppParser),
-  m: language(cppParser),
-  mm: language(cppParser),
+  c: lezer(cpp),
+  h: lezer(cpp),
+  cc: lezer(cpp),
+  cpp: lezer(cpp),
+  cxx: lezer(cpp),
+  hpp: lezer(cpp),
+  hxx: lezer(cpp),
+  m: lezer(cpp),
+  mm: lezer(cpp),
   // JSON
-  json: language(jsonParser),
+  json: lezer(jsonParser),
   // CSS
-  css: language(cssParser),
-  scss: language(cssParser),
+  css: lezer(cssParser),
+  scss: lezer(cssParser),
   // HTML
-  html: language(htmlParser),
-  htm: language(htmlParser),
+  html: lezer(htmlParser),
+  htm: lezer(htmlParser),
   // Svelte
-  svelte: language(svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) })),
+  svelte: lezer(svelteBaseParser.configure({ wrap: configureNesting(defaultNesting) })),
   // Astro
-  astro: language(astroParser),
+  astro: lezer(astroParser),
   // Vue
-  vue: language(vueParser),
+  vue: lezer(vueParser),
   // XML
-  xml: language(xmlParser),
+  xml: lezer(xmlParser),
   // Java
-  java: language(javaParser),
+  java: lezer(javaParser),
   // Python
-  py: language(pythonParser),
+  py: lezer(pythonParser),
   // Go
-  go: language(goParser),
+  go: lezer(goParser),
   // PHP
-  php: language(phpParser),
+  php: lezer(phpParser),
   // YAML
-  yaml: language(yamlParser),
-  yml: language(yamlParser),
+  yaml: lezer(yamlParser),
+  yml: lezer(yamlParser),
   // Rust
-  rs: language(rustParser),
+  rs: lezer(rustParser),
   // Swift
-  swift: StreamLanguage.define(swift),
+  swift: stream(swift),
   // Dart
-  dart: StreamLanguage.define(dart),
+  dart: stream(dart),
   // C#
-  cs: csharpLanguage,
+  cs: lezer(csharpParser),
   // Nix
-  nix: nixLanguage,
+  nix: lezer(nixParser),
   // Elixir
-  ex: language(elixirParser),
-  exs: language(elixirParser),
+  ex: lezer(elixirParser),
+  exs: lezer(elixirParser),
   // Markdown
-  md: language(markdownParser),
-  mdx: language(markdownParser),
+  md: lezer(markdownParser),
+  mdx: lezer(markdownParser),
 };
 
-export function getLanguageForFile(filename: string): Language | null {
+function extensionOf(filename: string): string | null {
   const ext = filename.split(".").pop()?.toLowerCase();
-  if (!ext) return null;
-  return languagesByExtension[ext] ?? null;
+  return ext ? ext : null;
 }
 
-export function getParserForFile(filename: string): Parser | null {
-  return getLanguageForFile(filename)?.parser ?? null;
+export function getGrammarForFile(filename: string): Grammar | null {
+  const ext = extensionOf(filename);
+  if (!ext) return null;
+  return Object.prototype.hasOwnProperty.call(grammarsByExtension, ext)
+    ? grammarsByExtension[ext]
+    : null;
 }
 
 export function isLanguageSupported(filename: string): boolean {
-  return getParserForFile(filename) !== null;
+  return getGrammarForFile(filename) !== null;
 }
 
 export function getSupportedExtensions(): string[] {
-  return Object.keys(languagesByExtension);
+  return Object.keys(grammarsByExtension);
 }

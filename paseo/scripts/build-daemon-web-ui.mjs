@@ -11,7 +11,7 @@ const REPO_ROOT = path.resolve(__dirname, "..");
 const APP_DIR = path.join(REPO_ROOT, "packages", "app");
 const SOURCE_DIST = path.join(APP_DIR, "dist");
 const TARGET_DIST = path.join(REPO_ROOT, "packages", "server", "dist", "server", "web-ui");
-const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map"]);
+const COMPRESS_EXTENSIONS = new Set([".html", ".js", ".css", ".json", ".svg", ".map", ".txt"]);
 
 function fmtMiB(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(2)} MiB`;
@@ -39,7 +39,7 @@ async function exportBrowserWebApp() {
   console.log("Exporting browser web app...");
   // --clear: a cached Metro manifest can carry another flavour (PASEO_FLAVOUR=public came out as
   // the own build without it). PASEO_WEB_UI_MAX_WORKERS caps Metro's workers on small machines
-  // (the 13 MB ws-outbound validator OOMs a worker otherwise; with NODE_OPTIONS=--max-old-space-size).
+  // (with NODE_OPTIONS=--max-old-space-size).
   const exportArgs = ["--clear"];
   if (process.env.PASEO_WEB_UI_MAX_WORKERS) {
     exportArgs.push("--max-workers", process.env.PASEO_WEB_UI_MAX_WORKERS);

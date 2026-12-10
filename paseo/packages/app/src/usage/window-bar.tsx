@@ -1,4 +1,4 @@
-import { Pin } from "lucide-react-native";
+import Pin from "lucide-react-native/icons/pin";
 import { useMemo } from "react";
 import { Pressable, Text, View, type StyleProp, type ViewStyle } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";

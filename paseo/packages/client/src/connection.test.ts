@@ -135,13 +135,14 @@ function connection(
   };
 }
 
-test("a plain client advertises every protocol capability and no browser host", async () => {
+test("a plain client advertises every implemented protocol capability and no browser host", async () => {
   const h = connection();
   try {
     const ready = h.client.connect();
     h.open();
     await ready;
-    const { browserHost: _browser, ...protocolCapabilities } = CLIENT_CAPS;
+    // sync_cursors is opt-in until the app replica (R10) implements it.
+    const { browserHost: _browser, syncCursors: _sync, ...protocolCapabilities } = CLIENT_CAPS;
     // Every new capability needs a deliberate default or a host-owned exception.
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0].capabilities).toEqual(

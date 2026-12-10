@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "ledger-line.schema.json",
+  "title": "One line of DINOBOT_HOME/data/ledger/usage-<yyyy-mm>[.<bot>].jsonl (format 1)",
+  "type": "object",
+  "required": ["v", "id", "ts", "chat", "bot", "engine", "model", "role", "session", "input", "output", "cacheRead", "cacheWrite", "costUsd", "source"],
+  "properties": {
+    "v": { "const": 1 },
+    "id": { "type": "string" },
+    "ts": { "type": "string", "format": "date-time" },
+    "chat": { "type": ["string", "null"] },
+    "bot": { "type": ["string", "null"] },
+    "engine": { "type": "string" },
+    "model": { "type": ["string", "null"] },
+    "role": { "enum": ["main", "compactor", "subagent", "import"] },
+    "session": { "type": ["string", "null"] },
+    "input": { "type": "number", "minimum": 0 },
+    "output": { "type": "number", "minimum": 0 },
+    "cacheRead": { "type": "number", "minimum": 0 },
+    "cacheWrite": { "type": "number", "minimum": 0 },
+    "costUsd": { "type": "number", "minimum": 0 },
+    "source": { "enum": ["daemon", "optchat"] }
+  },
+  "additionalProperties": false
+}

@@ -1,0 +1,27 @@
+{
+  "$comment": "Contract C3: payload and size budgets (architecture review section 3.2 and 3.1). 'ceiling' fails the check; 'target' is where the rebuild is heading and is reported, not enforced, until a unit reaches it (then move the ceiling down to it). Bytes are wire bytes on the client's interface (TCP/IP headers and retransmits included), measured on the lan profile unless a key says otherwise. Sizes are decimal bytes; ceilings are the 4 Dec 2026 sizes plus about 5%.",
+  "wire": {
+    "connectRxBytes": { "ceiling": 4096, "target": 4096, "profile": "lan", "what": "connect + agents + workspaces + plugins, bytes received" },
+    "connectTxBytes": { "ceiling": 4096, "target": 2048, "profile": "lan", "what": "same, bytes sent" },
+    "streamRxBytes": { "ceiling": 24576, "target": 16384, "profile": "lan", "what": "10 s mock stream (149 deltas), bytes received" }
+  },
+  "latency": {
+    "connectMedianMs": { "lan": { "ceiling": 1500 }, "mobile": { "ceiling": 4000 }, "bad3g": { "ceiling": 6000, "target": 2000 } },
+    "firstTokenMedianMs": { "lan": { "ceiling": 250 }, "mobile": { "ceiling": 1000 }, "bad3g": { "ceiling": 1200 } }
+  },
+  "journeys": {
+    "J2": {
+      "firstTokenMs": { "lan": 500, "bad3g": 2000 },
+      "doneAfterEngineMs": { "lan": 1500, "bad3g": 5000 }
+    },
+    "J3": { "blackoutMs": 10000, "resumeAfterUpMs": 15000 },
+    "J4": { "offlineMs": 12000, "drainAfterUpMs": 20000 }
+  },
+  "size": {
+    "iosBundleBytes": { "ceiling": 11900000, "target": 11000000, "what": "iOS JS bundle, uncompressed (4 Dec 2026: 22,979,644 B; R6: 11,319,138 B)" },
+    "iosBundleGzBytes": { "ceiling": 3100000, "target": 2500000, "what": "iOS JS bundle, gzip -9 (4 Dec 2026: 4.92 MB; R6: 2.94 MB)" },
+    "webBundleBytes": { "ceiling": 11000000, "target": 11000000, "what": "web export JS total, uncompressed (4 Dec 2026: 22.16 MB; R6: 10.86 MB, target reached)" },
+    "linuxTarballBytes": { "ceiling": 105000000, "target": 60000000, "what": "Linux daemon tarball (v0.1.21: 100,248,261 B = 95.6 MiB)" },
+    "macTarballBytes": { "ceiling": 97000000, "target": 55000000, "what": "macOS daemon tarball (v0.1.21: 88.3 MiB)" }
+  }
+}

@@ -1,5 +1,5 @@
 /** The Edit sheet's compaction model: OptChat's `{ provider, model, thinking }` <-> Paseo model ids. */
-import { COMPACTOR_THINKING, type Compactor, type CompactorRunnerSetting } from "./manage-rpc";
+import { COMPACTOR_THINKING, type Compactor, type CompactorRunnerSetting, type SummariesInfo } from "./manage-rpc";
 import { isClaudeCompactor, parseRunner, resolveRunner, type CompactorRunner } from "./compactor-runner";
 
 /** Paseo's optchat catalogue names a model `<pi provider>/<pi model id>`. */
@@ -19,14 +19,51 @@ export function compactorLabel(choice: Compactor): string {
   return `${compactorModelId(choice)} · ${choice.thinking}`;
 }
 
-/** Where summaries would run with these choices (shared/compactor-runner.ts: the host's own rules). */
-export function runnerPreview(setting: CompactorRunnerSetting, choice: Compactor, hostRunner: CompactorRunner | null): CompactorRunner {
-  return resolveRunner({ bot: parseRunner(setting), compactor: choice, host: hostRunner }).runner;
+/** The bot's engine as the sheet needs it for the summaries (bots.compactor `summaries`). */
+export type SummariesEngine = Pick<SummariesInfo, "label" | "how" | "choices" | "model">;
+
+/** Whether the engine summarises on its own completion (it offers "engine"). */
+export function ownEngine(engine: Pick<SummariesInfo, "choices"> | null | undefined): boolean {
+  return !!engine?.choices.includes("engine");
 }
 
-/** One line under the runner choice: what it means for this model. */
-export function runnerNote(setting: CompactorRunnerSetting, choice: Compactor, effective: CompactorRunner): string {
-  if (effective === "pi") return "Summaries run on this computer's pi sign-in. If pi fails, they run in the Claude Code session.";
-  if (!isClaudeCompactor(choice)) return "Claude Code can only run Claude models: this runs as Claude Haiku. Choose pi or Automatic to use this model.";
-  return setting === "auto" ? "Summaries run in the bot's Claude Code session (Automatic)." : "Summaries run in the bot's Claude Code session.";
+/** Where summaries would run with these choices (shared/compactor-runner.ts: the host's own rules). */
+export function runnerPreview(
+  setting: CompactorRunnerSetting,
+  choice: Compactor,
+  hostRunner: CompactorRunner | null,
+  engine?: Pick<SummariesInfo, "choices"> | null,
+): CompactorRunner {
+  return resolveRunner({ bot: parseRunner(setting), compactor: choice, host: hostRunner, ownEngine: ownEngine(engine) }).runner;
+}
+
+/** A runner chip's label: the engine's own name for its own runner ("Claude Code", "Antigravity"). */
+export function runnerLabel(id: CompactorRunnerSetting, engine: Pick<SummariesInfo, "label">): string {
+  if (id === "auto") return "Automatic";
+  if (id === "pi") return "pi";
+  return engine.label;
+}
+
+/** Where an engine's own summaries run, in words: "Antigravity (agy -p, your Google plan) on gemini-4-hydrogen · low". */
+export function engineSummaryLine(engine: Pick<SummariesInfo, "label" | "how" | "model">): string {
+  const how = engine.how ? ` (${engine.how})` : "";
+  const model = engine.model ? `on ${engine.model}` : `on the chat's model (${engine.label}'s default)`;
+  return `${engine.label}${how} ${model}`;
+}
+
+/**
+ * One line under the runner choice: what it means for this model on this engine. The engine's own words come from the
+ * engine table (`how`: "the bot's Claude Code session", "agy -p, your Google plan"); none here are per engine.
+ */
+export function runnerNote(setting: CompactorRunnerSetting, choice: Compactor, effective: CompactorRunner, engine: SummariesEngine): string {
+  const auto = setting === "auto" ? " (Automatic)" : "";
+  if (ownEngine(engine)) {
+    if (effective === "pi") return `Summaries run on this computer's pi sign-in with the compaction model below. If pi fails, they run on ${engine.label}.`;
+    return `Summaries run on ${engineSummaryLine(engine)}${auto}.`;
+  }
+  const how = engine.how ?? `the bot's ${engine.label} session`;
+  if (effective === "pi") return `Summaries run on this computer's pi sign-in. If pi fails, they run in ${how}.`;
+  // The in-session runner answers on a Claude family alias (FF1): another model would silently become Haiku.
+  if (!isClaudeCompactor(choice)) return `${engine.label} can only run Claude models: this runs as Claude Haiku. Choose pi or Automatic to use this model.`;
+  return `Summaries run in ${how}${auto}.`;
 }

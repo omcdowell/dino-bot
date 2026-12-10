@@ -1,5 +1,8 @@
 import type { ReplicaRowIndexEntry, ReplicaRowStore } from "./row-store";
 import { utf8ByteLength } from "./row-store-sqlite";
+import type { PhoneBudget } from "./phone-budget";
+
+const BODY_BUDGET_NAME = "bodies";
 
 const MB = 1024 * 1024;
 /** B2b default budget for tool bodies on the device (separate from the chat rows' budget). */
@@ -23,7 +26,45 @@ export class DurableBodyCache {
     private readonly rowStore: ReplicaRowStore,
     private readonly maxBytes: number = BODY_CACHE_MAX_BYTES,
     private readonly now: () => number = Date.now,
-  ) {}
+    /** R10: the shared phone budget; bodies are the first class it trims. */
+    private readonly budget: PhoneBudget | null = null,
+  ) {
+    budget?.register(BODY_BUDGET_NAME, "body", {
+      usedBytes: () => this.totalBytes,
+      trimTo: (allowed) => this.trimTo(allowed),
+    });
+  }
+
+  /** The cap now: its own ceiling, or less when the phone budget is short. */
+  private limit(): number {
+    if (!this.budget) return this.maxBytes;
+    return Math.min(this.maxBytes, this.budget.allowance(BODY_BUDGET_NAME));
+  }
+
+  /** Evicts least recently used bodies until at most `maxBytes` remain (asked by the budget). */
+  trimTo(maxBytes: number): Promise<void> {
+    return this.serial(async () => {
+      await this.load().catch(() => undefined);
+      if (this.totalBytes <= maxBytes) return;
+      const evict = this.pickLeastRecent(this.totalBytes - maxBytes, null);
+      await this.rowStore.apply({
+        upserts: [],
+        deletes: evict.map(({ serverId, id }) => ({ serverId, kind: "body" as const, id })),
+      });
+      for (const entry of evict) this.drop(entry.serverId, entry.id);
+      this.report(evict);
+    });
+  }
+
+  private report(evicted: readonly ReplicaRowIndexEntry[]): void {
+    if (evicted.length === 0 || !this.budget) return;
+    this.budget.recordEviction({
+      class: "body",
+      what: "tool bodies",
+      count: evicted.length,
+      bytes: evicted.reduce((sum, entry) => sum + entry.bytes, 0),
+    });
+  }
 
   private key(serverId: string, hash: string): string {
     return `${serverId}\u0000${hash}`;
@@ -85,7 +126,7 @@ export class DurableBodyCache {
   async put(serverId: string, hash: string, item: unknown): Promise<void> {
     const payload = JSON.stringify(item);
     const bytes = utf8ByteLength(payload);
-    if (bytes > this.maxBytes) return;
+    if (bytes > this.limit()) return;
     try {
       await this.load();
     } catch {
@@ -100,6 +141,7 @@ export class DurableBodyCache {
         deletes: evict.map(({ serverId: s, id }) => ({ serverId: s, kind: "body" as const, id })),
       });
       for (const entry of evict) this.drop(entry.serverId, entry.id);
+      this.report(evict);
       if (previous) this.totalBytes -= previous.bytes;
       this.index.set(key, { serverId, kind: "body", id: hash, bytes, touchedAt: this.now() });
       this.totalBytes += bytes;
@@ -111,17 +153,22 @@ export class DurableBodyCache {
   }
 
   private pickEvictions(delta: number, keep: string): ReplicaRowIndexEntry[] {
-    if (this.totalBytes + delta <= this.maxBytes) return [];
-    const target = Math.floor(this.maxBytes * EVICT_TO_RATIO);
-    let projected = this.totalBytes + delta;
+    const limit = this.limit();
+    if (this.totalBytes + delta <= limit) return [];
+    const target = Math.floor(limit * EVICT_TO_RATIO);
+    return this.pickLeastRecent(this.totalBytes + delta - target, keep);
+  }
+
+  private pickLeastRecent(bytesToFree: number, keep: string | null): ReplicaRowIndexEntry[] {
+    let remaining = bytesToFree;
     const picked: ReplicaRowIndexEntry[] = [];
     const byAge = [...this.index.entries()]
       .filter(([key]) => key !== keep)
       .sort((left, right) => left[1].touchedAt - right[1].touchedAt);
     for (const [, entry] of byAge) {
-      if (projected <= target) break;
+      if (remaining <= 0) break;
       picked.push(entry);
-      projected -= entry.bytes;
+      remaining -= entry.bytes;
     }
     return picked;
   }

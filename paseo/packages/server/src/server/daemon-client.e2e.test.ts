@@ -464,7 +464,7 @@ test("DaemonClient rejects a replacement prompt when cancellation is not acknowl
   }
 }, 30_000);
 
-test("DaemonClient rejects Stop when cancellation is not acknowledged", async () => {
+test("DaemonClient Stop ends the turn when cancellation is not acknowledged", async () => {
   const cwd = tmpCwd();
   const daemon = await createTestPaseoDaemon({
     agentClients: { codex: createUninterruptibleClient() },
@@ -476,9 +476,9 @@ test("DaemonClient rejects Stop when cancellation is not acknowledged", async ()
     const agent = await client.createAgent({ provider: "codex", cwd });
     await client.sendMessage(agent.id, "Keep working until stopped.");
 
-    await expect(client.cancelAgent(agent.id)).rejects.toThrow(
-      `Cannot stop agent ${agent.id} because its active run cancellation was not acknowledged`,
-    );
+    await client.cancelAgent(agent.id);
+    const stopped = await client.fetchAgent(agent.id);
+    expect(stopped?.agent.status).toBe("idle");
   } finally {
     await client.close();
     await daemon.close();

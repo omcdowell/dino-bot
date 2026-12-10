@@ -6,6 +6,12 @@ useDefault = true
 
 [allowlist]
 description = "Known test fixtures, not secrets"
+# Vendored third-party code is not ours to scan as if we wrote it. lib/vendor/sigstore.mjs is the
+# sigstore-js bundle built from the pinned npm packages; its `exports.isValidEd25519Key =
+# isValidEd25519Key` style lines trip generic-api-key (9 Dec). Exactly this one file, no other path.
+paths = [
+  '''(^|/)lib/vendor/sigstore\.mjs$''',
+]
 regexes = [
   # optchat/test/room-mode.test.ts: a fake OpenAI key the room-mode redaction test must catch
   '''sk-proj-0123456789abcdefghij''',

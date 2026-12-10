@@ -34,6 +34,13 @@ const patchedPackages = [
     nodeModulesPath: "node_modules/react-native-svg",
     patchPrefix: "react-native-svg+",
   },
+  // iOS File.text()/bytes() asked for write permission, so reading a file inside the app bundle
+  // (an embedded asset in a Release build) failed; Android already asks for read. Remove once
+  // expo-file-system reads with `.read` (still `.write` in 19.0.24).
+  {
+    nodeModulesPath: "node_modules/expo-file-system",
+    patchPrefix: "expo-file-system+",
+  },
   {
     nodeModulesPath: "node_modules/@mattermost/react-native-paste-input",
     patchPrefix: "@mattermost+react-native-paste-input+",

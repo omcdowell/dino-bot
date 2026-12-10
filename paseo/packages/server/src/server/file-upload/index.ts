@@ -7,6 +7,11 @@ import { getErrorMessage } from "@getpaseo/protocol/error-utils";
 import type { FileUploadRequest, FileUploadResponse } from "../messages.js";
 import type { ImageUploadRef } from "@getpaseo/protocol/messages";
 
+/** R11 kill switch: PASEO_UPLOAD_ACKS=0 drops acks, offset resume and the `uploadAcks` feature. */
+export function uploadAcksEnabled(env: NodeJS.ProcessEnv = process.env): boolean {
+  return env.PASEO_UPLOAD_ACKS !== "0";
+}
+
 interface FileUploadStoreOptions {
   paseoHome: string;
   staleUploadTimeoutMs?: number;
@@ -18,16 +23,38 @@ interface PendingUpload {
   source: object;
   completed: boolean;
   finished(response: FileUploadResponse | null): void;
+  /** R11: told the bytes held after the file begin and after every chunk (request `ack`). */
+  acked?: (offset: number) => void;
   fileName: string;
   mimeType: string;
   size: number;
   path: string;
   receivedBytes: number;
   started: boolean;
+  /** R11: the request's resumeKey; an unfinished upload is parked under it, not deleted. */
+  resumeKey?: string;
+  /** Continues bytes a previous attempt left (the file exists; do not truncate it). */
+  resumed: boolean;
+  failed: boolean;
+  /** Another attempt with the same resumeKey took this upload's bytes over. */
+  handedOver: boolean;
   staleTimeout: ReturnType<typeof setTimeout>;
   queue: Promise<void>;
   cleanup?: Promise<void>;
 }
+
+/** The bytes of an unfinished resumable upload whose socket went away (R11). */
+interface ParkedUpload {
+  id: string;
+  path: string;
+  fileName: string;
+  mimeType: string;
+  size: number;
+  receivedBytes: number;
+  timeout: ReturnType<typeof setTimeout>;
+}
+
+type ResumeState = Pick<ParkedUpload, "id" | "path" | "receivedBytes">;
 
 export class FileUploadStore {
   private static readonly defaultStaleUploadTimeoutMs = 10 * 60 * 1000;
@@ -36,6 +63,9 @@ export class FileUploadStore {
   private readonly staleUploadTimeoutMs: number;
   private readonly defaultSource = {};
   private readonly pending = new Map<object, Map<string, PendingUpload>>();
+  /** R11: live uploads by resumeKey, so a retry on a new socket can take the bytes over. */
+  private readonly live = new Map<string, PendingUpload>();
+  private readonly parked = new Map<string, ParkedUpload>();
 
   constructor(options: FileUploadStoreOptions) {
     this.paseoHome = options.paseoHome;
@@ -47,27 +77,38 @@ export class FileUploadStore {
     request: FileUploadRequest,
     source: object = this.defaultSource,
     finished: (response: FileUploadResponse | null) => void = () => {},
+    acked?: (offset: number) => void,
   ): () => Promise<void> {
     const existingUpload = this.pending.get(source)?.get(request.requestId);
     if (existingUpload) void this.cancel(existingUpload).catch(() => {});
     const fileName = sanitizeFileName(request.fileName);
     const id = `upload_${randomUUID()}`;
     const uploadDir = join(this.paseoHome, "uploads", id);
+    const resumeKey = request.ack && request.resumeKey ? request.resumeKey : undefined;
     const upload: PendingUpload = {
       requestId: request.requestId,
       id,
       source,
       completed: false,
       finished,
+      ...(request.ack && acked ? { acked } : {}),
       fileName,
       mimeType: request.mimeType,
       size: request.size,
       path: join(uploadDir, fileName),
       receivedBytes: 0,
       started: false,
+      ...(resumeKey ? { resumeKey } : {}),
+      resumed: false,
+      failed: false,
+      handedOver: false,
       staleTimeout: this.createStaleUploadTimeout(source, request.requestId),
       queue: Promise.resolve(),
     };
+    if (resumeKey) {
+      upload.queue = this.adoptResumable(resumeKey, upload);
+      this.live.set(resumeKey, upload);
+    }
     const uploads = this.pending.get(source) ?? new Map<string, PendingUpload>();
     uploads.set(request.requestId, upload);
     this.pending.set(source, uploads);
@@ -99,6 +140,43 @@ export class FileUploadStore {
     return operation;
   }
 
+  /** Bytes a previous attempt with this key left, if they fit this upload (R11). */
+  private async takeResumable(key: string, upload: PendingUpload): Promise<ResumeState | null> {
+    const previous = this.live.get(key);
+    let state: ParkedUpload | ResumeState | null = null;
+    let matches = false;
+    if (previous && previous !== upload) {
+      // The old socket has not been noticed dead yet (a half-open link): this attempt takes over.
+      previous.handedOver = true;
+      this.clearPendingUpload(previous);
+      previous.finished(null);
+      await previous.queue;
+      if (previous.started && !previous.failed && !previous.completed) {
+        state = previous;
+        matches = sameFile(previous, upload);
+      }
+    } else {
+      const parked = this.parked.get(key);
+      if (parked) {
+        this.parked.delete(key);
+        clearTimeout(parked.timeout);
+        state = parked;
+        matches = sameFile(parked, upload);
+      }
+    }
+    if (!state) return null;
+    const onDisk = matches ? await stat(state.path).catch(() => null) : null;
+    if (
+      onDisk?.isFile() &&
+      onDisk.size === state.receivedBytes &&
+      state.receivedBytes <= upload.size
+    ) {
+      return { id: state.id, path: state.path, receivedBytes: state.receivedBytes };
+    }
+    await rm(join(this.paseoHome, "uploads", state.id), { recursive: true, force: true });
+    return null;
+  }
+
   private async applyFrame(
     upload: PendingUpload,
     frame: FileTransferFrame,
@@ -110,10 +188,12 @@ export class FileUploadStore {
     try {
       if (frame.opcode === FileTransferOpcode.FileBegin) {
         await this.startWriting(upload);
+        upload.acked?.(upload.receivedBytes);
         return null;
       }
       if (frame.opcode === FileTransferOpcode.FileChunk) {
         await this.writeChunk(upload, frame.payload);
+        upload.acked?.(upload.receivedBytes);
         return null;
       }
       return await this.completeUpload(upload);
@@ -124,6 +204,10 @@ export class FileUploadStore {
   }
 
   private async startWriting(upload: PendingUpload): Promise<void> {
+    if (upload.resumed) {
+      upload.started = true;
+      return;
+    }
     await mkdir(join(this.paseoHome, "uploads", upload.id), { recursive: true });
     await writeFile(upload.path, new Uint8Array());
     upload.started = true;
@@ -146,6 +230,7 @@ export class FileUploadStore {
   private async completeUpload(upload: PendingUpload): Promise<FileUploadResponse> {
     this.clearPendingUpload(upload);
     if (upload.receivedBytes !== upload.size) {
+      upload.failed = true;
       await this.removeUploadDirectory(upload);
       return buildUploadResponse(
         upload,
@@ -176,12 +261,54 @@ export class FileUploadStore {
   private cancel(upload: PendingUpload): Promise<void> {
     if (upload.cleanup) return upload.cleanup;
     this.clearPendingUpload(upload);
-    upload.cleanup = upload.queue.then(async () => {
-      if (!upload.completed) await this.removeUploadDirectory(upload);
-      return undefined;
-    });
+    upload.cleanup = upload.queue.then(() => this.cleanUpCancelled(upload));
     upload.finished(null);
     return upload.cleanup;
+  }
+
+  private async cleanUpCancelled(upload: PendingUpload): Promise<void> {
+    if (upload.completed || upload.handedOver) return;
+    // R11: keep a resumable upload's bytes for a retry (on a new socket) to continue from.
+    if (upload.resumeKey && upload.started && !upload.failed) {
+      this.park(upload, upload.resumeKey);
+      return;
+    }
+    await this.removeUploadDirectory(upload);
+  }
+
+  /** R11: continues from the bytes an earlier attempt with the same key left (if any). */
+  private async adoptResumable(key: string, upload: PendingUpload): Promise<void> {
+    const state = await this.takeResumable(key, upload);
+    if (!state) return;
+    upload.id = state.id;
+    upload.path = state.path;
+    upload.receivedBytes = state.receivedBytes;
+    upload.resumed = true;
+  }
+
+  private park(upload: PendingUpload, key: string): void {
+    const earlier = this.parked.get(key);
+    if (earlier) {
+      clearTimeout(earlier.timeout);
+      if (earlier.id !== upload.id) {
+        void rm(join(this.paseoHome, "uploads", earlier.id), { recursive: true, force: true });
+      }
+    }
+    const timeout = setTimeout(() => {
+      if (this.parked.get(key)?.id !== upload.id) return;
+      this.parked.delete(key);
+      void rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
+    }, this.staleUploadTimeoutMs);
+    timeout.unref?.();
+    this.parked.set(key, {
+      id: upload.id,
+      path: upload.path,
+      fileName: upload.fileName,
+      mimeType: upload.mimeType,
+      size: upload.size,
+      receivedBytes: upload.receivedBytes,
+      timeout,
+    });
   }
 
   private clearPendingUpload(upload: PendingUpload): void {
@@ -189,9 +316,13 @@ export class FileUploadStore {
     const uploads = this.pending.get(upload.source);
     if (uploads?.get(upload.requestId) === upload) uploads.delete(upload.requestId);
     if (uploads?.size === 0) this.pending.delete(upload.source);
+    if (upload.resumeKey && this.live.get(upload.resumeKey) === upload) {
+      this.live.delete(upload.resumeKey);
+    }
   }
 
   private async removeFailedUpload(upload: PendingUpload): Promise<void> {
+    upload.failed = true;
     this.clearPendingUpload(upload);
     await this.removeUploadDirectory(upload);
   }
@@ -199,6 +330,13 @@ export class FileUploadStore {
   private async removeUploadDirectory(upload: PendingUpload): Promise<void> {
     await rm(join(this.paseoHome, "uploads", upload.id), { recursive: true, force: true });
   }
+}
+
+function sameFile(
+  a: Pick<PendingUpload, "fileName" | "mimeType" | "size">,
+  b: Pick<PendingUpload, "fileName" | "mimeType" | "size">,
+): boolean {
+  return a.fileName === b.fileName && a.mimeType === b.mimeType && a.size === b.size;
 }
 
 function buildUploadResponse(upload: PendingUpload, error: string | null): FileUploadResponse {

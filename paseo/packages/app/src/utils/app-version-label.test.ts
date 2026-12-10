@@ -7,6 +7,11 @@ describe("formatAppVersionLabel", () => {
     expect(formatAppVersionLabel(" 0.11.2 ", " 21 ")).toBe("0.11.2 (21)");
   });
 
+  it("names a running over-the-air update after the build", () => {
+    expect(formatAppVersionLabel("0.1.3", "22", "1a2b3c4d")).toBe("0.1.3 (22) · update 1a2b3c4d");
+    expect(formatAppVersionLabel("0.1.3", "22", null)).toBe("0.1.3 (22)");
+  });
+
   it("keeps the plain v-prefixed version where there is no native build", () => {
     expect(formatAppVersionLabel("0.11.2", null)).toBe("v0.11.2");
     expect(formatAppVersionLabel("0.11.2", "")).toBe("v0.11.2");

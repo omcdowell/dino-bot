@@ -17,7 +17,7 @@ import {
 } from "./worker-engine-config";
 
 /**
- * Host > Agents: "Workers", the global default engine for the bots' herdr workers (Automatic / Claude Code / pi).
+ * Host > Agents: "Workers", the global default engine for the bots' herdr workers (Automatic / Claude Code / pi / Antigravity).
  * Per-bot defaults are not set here ("ask your bot"). Hidden when the host's bots plugin does not answer
  * workers.settings (no plugin, or an older one). See worker-engine-config.ts.
  */

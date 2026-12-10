@@ -1,7 +1,8 @@
 // One scenario suite for both engines a bot runs on: pi (pi-optchat's SessionController, driven with pi's extension
 // events) and Claude Code (the optchat-cc provider, its engine and a fake TUI, driven as the mods drive it). Every
-// scenario runs on both. One Claude Code does not do is in CC_UNSUPPORTED with its reason; any other scenario must pass
-// on both. A feature merges when it passes here on both engines or joins that list (README: "Engine parity").
+// scenario runs on both, unless it needs a capability the engine states it lacks (NEEDS); then it must still fail
+// there, so a stale flag shows. A feature merges when it passes here on both engines or names its capability in NEEDS
+// (README: "Engine parity").
 import { strict as assert } from "node:assert";
 import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -12,6 +13,8 @@ import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { CcHost, type CcEngine } from "../server/cc/engine";
 import type { CcDelivery } from "../server/cc/deliver";
 import { createCcProvider } from "../server/cc/provider";
+import { CC_TUI_CAPS, PI_CAPS } from "../shared/engines";
+import type { EngineCaps } from "../shared/engine-caps";
 import { FIXTURE, OWN_ID } from "../../../optchat/test/restart-guard-cases.ts";
 
 const TMP = mkdtempSync(join(tmpdir(), "engines-"));
@@ -64,12 +67,31 @@ interface Driver {
   guard(command: string): Promise<boolean>;
 }
 
-/** What Claude Code bots do not do, each with why. A scenario here is not run on Claude Code. */
-export const CC_UNSUPPORTED: Record<string, string> = {
-  "steer into the running turn":
-    "the TUI cannot take input mid-turn without Claude Code queueing it into the turn unseen; a steered message is typed after the turn and runs as its own turn",
-  "stop leaves a stop line in the log": "Claude Code's transcript has no entry for an interrupt; pi logs `Agent aborted` from its aborted reply",
-  "a provider error is logged": "Claude Code does not put a failed API call into its transcript, so the view mod has nothing to log; the chat shows the error",
+/**
+ * What a bot does beyond the engine contract: whether the engine's own log (what OptChat's memory reads) has a line
+ * for a stop and for a failed model call. Not in EngineCaps: through the contract both come as a turn's end
+ * (stopped / error), and C3/C5 in engine-contract.test.ts check that for every engine.
+ */
+interface LogCaps {
+  /** pi logs `Agent aborted` from its aborted reply; Claude Code's transcript has no entry for an interrupt. */
+  logsStop: boolean;
+  /** pi logs the failed reply; Claude Code does not put a failed API call into its transcript (the chat shows it). */
+  logsError: boolean;
+}
+type ParityCaps = EngineCaps & LogCaps;
+/** Each engine's capabilities: the engine table's (checked by engine-contract.test.ts), plus its log's. */
+export const PARITY_CAPS: Record<"pi" | "claude code", ParityCaps> = {
+  pi: { ...PI_CAPS, logsStop: true, logsError: true },
+  // This suite drives Claude Code through its TUI (a fake TUI), so the TUI runtime's caps.
+  "claude code": { ...CC_TUI_CAPS, logsStop: false, logsError: false },
+};
+
+/** The scenarios that need a capability, as a check on an engine's caps. Any other scenario runs on every engine. */
+export const NEEDS: Record<string, (caps: ParityCaps) => boolean> = {
+  // A message sent mid-turn joins it only on an engine whose caps.steer is into-turn (C6 checks both ways).
+  "steer into the running turn": caps => caps.steer === "into-turn",
+  "stop leaves a stop line in the log": caps => caps.logsStop,
+  "a provider error is logged": caps => caps.logsError,
 };
 
 // ------------------------------------------------------------------ pi (pi-optchat's controller)
@@ -488,16 +510,15 @@ const SCENARIOS: Record<string, (b: Driver) => Promise<void>> = {
 };
 
 describe("engine parity: every scenario on pi and on Claude Code", () => {
-  for (const [name, run] of Object.entries(SCENARIOS)) {
-    it(`pi: ${name}`, async () => run(await piBot()));
-    // Listed as unsupported: it must still fail on Claude Code, so the list shrinks when Claude Code gains it.
-    if (name in CC_UNSUPPORTED) it(`claude code: ${name} (unsupported: still fails)`, async () => assert.rejects(async () => run(await ccBot())));
-    else it(`claude code: ${name}`, async () => run(await ccBot()));
-  }
-  it("CC_UNSUPPORTED names only scenarios, each with a reason", () => {
-    for (const [name, why] of Object.entries(CC_UNSUPPORTED)) {
-      assert.ok(name in SCENARIOS, `${name} is a scenario`);
-      assert.ok(why.trim().length > 10, `${name} has a reason`);
+  const bots: Record<keyof typeof PARITY_CAPS, () => Promise<Driver>> = { pi: piBot, "claude code": ccBot };
+  for (const [name, run] of Object.entries(SCENARIOS))
+    for (const [engine, bot] of Object.entries(bots) as Array<[keyof typeof PARITY_CAPS, () => Promise<Driver>]>) {
+      // Lacking a capability the scenario needs: it must still fail, so the flag changes when the engine gains it.
+      if (NEEDS[name] && !NEEDS[name](PARITY_CAPS[engine]))
+        it(`${engine}: ${name} (lacks the capability: still fails)`, async () => assert.rejects(async () => run(await bot())));
+      else it(`${engine}: ${name}`, async () => run(await bot()));
     }
+  it("NEEDS names only scenarios", () => {
+    for (const name of Object.keys(NEEDS)) assert.ok(name in SCENARIOS, `${name} is a scenario`);
   });
 });

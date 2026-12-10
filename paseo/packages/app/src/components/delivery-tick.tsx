@@ -1,7 +1,11 @@
 import { memo } from "react";
 import { View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { AlertCircle, Check, CheckCheck, Clock, HelpCircle } from "lucide-react-native";
+import AlertCircle from "lucide-react-native/icons/circle-alert";
+import Check from "lucide-react-native/icons/check";
+import CheckCheck from "lucide-react-native/icons/check-check";
+import Clock from "lucide-react-native/icons/clock";
+import HelpCircle from "lucide-react-native/icons/circle-question-mark";
 import { useTranslation } from "react-i18next";
 import type { Theme } from "@/styles/theme";
 

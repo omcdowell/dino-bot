@@ -18,7 +18,9 @@ import {
   type BottomSheetBackgroundProps,
 } from "@gorhom/bottom-sheet";
 import Animated, { useAnimatedStyle } from "react-native-reanimated";
-import { ArrowLeft, Search, X } from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Search from "lucide-react-native/icons/search";
+import X from "lucide-react-native/icons/x";
 import {
   IsolatedBottomSheetModal,
   type ContextBridge,

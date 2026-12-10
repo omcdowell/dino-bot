@@ -4,8 +4,9 @@ import { resolveVoiceUnavailableMessage } from "@/utils/server-info-capabilities
 import type { DaemonServerInfo } from "@/stores/session-store";
 import type { AudioEngine } from "@/audio";
 import {
-  THINKING_TONE_NATIVE_PCM_BASE64,
+  THINKING_TONE_NATIVE_PCM_BYTES,
   THINKING_TONE_NATIVE_PCM_DURATION_MS,
+  loadThinkingTonePcm16,
 } from "@/utils/thinking-tone.native-pcm";
 
 const PCM_MIME_TYPE = "audio/pcm;rate=16000;bits=16";
@@ -211,11 +212,11 @@ export function createVoiceRuntime(deps: VoiceRuntimeDeps): VoiceRuntime {
     controller: null,
     timeout: null,
   };
-  const cuePcm16 = Uint8Array.from(Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64"));
   const cueSource = {
-    size: cuePcm16.byteLength,
+    size: THINKING_TONE_NATIVE_PCM_BYTES,
     type: "audio/pcm;rate=16000;bits=16",
     async arrayBuffer() {
+      const cuePcm16 = await loadThinkingTonePcm16();
       return cuePcm16.buffer.slice(cuePcm16.byteOffset, cuePcm16.byteOffset + cuePcm16.byteLength);
     },
   };

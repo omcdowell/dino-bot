@@ -1,12 +1,13 @@
 # Release: build every tarball from this repo's own folders at the tag (paseo/, plugins/bots/,
 # optchat/, addons/paseo-apns/; external pins in build/sources.json) on clean runners,
-# checksum it, sign it keyless with Sigstore (cosign; no key exists anywhere), and publish a
-# GitHub Release. install.sh and `dinobot update` refuse any tarball whose signature is not from
-# THIS file at a v* tag of THIS repo (lib/signing.json), so renaming or moving this file, or
-# releasing from a branch, breaks installs on purpose.
+# checksum it, and sign it keyless with Sigstore (cosign sign-blob; <file>.sigstore.json: GitHub's
+# OIDC token for THIS file at a v* tag of THIS repo -> Fulcio certificate, logged in Rekor). No
+# signing secret exists. install.sh and `dinobot update` check that bundle with Sigstore's
+# JavaScript library on DinoBot's own Node (lib/sigstore-verify.mjs; R3b): no cosign download on
+# users' computers. --verify=cosign checks the same bundle with cosign, for one more release.
 #
 # Trigger: push a tag v<semver> (e.g. v0.1.0) on a reviewed commit of main.
-# Secrets: none required: every source is a folder of the tagged commit (one checkout).
+# Secrets: none for signing. Every source is a folder of the tagged commit.
 #          DINOBOT_PRIVATE_GUARD (optional): build/private-guard.sh's patterns.
 #
 # Why cosign and not GitHub artifact attestations: attestations need a public repo (or Enterprise
@@ -110,6 +111,8 @@ jobs:
             dist/dinobot-${{ matrix.target }}.tar.gz.sha256
             dist/dinobot-${{ matrix.target }}.tar.zst
             dist/dinobot-${{ matrix.target }}.tar.zst.sha256
+            dist/dinobot-${{ matrix.target }}-pack-*.tar.zst
+            dist/dinobot-${{ matrix.target }}-pack-*.tar.zst.sha256
             dist/install.sh
           if-no-files-found: error
           retention-days: 1 # only the release job reads them; keeps artifact storage (Free: 500 MB) near zero
@@ -164,6 +167,8 @@ jobs:
             dist/dinobot-${{ matrix.target }}.tar.gz.sha256
             dist/dinobot-${{ matrix.target }}.tar.zst
             dist/dinobot-${{ matrix.target }}.tar.zst.sha256
+            dist/dinobot-${{ matrix.target }}-pack-*.tar.zst
+            dist/dinobot-${{ matrix.target }}-pack-*.tar.zst.sha256
             dist/install.sh
           if-no-files-found: error
           retention-days: 1 # only the release job reads them; keeps artifact storage (Free: 500 MB) near zero
@@ -248,6 +253,11 @@ jobs:
               cp "$d/dinobot-$t.$x" "$d/dinobot-$t.$x.sha256" release/
               (cd release && sha256sum -c "dinobot-$t.$x.sha256")
             done
+            # Packs (lib/packs.json): the core tarball's MANIFEST.json lists their checksums.
+            for f in "$d"/dinobot-$t-pack-*.tar.zst; do
+              cp "$f" "$f.sha256" release/
+              (cd release && sha256sum -c "$(basename "$f").sha256")
+            done
           done
           # install.sh is stamped identically on every runner; publish one, refuse if they differ.
           # The desktop app: one AppImage and one dmg, each checked against its .sha256.
@@ -267,7 +277,7 @@ jobs:
             const s = readFileSync("release/install.sh", "utf8");
             if (stampSigning(s, JSON.parse(readFileSync("lib/signing.json", "utf8"))) !== s) { console.error("install.sh is not stamped from lib/signing.json"); process.exit(1); }'
           ls -la release
-      - name: the signature checker, compressed (install.sh's first download; same pinned binary)
+      - name: the signature checker, compressed (for --verify=cosign only, kept one more release; same pinned binary)
         run: |
           targets=$(ls release | sed -n 's/^dinobot-\(.*\)\.tar\.gz$/\1/p')
           build/cosign-assets.sh release $targets
@@ -292,6 +302,28 @@ jobs:
             cosign verify-blob "$f" --bundle "$f.sigstore.json" \
               --certificate-identity-regexp "$RE" --certificate-oidc-issuer "$ISS" \
               --certificate-github-workflow-repository "$REPO"
+          done
+      - name: verify exactly as install.sh / dinobot update will by default (sigstore-js, R3b)
+        run: |
+          RE=$(node -e 'import("./lib/signature.mjs").then(m => console.log(m.identityRegexp()))')
+          ISS=$(jq -r .issuer lib/signing.json); REPO=$(jq -r .repo lib/signing.json)
+          cd release
+          for f in dinobot-*.tar.gz dinobot-*.tar.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS; do
+            node ../lib/sigstore-verify.mjs --file "$f" --bundle "$f.sigstore.json" \
+              --identity-re "$RE" --issuer "$ISS" --repo "$REPO" --tuf-cache "$RUNNER_TEMP/sigstore-js"
+          done
+      - name: each tarball's Node and verifier are the ones install.sh pins (it runs them to check the signature)
+        run: |
+          for t in release/dinobot-*.tar.gz; do
+            target=$(basename "$t" .tar.gz); target=${target#dinobot-}
+            want=$(jq -r --arg t "$target" '.verifier.nodeSha256[$t] // empty' lib/signing.json)
+            [ -n "$want" ] || { echo "no verifier.nodeSha256 for $target in lib/signing.json"; exit 1; }
+            got=$(tar -xzOf "$t" "dinobot-$target/node/bin/node" | sha256sum | cut -d' ' -f1)
+            [ "$got" = "$want" ] || { echo "$target: node/bin/node is $got, install.sh pins $want (re-pin verifier.nodeSha256 when bumping Node)"; exit 1; }
+            for p in $(sed -n 's/^VERIFIER_SHA256S="\([^"]*\)".*/\1/p' release/install.sh); do
+              got=$(tar -xzOf "$t" "dinobot-$target/${p%%=*}" | sha256sum | cut -d' ' -f1)
+              [ "$got" = "${p#*=}" ] || { echo "$target: ${p%%=*} does not match install.sh's pin"; exit 1; }
+            done
           done
       - name: GitHub artifact attestation (public repos only; Free plan has none for private)
         if: ${{ !github.event.repository.private }}

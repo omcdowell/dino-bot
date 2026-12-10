@@ -65,6 +65,7 @@ import {
 } from "./home-format";
 import { rowWorkerCount, showWorkerCount, statusText, STATUS_LABEL, type BotStatus } from "./status";
 import { accentText } from "./accent";
+import { pausedLabel } from "../shared/paused";
 import { openChatPatiently, startingLabel } from "./bot-open";
 
 export { BOTS_PREVIEWS_KEY } from "./bot-data";
@@ -197,9 +198,11 @@ function useRowState(
   };
 }
 
-function PreviewLine({ preview, status, theme }: { preview: BotPreview | null; status: BotStatus; theme: PluginTheme }) {
+function PreviewLine({ preview, status, theme, paused = null }: { preview: BotPreview | null; status: BotStatus; theme: PluginTheme; paused?: string | null }) {
   const c = theme.colors;
-  const emphasised = status === "unread" || status === "needs-you" || status === "stalled";
+  // A rate limit paused it (server/limits.ts): said in place of the preview while it is not working or asking.
+  const showPaused = !!paused && status !== "working" && status !== "needs-you";
+  const emphasised = showPaused || status === "unread" || status === "needs-you" || status === "stalled";
   const fallback = status === "none" ? "No chat yet" : STATUS_LABEL[status] || "";
   return (
     <View style={{ flex: 1, flexDirection: "row", alignItems: "center", minWidth: 0 }}>
@@ -212,7 +215,7 @@ function PreviewLine({ preview, status, theme }: { preview: BotPreview | null; s
         numberOfLines={1}
         style={{ flex: 1, fontSize: 15, color: emphasised ? c.foreground : c.foregroundMuted }}
       >
-        {preview?.text ?? fallback}
+        {showPaused ? pausedLabel(paused!) : (preview?.text ?? fallback)}
       </Text>
     </View>
   );
@@ -233,11 +236,13 @@ function BotHomeRow({
   hostAway,
   onHold,
   variant = "list",
+  paused = null,
 }: {
   bot: Bot;
   theme: PluginTheme;
   workers: number;
   stalled: number;
+  paused?: string | null;
   quiet: QuietAnswer;
   previews: Previews;
   now: number;
@@ -268,7 +273,7 @@ function BotHomeRow({
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${bot.name}${preview ? `. ${preview.text}` : ""}`}
+      accessibilityLabel={`${bot.name}${paused && status !== "working" && status !== "needs-you" ? `. ${pausedLabel(paused)}` : preview ? `. ${preview.text}` : ""}`}
       testID={held ? `bots-held-row-${bot.id}` : `bots-home-row-${bot.id}`}
       ref={ref}
       onPress={() => onOpen(bot)}
@@ -297,7 +302,7 @@ function BotHomeRow({
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
-          <PreviewLine preview={preview} status={status} theme={theme} />
+          <PreviewLine preview={preview} status={status} theme={theme} paused={paused} />
           {busy ? (
             <ActivityIndicator size="small" color={c.foregroundMuted} style={{ marginLeft: 10 }} />
           ) : (
@@ -337,6 +342,7 @@ function PinnedBotTile({
   labelWidth,
   onHold,
   variant = "list",
+  paused = null,
 }: {
   bot: Bot;
   theme: PluginTheme;
@@ -356,6 +362,8 @@ function PinnedBotTile({
   labelWidth?: number;
   onHold?: OnHold;
   variant?: Variant;
+  /** A rate limit paused it: when it resumes (server/limits.ts). */
+  paused?: string | null;
 }) {
   const ref = useRef<View>(null);
   const held = variant === "held";
@@ -373,11 +381,13 @@ function PinnedBotTile({
     [bot.id, lastActivityAt, live, onActivity, status],
   );
   const c = theme.colors;
-  const label = STATUS_LABEL[status];
+  // A rate limit paused it: said in place of the status (not "Error") while it is not working or asking.
+  const pausedText = paused && status !== "working" && status !== "needs-you" ? pausedLabel(paused) : null;
+  const label = pausedText ?? STATUS_LABEL[status];
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`${bot.name}${label ? `, ${statusText(status, count)}` : ""}`}
+      accessibilityLabel={`${bot.name}${pausedText ? `, ${pausedText}` : label ? `, ${statusText(status, count)}` : ""}`}
       testID={held ? `bots-held-pinned-${bot.id}` : `bots-home-pinned-${bot.id}`}
       ref={ref}
       onPress={() => onOpen(bot)}
@@ -422,13 +432,13 @@ function PinnedBotTile({
           <Text numberOfLines={1} style={{ fontSize: 14, color: c.foregroundMuted, opacity: stale ? 0.6 : 1, flexShrink: 1 }}>
             {label}
           </Text>
-          <StatusTrail
+          {pausedText ? null : <StatusTrail
             status={status}
             workers={count}
             runningMs={since !== null ? now - since : null}
             theme={theme}
             stale={stale}
-          />
+          />}
         </View>
       ) : null}
     </Pressable>
@@ -453,7 +463,7 @@ function ManageLinks({ theme, onRequest }: { theme: PluginTheme; onRequest(reque
 }
 
 export function HomeScreen({ theme, navigation, host }: PluginScreenProps) {
-  const { bots, isLoading, error, lastKnown: listIsLastKnown, workerCounts, stalledCounts, quiet, refetch } = useBotsData();
+  const { bots, isLoading, error, lastKnown: listIsLastKnown, workerCounts, stalledCounts, pausedUntil, quiet, refetch } = useBotsData();
   const { previews, refetch: refetchPreviews } = usePreviews();
   // Avatar saves made in the designer (AV3): sent from here, retried at once when the host answers again.
   useAvatarOutboxSender(!listIsLastKnown);
@@ -592,6 +602,7 @@ export function HomeScreen({ theme, navigation, host }: PluginScreenProps) {
         bot={entry.bot}
         workers={workerCounts.get(entry.bot.id) ?? 0}
         stalled={stalledCounts.get(entry.bot.id) ?? 0}
+        paused={pausedUntil.get(entry.bot.id) ?? null}
         busy={busyBot === entry.bot.id}
         size={variant === "held" ? 72 : avatarSize}
         width={variant === "held" ? 156 : columns.columnWidth}
@@ -632,6 +643,7 @@ export function HomeScreen({ theme, navigation, host }: PluginScreenProps) {
         bot={row.bot}
         workers={workerCounts.get(row.bot.id) ?? 0}
         stalled={stalledCounts.get(row.bot.id) ?? 0}
+        paused={pausedUntil.get(row.bot.id) ?? null}
         busy={busyBot === row.bot.id}
         variant={variant}
         onHold={onHold}

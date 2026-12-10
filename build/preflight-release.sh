@@ -83,6 +83,8 @@ say "secret scan ok"
 # 5. The release job's collect step on this one tarball; the verify step's identity regexp.
 mkdir -p "$W/rel/out/tarball-linux-x64"
 cp "$R"/dist/dinobot-linux-x64.tar.gz "$R"/dist/dinobot-linux-x64.tar.gz.sha256 "$R"/dist/dinobot-linux-x64.tar.zst "$R"/dist/dinobot-linux-x64.tar.zst.sha256 "$R"/dist/install.sh "$W/rel/out/tarball-linux-x64/"
+# The packs (R2/R4): the build job uploads them with the tarballs, and the collect step copies and checks them.
+cp "$R"/dist/dinobot-linux-x64-pack-*.tar.zst "$R"/dist/dinobot-linux-x64-pack-*.tar.zst.sha256 "$W/rel/out/tarball-linux-x64/"
 # The desktop job's two files (not built here: build/ci-desktop.sh needs its own runners): small
 # stand-ins with real .sha256 files, so the step's own checks (one AppImage, one dmg, checksums) run.
 mkdir -p "$W/rel/out/desktop-stand-in"

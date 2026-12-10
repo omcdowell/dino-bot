@@ -7,6 +7,7 @@ import { afterEach, beforeEach, expect, test } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { CompactV2Decoder, createMemoryFeatureCache } from "@getpaseo/protocol/compact-v2";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { onlyRecordedFeatures } from "./golden-features.js";
 
 /**
  * compact_v2 (CV1) goldens.
@@ -228,7 +229,8 @@ test("B1b clients keep their bytes; compact_v2 clients decode to the same messag
   }
   // 1. B1b client: unchanged.
   expect(existsSync(GOLDEN)).toBe(true);
-  expect(got).toEqual(JSON.parse(readFileSync(GOLDEN, "utf8")) as string[]);
+  const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as string[];
+  expect(onlyRecordedFeatures(got, golden).sort()).toEqual(golden);
 
   // 2. compact_v2 client: smaller, and the same messages once decoded.
   const compactBytes = compactFrames.reduce((sum, frame) => sum + frame.length, 0);

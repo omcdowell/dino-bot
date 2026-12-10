@@ -1,3 +1,4 @@
+import { runningOtaUpdateLabel } from "@/ota/ota-entry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
@@ -14,26 +15,23 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { Buffer } from "buffer";
-import {
-  ArrowLeft,
-  Settings,
-  Palette,
-  Server,
-  Network,
-  Bot,
-  Boxes,
-  Gauge,
-  Keyboard,
-  Stethoscope,
-  Info,
-  Bell,
-  Shield,
-  Plus,
-  Smartphone,
-  Blocks,
-  MessageSquare,
-} from "lucide-react-native";
+import ArrowLeft from "lucide-react-native/icons/arrow-left";
+import Settings from "lucide-react-native/icons/settings";
+import Palette from "lucide-react-native/icons/palette";
+import Server from "lucide-react-native/icons/server";
+import Network from "lucide-react-native/icons/network";
+import Bot from "lucide-react-native/icons/bot";
+import Boxes from "lucide-react-native/icons/boxes";
+import Gauge from "lucide-react-native/icons/gauge";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import Stethoscope from "lucide-react-native/icons/stethoscope";
+import Info from "lucide-react-native/icons/info";
+import Bell from "lucide-react-native/icons/bell";
+import Shield from "lucide-react-native/icons/shield";
+import Plus from "lucide-react-native/icons/plus";
+import Smartphone from "lucide-react-native/icons/smartphone";
+import Blocks from "lucide-react-native/icons/blocks";
+import MessageSquare from "lucide-react-native/icons/message-square";
 import { DropdownTrigger } from "@/components/ui/dropdown-trigger";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { SidebarHeaderRow } from "@/components/sidebar/sidebar-header-row";
@@ -88,7 +86,7 @@ import { RELEASE_POLICY } from "@/constants/flavour";
 import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { LicencesRow } from "@/licences/licences-row";
-import { THINKING_TONE_NATIVE_PCM_BASE64 } from "@/utils/thinking-tone.native-pcm";
+import { loadThinkingTonePcm16 } from "@/utils/thinking-tone.native-pcm";
 import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
 import {
   LANGUAGE_OPTIONS,
@@ -1012,7 +1010,11 @@ export default function SettingsScreen({ view, openAddHostIntent = null }: Setti
   const appVersion = resolveAppVersion();
   // About row: the display version (DinoBot's in the public build); appVersion (engine) stays for
   // the host version rows.
-  const appVersionText = formatAppVersionLabel(resolveDisplayVersion(), resolveNativeBuildNumber());
+  const appVersionText = formatAppVersionLabel(
+    resolveDisplayVersion(),
+    resolveNativeBuildNumber(),
+    runningOtaUpdateLabel(),
+  );
   const isCompactLayout = useIsCompactFormFactor();
   const insets = useSafeAreaInsets();
   const insetBottomStyle = useMemo(() => ({ paddingBottom: insets.bottom }), [insets.bottom]);
@@ -1068,7 +1070,7 @@ export default function SettingsScreen({ view, openAddHostIntent = null }: Setti
     setPlaybackTestResult(null);
 
     try {
-      const bytes = Buffer.from(THINKING_TONE_NATIVE_PCM_BASE64, "base64");
+      const bytes = await loadThinkingTonePcm16();
       await voiceAudioEngine.initialize();
       voiceAudioEngine.stop();
       await voiceAudioEngine.play({

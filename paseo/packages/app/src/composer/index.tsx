@@ -30,19 +30,17 @@ import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { useIsCompactFormFactor } from "@/constants/layout";
 import { useHasFinePointer } from "@/hooks/use-fine-pointer";
 import { useShallow } from "zustand/shallow";
-import {
-  ArrowUp,
-  Square,
-  Pencil,
-  AudioLines,
-  CircleDot,
-  FileText,
-  GitPullRequest,
-  Image as ImageIcon,
-  Camera,
-  ClipboardPaste,
-  Paperclip,
-} from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Square from "lucide-react-native/icons/square";
+import Pencil from "lucide-react-native/icons/pencil";
+import AudioLines from "lucide-react-native/icons/audio-lines";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import FileText from "lucide-react-native/icons/file-text";
+import GitPullRequest from "lucide-react-native/icons/git-pull-request";
+import ImageIcon from "lucide-react-native/icons/image";
+import Camera from "lucide-react-native/icons/camera";
+import ClipboardPaste from "lucide-react-native/icons/clipboard-paste";
+import Paperclip from "lucide-react-native/icons/paperclip";
 import * as Clipboard from "expo-clipboard";
 import { FOOTER_HEIGHT } from "@/constants/layout";
 import {

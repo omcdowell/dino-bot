@@ -353,3 +353,137 @@ describe("update: the Claude Code bots line follows the runtime", () => {
     for (const r of ["tui", " TUI "]) assert.equal(ccBotsAfterUpdate("0.2.0", r), tui, r);
   });
 });
+
+describe("update keeps previous.tar.zst; rollback puts it back offline (R5)", () => {
+  /** rollback() in a child, with the same stand-ins as runUpdate. */
+  function runRollback(L, opts = {}, { ready = [true] } = {}) {
+    const code = `import { rollback } from ${JSON.stringify(join(HERE, "lib", "rollback.mjs"))};
+      const answers = ${JSON.stringify(ready)}; const calls = [];
+      const r = await rollback(${JSON.stringify(L)}, ${JSON.stringify(opts)}, {
+        startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); return []; },
+        waitForReady: async () => ({ ready: answers.length > 1 ? answers.shift() : answers[0] }),
+        daemonUp: async () => true, waitIdle: async () => ({ code: 0 }),
+      });
+      console.log("RESULT" + JSON.stringify({ ...r, calls }));`;
+    const c = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: L.home, DINOBOT_NO_PATH_LINK: "1" }, timeout: 120_000 });
+    const m = /RESULT(.*)/.exec(c.stdout);
+    return { r: m ? JSON.parse(m[1]) : { crashed: c.stderr }, out: c.stdout + c.stderr };
+  }
+
+  it("update: no app.old folder, previous.tar.zst + previous.json instead; rollback restores it, twice undoes", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    const up = runUpdate(L, { tarball: tar });
+    assert.equal(up.r.ok, true, up.out);
+    assert.ok(!existsSync(join(L.root, "app.old")), "no full second copy");
+    const meta = JSON.parse(readFileSync(join(L.root, "previous.json"), "utf8"));
+    assert.equal(meta.version, "0.1.8");
+    assert.equal(meta.tarballSha256, "old");
+    assert.equal(meta.archiveSha256, sha(join(L.root, "previous.tar.zst")));
+    assert.match(up.out, /previous\.tar\.zst until the next update; `dinobot rollback` puts it back/);
+    // Offline: the source tarball is gone.
+    rmSync(tar);
+    const back = runRollback(L);
+    assert.equal(back.r.ok, true, back.out);
+    assert.equal(builtOf(L), "old");
+    assert.deepEqual(back.r.calls, ["start none restart"]);
+    assert.match(back.out, /Rolled back DinoBot 0\.1\.9 -> 0\.1\.8/);
+    assert.equal(JSON.parse(readFileSync(L.state, "utf8")).tarballSha256, "old");
+    assert.equal(JSON.parse(readFileSync(join(L.root, "previous.json"), "utf8")).version, "0.1.9");
+    assert.ok(!existsSync(join(L.root, "app.rollback")) && !existsSync(join(L.root, "app.new")));
+    const again = runRollback(L);
+    assert.equal(again.r.ok, true, again.out);
+    assert.equal(builtOf(L), "new");
+  });
+
+  it("rollback: the restored version does not start -> the current one is put back; a damaged archive is refused", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const L = installed(d);
+    assert.equal(runUpdate(L, { tarball: tar }).r.ok, true);
+    const bad = runRollback(L, {}, { ready: [false, true] });
+    assert.equal(bad.r.ok, false, bad.out);
+    assert.equal(bad.r.restored, true);
+    assert.equal(builtOf(L), "new");
+    assert.ok(existsSync(join(L.root, "previous.tar.zst")), "archive kept");
+    writeFileSync(join(L.root, "previous.tar.zst"), Buffer.concat([readFileSync(join(L.root, "previous.tar.zst")), Buffer.from("x")]));
+    const damaged = runRollback(L);
+    assert.equal(damaged.r.damaged, true, damaged.out);
+    assert.equal(builtOf(L), "new");
+  });
+
+  it("nothing kept: says so; --keep-app-old keeps the old full folder (one release) and rollback uses it", () => {
+    const d = mkdtempSync(join(TMP, "u-"));
+    const L = installed(d);
+    const none = runRollback(L);
+    assert.equal(none.r.nothing, true, none.out);
+    const tar = release(d, { version: "0.1.9", built: "new" });
+    const up = runUpdate(L, { tarball: tar, keepAppOld: true });
+    assert.equal(up.r.ok, true, up.out);
+    assert.ok(existsSync(join(L.root, "app.old", "MANIFEST.json")));
+    assert.ok(!existsSync(join(L.root, "previous.tar.zst")));
+    const back = runRollback(L);
+    assert.equal(back.r.ok, true, back.out);
+    assert.equal(builtOf(L), "old");
+    assert.ok(!existsSync(join(L.root, "app.old")), "used, then the current one packed");
+    assert.equal(JSON.parse(readFileSync(join(L.root, "previous.json"), "utf8")).version, "0.1.9");
+  });
+});
+
+describe("downloadPack: resumable per-pack downloads (Range + sha256)", () => {
+  async function server(file) {
+    const log = [];
+    const srv = http.createServer((req, res) => {
+      const data = readFileSync(file);
+      const m = /bytes=(\d+)-/.exec(req.headers.range ?? "");
+      const from = m ? Number(m[1]) : 0;
+      log.push(req.headers.range ?? "-");
+      const rest = data.subarray(from);
+      res.writeHead(m ? 206 : 200, { "content-length": rest.length, ...(m ? { "content-range": `bytes ${from}-${data.length - 1}/${data.length}` } : {}) });
+      res.end(rest);
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    return { srv, log, url: `http://127.0.0.1:${srv.address().port}/pack` };
+  }
+  it("a .part from an earlier run of the same file is resumed; one of another file is dropped first", async () => {
+    const { downloadPack } = await import("../lib/pack-download.mjs");
+    const d = mkdtempSync(join(TMP, "p-"));
+    const src = join(d, "src");
+    writeFileSync(src, Buffer.alloc(300_000, 7));
+    const want = sha(src);
+    const { srv, log, url } = await server(src);
+    try {
+      const dest = join(d, "pack.tar.zst");
+      writeFileSync(`${dest}.part`, readFileSync(src).subarray(0, 150_000));
+      writeFileSync(`${dest}.part.json`, JSON.stringify({ url, sha256: want }));
+      const r = await downloadPack({ url, dest, sha256: want });
+      assert.equal(r.resumed, true);
+      assert.equal(r.sha256, want);
+      assert.deepEqual(log, ["bytes=150000-"]);
+      assert.ok(!existsSync(`${dest}.part`) && !existsSync(`${dest}.part.json`));
+      // A .part of another release (another sha256): not resumed.
+      rmSync(dest);
+      log.length = 0;
+      writeFileSync(`${dest}.part`, Buffer.alloc(150_000, 1));
+      writeFileSync(`${dest}.part.json`, JSON.stringify({ url, sha256: "0".repeat(64) }));
+      const r2 = await downloadPack({ url, dest, sha256: want });
+      assert.equal(r2.resumed, false);
+      assert.deepEqual(log, ["-"]);
+      // Resumed bytes that turn out wrong (same sha256 claimed): once more from the start, then fine.
+      rmSync(dest);
+      log.length = 0;
+      writeFileSync(`${dest}.part`, Buffer.alloc(150_000, 1));
+      writeFileSync(`${dest}.part.json`, JSON.stringify({ url, sha256: want }));
+      const r3 = await downloadPack({ url, dest, sha256: want });
+      assert.equal(r3.sha256, want);
+      assert.deepEqual(log, ["bytes=150000-", "-"]);
+      // A fresh download that does not match: ChecksumError, nothing left behind.
+      rmSync(dest);
+      await assert.rejects(downloadPack({ url, dest, sha256: "f".repeat(64) }), /checksum mismatch/);
+      assert.ok(!existsSync(dest) && !existsSync(`${dest}.part`));
+    } finally {
+      srv.close();
+    }
+  });
+});

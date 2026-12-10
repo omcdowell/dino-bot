@@ -229,6 +229,54 @@ test("messages go one at a time per agent, in order, each after the previous has
   expect(daemon.calls.map((call) => call.text)).toEqual(["first", "second"]);
 });
 
+test("a message whose save fails is not sent and is taken back out (PL1)", async () => {
+  // The phone store refused the write ("database is locked"): the composer keeps the text, so
+  // the message must not also go, or the next send carries it a second time glued to new text.
+  const failing = new MemoryStorage();
+  let failNext = true;
+  failing.setItem = async (key: string, value: string) => {
+    if (failNext) {
+      failNext = false;
+      throw new Error("database is locked");
+    }
+    failing.values.set(key, value);
+  };
+  setOutboxBackingStorageForTests(failing);
+  await expect(write("lost")).rejects.toThrow("database is locked");
+  await settle();
+  expect(daemon.calls).toHaveLength(0);
+  expect(getOutboxRecord("id-lost")).toBeUndefined();
+
+  await write("again");
+  await settle();
+  expect(daemon.calls.map((call) => call.text)).toEqual(["again"]);
+  expect(failing.values.get("paseo-outbox")).not.toContain("id-lost");
+});
+
+test("a new message goes only once it is on disk (PL1)", async () => {
+  const slow = new MemoryStorage();
+  let land: (() => void) | null = null;
+  slow.setItem = (key: string, value: string) =>
+    new Promise<void>((resolve) => {
+      land = () => {
+        slow.values.set(key, value);
+        resolve();
+      };
+    });
+  setOutboxBackingStorageForTests(slow);
+  const saved = write("slow");
+  for (let index = 0; index < 20; index += 1) await Promise.resolve();
+  expect(getOutboxRecord("id-slow")).toBeDefined();
+  expect(daemon.calls).toHaveLength(0);
+  land!();
+  await saved;
+  slow.setItem = async (key: string, value: string) => {
+    slow.values.set(key, value);
+  };
+  await settle();
+  expect(daemon.calls.map((call) => call.text)).toEqual(["slow"]);
+});
+
 test("nothing goes while offline; the online edge sends it", async () => {
   online = false;
   await write("waiting");

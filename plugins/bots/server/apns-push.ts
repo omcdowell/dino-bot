@@ -33,7 +33,17 @@ export type PushOutcome =
   | { kind: "failed"; message: string };
 
 export type PushStatus =
-  | { reachable: true; configured: boolean; devices: number; nextSlotAt: string | null; rateWindowSeconds: number; perSender: boolean }
+  | {
+      reachable: true;
+      configured: boolean;
+      /** Raw-APNs device tokens for the add-on's topic. */
+      devices: number;
+      /** Expo push tokens; /notify sends to these too (0 from an add-on that predates them). */
+      expoDevices: number;
+      nextSlotAt: string | null;
+      rateWindowSeconds: number;
+      perSender: boolean;
+    }
   | { reachable: false; message: string };
 
 export interface PushPort {
@@ -115,6 +125,7 @@ export function httpPush(env: NodeJS.ProcessEnv, fetchImpl: typeof fetch = fetch
         reachable: true,
         configured: b.configured === true,
         devices: Number(b.devices) || 0,
+        expoDevices: Number(b.expoDevices) || 0,
         nextSlotAt: typeof b.nextSlotAt === "string" ? b.nextSlotAt : null,
         rateWindowSeconds: Number(b.rateWindowSeconds) || 600,
         perSender: b.perSender === true,

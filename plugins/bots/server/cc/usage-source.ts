@@ -21,6 +21,7 @@
  */
 import { readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { realDir } from "../data-root.mjs";
 import { z } from "zod";
 import { CC_PROVIDER_ID } from "../../shared/engines";
 import {
@@ -84,8 +85,8 @@ export function createCcUsageSource(opts: CcUsageSourceOptions): CcUsageSourceRe
     if (scope.kind !== "session" || scope.provider !== opts.provider) return null;
     const cwd = scope.env.PASEO_AGENT_CWD;
     if (!cwd) return null;
-    const dir = resolve(cwd);
-    if (dirname(dir) !== resolve(opts.botsRoot)) return null;
+    const dir = realDir(resolve(cwd));
+    if (dirname(dir) !== realDir(opts.botsRoot)) return null;
     const bot = basename(dir);
     return BOT_NAME.test(bot) ? bot : null;
   };

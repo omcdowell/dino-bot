@@ -1,0 +1,20 @@
+diff --git a/node_modules/expo-file-system/ios/FileSystemFile.swift b/node_modules/expo-file-system/ios/FileSystemFile.swift
+index 4cb36d0..0325284 100644
+--- a/node_modules/expo-file-system/ios/FileSystemFile.swift
++++ b/node_modules/expo-file-system/ios/FileSystemFile.swift
+@@ -95,13 +95,13 @@ internal final class FileSystemFile: FileSystemPath {
+   }
+ 
+   func text() throws -> String {
+-    return try withCorrectTypeAndScopedAccess(permission: .write) {
++    return try withCorrectTypeAndScopedAccess(permission: .read) {
+       return try String(contentsOf: url)
+     }
+   }
+ 
+   func bytes() throws -> Data {
+-    return try withCorrectTypeAndScopedAccess(permission: .write) {
++    return try withCorrectTypeAndScopedAccess(permission: .read) {
+       return try Data(contentsOf: url)
+     }
+   }

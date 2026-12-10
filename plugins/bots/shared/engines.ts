@@ -20,7 +20,7 @@ export const AGY_PROVIDER_ID = "optchat-agy";
 
 const CC_COMMON = {
   context: "compact",
-  steer: "next-turn",
+  turnContext: "messages",
   images: "path",
   cacheMarks: "proxy",
   complete: false,
@@ -31,9 +31,16 @@ const CC_COMMON = {
   configure: true,
 } as const;
 
-/** Claude Code on the Claude Agent SDK (the default runtime). Checked by test/engine-contract.test.ts. */
+/**
+ * Claude Code on the Claude Agent SDK (the default runtime). Checked by test/engine-contract.test.ts. `steer`
+ * "into-turn": a message sent while a turn runs goes to Claude Code at once, which takes it into that turn at its next
+ * tool call's end (command_lifecycle `started` before the turn's result); a turn with no tool call left answers first
+ * and the message runs as the next turn. `survivesRestart` false: a daemon restart ends a running turn (its message is
+ * logged unanswered); the conversation itself is resumed (sdk-runtime.ts).
+ */
 export const CC_SDK_CAPS: EngineCaps = {
   ...CC_COMMON,
+  steer: "into-turn",
   systemPrompt: "session",
   ack: "id",
   permissions: "ask",
@@ -41,9 +48,13 @@ export const CC_SDK_CAPS: EngineCaps = {
   usage: { tokens: true, cost: true, rateLimits: true },
 };
 
-/** Claude Code's TUI in herdr (kept for rollback). Checked by test/engine-contract.test.ts. */
+/**
+ * Claude Code's TUI in herdr (kept for rollback). Checked by test/engine-contract.test.ts. `steer` "next-turn": the
+ * engine types a message only while the TUI is idle.
+ */
 export const CC_TUI_CAPS: EngineCaps = {
   ...CC_COMMON,
+  steer: "next-turn",
   systemPrompt: "turn",
   ack: "text",
   permissions: "own-ui",
@@ -52,17 +63,24 @@ export const CC_TUI_CAPS: EngineCaps = {
 };
 
 /**
- * pi-optchat, as the design states it (OE1 section 2.5). Not yet run through the conformance suite: pi is not behind
- * an EngineSession (unit U5).
+ * pi-optchat as Paseo's pi provider reports it. Checked by test/engine-contract.test.ts through test/pi-bench.ts (unit
+ * U5): pi itself is not behind an EngineSession (OptChat runs inside pi's process; OE1 section 2.5), so the bench puts
+ * the provider's session behind the contract with a test-only adapter.
+ *
+ * `complete: false`: OptChat's summaries run inside pi (its compactor on pi's model registry), so nothing outside pi
+ * can ask pi for a one-shot completion; the design's `true` described pi's process, not what the daemon can reach.
+ * `permissions: "none"`: pi asks no tool permissions. An extension's question (ask_user, confirm) reaches the app as a
+ * Paseo card; the contract has no word for it yet (the bench reports it as a notice).
  */
 export const PI_CAPS: EngineCaps = {
   context: "replace",
+  turnContext: "messages",
   systemPrompt: "turn",
   ack: "id",
   steer: "into-turn",
   images: "block",
   cacheMarks: "host",
-  complete: true,
+  complete: false,
   hostTools: "native",
   permissions: "none",
   survivesRestart: false,
@@ -76,14 +94,16 @@ export const PI_CAPS: EngineCaps = {
 /**
  * An ACP agent (server/engine/acp/session.ts) under the contract: a new agent session per turn with the view first, the
  * memory's tools as an MCP server, permissions asked through the daemon. `complete`: the engine offers a one-shot
- * completion (Antigravity's `agy -p`) for the memory's summaries. Checked by test/acp-engine.test.ts.
+ * completion (Antigravity's `agy -p`) for the memory's summaries. `steer` "into-turn": the agent takes a second prompt
+ * mid-turn (agy). Checked by test/acp-engine.test.ts.
  */
-export function acpCaps(opts: { imageBlocks?: boolean; complete?: boolean } = {}): EngineCaps {
+export function acpCaps(opts: { imageBlocks?: boolean; complete?: boolean; steer?: EngineCaps["steer"] } = {}): EngineCaps {
   return {
     context: "fresh-session",
+    turnContext: "text",
     systemPrompt: "turn",
     ack: "id",
-    steer: "next-turn",
+    steer: opts.steer ?? "next-turn",
     images: opts.imageBlocks ? "block" : "path",
     cacheMarks: "provider",
     complete: opts.complete === true,
@@ -98,8 +118,11 @@ export function acpCaps(opts: { imageBlocks?: boolean; complete?: boolean } = {}
   };
 }
 
-/** Antigravity (`agy acp`): images as `[image: path]` lines, summaries through `agy -p`. */
-export const AGY_CAPS: EngineCaps = acpCaps({ complete: true });
+/**
+ * Antigravity (`agy acp`): images as `[image: path]` lines, summaries through `agy -p`, a message mid-turn steers the
+ * turn (a second session/prompt to the turn's session).
+ */
+export const AGY_CAPS: EngineCaps = acpCaps({ complete: true, steer: "into-turn" });
 
 /** A way to sign in to an engine, and whether a public DinoBot may offer it (OE1 section 4; inferred, not legal advice). */
 export interface EngineLogin {
@@ -124,7 +147,33 @@ export interface EngineEntry {
   /** Other runtimes' capabilities, by runtime name. */
   runtimes?: Record<string, EngineCaps>;
   logins: EngineLogin[];
+  /** Who writes the bot's memory summaries on this engine (the app's summaries section reads it; shared/engine-menu.ts). */
+  summaries: EngineSummaries;
 }
+
+/**
+ * Where an engine's memory summaries run by default, and the words the app shows for it.
+ * - `self`: the engine writes them itself, inside the chat (pi-optchat's own compactor); the app offers no runner.
+ * - `in-session`: the bot's own engine session answers each summary job (Claude Code, on a Claude model).
+ * - `engine`: the engine's own one-shot completion (caps.complete), outside any turn (Antigravity's `agy -p`).
+ * Every runner but `self` can be swapped for the host's pi CLI (shared/compactor-runner.ts).
+ */
+export interface EngineSummaries {
+  runner: "self" | "in-session" | "engine";
+  /** In a few words, after "Summaries run in/on": "the bot's Claude Code session", "agy -p, your Google plan". */
+  how: string;
+  /**
+   * `engine` runner only: the model and thinking level its summaries run on, whatever the chat's, when the account
+   * offers it; else the chat's model at its lowest level. Absent: the chat's model.
+   */
+  model?: { id: string; level: string };
+}
+
+/**
+ * Antigravity bots' summaries (AS2): Gemini 4 Hydrogen, agy's cheapest and fastest Gemini 4, on low thinking (as
+ * Sonnet is to Opus). A summary is one short line; Hydrogen kept the ids, names, decisions and asks Neon kept (10 Dec).
+ */
+export const AGY_SUMMARY_MODEL = { id: "gemini-4-hydrogen", level: "low" } as const;
 
 export const ENGINES: readonly EngineEntry[] = [
   {
@@ -133,6 +182,7 @@ export const ENGINES: readonly EngineEntry[] = [
     provider: PI_PROVIDER,
     bareProvider: false,
     caps: PI_CAPS,
+    summaries: { runner: "self", how: "pi-optchat's own compactor, inside the chat" },
     logins: [
       { kind: "plan", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/sign-in-with-chatgpt" },
       { kind: "api-key", inPublicProduct: "allowed", source: "the model provider's API terms" },
@@ -145,6 +195,7 @@ export const ENGINES: readonly EngineEntry[] = [
     bareProvider: true,
     caps: CC_SDK_CAPS,
     runtimes: { sdk: CC_SDK_CAPS, tui: CC_TUI_CAPS },
+    summaries: { runner: "in-session", how: "the bot's Claude Code session" },
     logins: [
       { kind: "plan", inPublicProduct: "allowed", runtime: "tui", source: "https://code.claude.com/docs/en/legal-and-compliance" },
       { kind: "plan", inPublicProduct: "needs-approval", runtime: "sdk", source: "https://code.claude.com/docs/en/agent-sdk/overview" },
@@ -158,6 +209,7 @@ export const ENGINES: readonly EngineEntry[] = [
     // agy's own default model when the chat names none.
     bareProvider: true,
     caps: AGY_CAPS,
+    summaries: { runner: "engine", how: "agy -p, your Google plan", model: AGY_SUMMARY_MODEL },
     logins: [
       // The owner's Google AI plan through the unmodified agy harness (Google's Dec 2026 terms allow `agy -p` and ACP).
       { kind: "plan", inPublicProduct: "needs-approval", source: "https://antigravity.google/docs/cli/headless" },

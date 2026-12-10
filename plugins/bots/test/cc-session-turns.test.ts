@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { CcEngine, CcHost } from "../server/cc/engine";
 import type { CcDelivery } from "../server/cc/deliver";
+import type { MemoryHost } from "../server/cc/memory-host";
 import { createCcProvider } from "../server/cc/provider";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 
@@ -35,15 +36,38 @@ class FakeTui implements CcDelivery {
   st = "idle";
   typed: string[] = [];
   engine!: CcEngine;
-  /** The SDK runtime instead: the message is acked by its id (subscribe), the turn reported with origin sdk. */
+  /**
+   * The SDK runtime instead: it delivers by itself (sdk-runtime.ts attach and flush), one at a time while Claude Code is
+   * idle; Claude Code's command_lifecycle start is the ack by id, and the turn is reported with origin sdk.
+   */
   sdk = false;
-  private acks = new Set<(e: any) => void>();
-  subscribe(l: (e: any) => void) {
-    this.acks.add(l);
-    return () => void this.acks.delete(l);
-  }
+  private host: MemoryHost | null = null;
+  private sending = false;
   selfAck() {
     return this.sdk;
+  }
+  attach(h: MemoryHost) {
+    this.host = h;
+    return () => void (this.host === h && (this.host = null));
+  }
+  async flush() {
+    const h = this.host;
+    if (!this.sdk || !h || this.sending || h.turn.running || h.turn.compactDue) return;
+    const item = h.items.find((i) => i.state === "queued");
+    if (!item) return;
+    item.state = "delivering";
+    this.sending = true;
+    this.typed.push(item.text);
+    setTimeout(() => {
+      this.sending = false;
+      if (item.state !== "delivering") return;
+      this.st = "working";
+      void this.engine.handle("POST", "/turn", q, { running: true, text: item.text, origin: "sdk", into: false });
+      item.state = "submitted";
+      Object.assign(h.turn, { running: true, since: Date.now() });
+      h.saveInbox();
+      h.emit({ type: "started", id: item.id, text: item.text });
+    }, 3);
   }
   async state() {
     return this.st;
@@ -52,16 +76,8 @@ class FakeTui implements CcDelivery {
     return null;
   }
   async clear() {}
-  async prompt(text: string, id?: string) {
+  async prompt(text: string) {
     this.typed.push(text);
-    if (this.sdk) {
-      setTimeout(() => {
-        this.st = "working";
-        void this.engine.handle("POST", "/turn", q, { running: true, text, origin: "sdk", into: false });
-        for (const l of this.acks) l({ type: "ack", id, into: false });
-      }, 3);
-      return { ok: true as const };
-    }
     setTimeout(() => {
       this.st = "working";
       void this.engine.handle("POST", "/turn", q, { running: true, typed: true, text, origin: "composer" });

@@ -1,24 +1,15 @@
 import { createElement, type ReactElement } from "react";
-import * as LucideIcons from "lucide-react-native";
 import type { PluginIconProps } from "@getpaseo/plugin/client";
 import type { LucideIcon } from "lucide-react-native";
+import { isLucideIconName, lucideIconByName } from "@/on-demand/lucide";
 
-function findPluginIcon(name: string): LucideIcon | null {
-  const candidate = Reflect.get(LucideIcons, name);
-  if (candidate === LucideIcons.Icon || candidate === LucideIcons.createLucideIcon) return null;
-  const isComponent =
-    typeof candidate === "function" ||
-    (typeof candidate === "object" && candidate !== null && "$$typeof" in candidate);
-  return isComponent ? (candidate as LucideIcon) : null;
-}
-
+// Plugins name any Lucide icon. The drawings load on demand (src/on-demand/lucide.tsx), so a name is
+// checked for shape here and for existence when it first draws (an unknown name draws nothing).
 export function resolvePluginIcon(name: string): LucideIcon {
-  const icon = findPluginIcon(name);
-  if (!icon) throw new Error(`Unknown Lucide icon: ${name}`);
-  return icon;
+  if (!isLucideIconName(name)) throw new Error(`Unknown Lucide icon: ${name}`);
+  return lucideIconByName(name);
 }
 
 export function Icon({ name, size, color }: PluginIconProps): ReactElement | null {
-  const icon = findPluginIcon(name);
-  return icon ? createElement(icon, { size, color }) : null;
+  return isLucideIconName(name) ? createElement(lucideIconByName(name), { size, color }) : null;
 }

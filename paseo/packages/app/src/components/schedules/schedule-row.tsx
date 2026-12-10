@@ -1,4 +1,8 @@
-import { MoreVertical, Pause, Play, RotateCw, Trash2 } from "lucide-react-native";
+import MoreVertical from "lucide-react-native/icons/ellipsis-vertical";
+import Pause from "lucide-react-native/icons/pause";
+import Play from "lucide-react-native/icons/play";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Trash2 from "lucide-react-native/icons/trash";
 import { useCallback, useState, type ReactElement } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";

@@ -6,6 +6,7 @@ import { textContent } from './run-log.ts';
 export { logMessage, RunLog, textContent } from './run-log.ts';
 import { record } from './cache.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
+import { previousExchange as loggedExchange } from './previous-exchange.ts';
 
 export const RUN_BOUNDARY = 'optchat.run';
 /** Subagent reports written by upstream pi-optchat; old sessions may still hold them. */
@@ -50,7 +51,47 @@ function completedExchange(history: readonly AgentMessage[]) {
  * left out entirely and the model falls back to its summaries in the memory view, zooming for the full text if it needs it. */
 export const PREVIOUS_EXCHANGE = DEFAULT_SETTINGS.previousExchangeKB * 1000;
 
-/** The latest successful run on this branch, skipping failed and unfinished runs; none if it is over `limit` bytes. */
+/**
+ * The previous exchange a turn is given, as pi messages. What it says comes from the memory's log
+ * (previous-exchange.ts), as for every other engine, so it is right after a switch from another engine and after a
+ * new session, where this branch knows nothing of the turns since. The answer stays the session's own message (its
+ * model and provider, so pi replays it as that model's) when this branch's latest run gave that same answer; otherwise
+ * it is a plain text message from the memory, which pi sends to any model as text.
+ */
+export function previousMessages(log: readonly { kind: string; text: string }[], branch: readonly SessionEntry[], limit: number): AgentMessage[] {
+  const ex = loggedExchange(log, limit);
+  if (!ex) return [];
+  const requests: UserMessage[] = ex.requests.map(text => ({ role: 'user', content: text, timestamp: 0 }));
+  const own = latestExchange(branch).at(-1);
+  const same =
+    own?.role === 'assistant' &&
+    own.content
+      .flatMap(block => (block.type === 'text' && block.text.trim() ? [block.text.trim()] : []))
+      .join('\n\n') === ex.answer;
+  const answer: AgentMessage = same ? own : memoryAnswer(ex.answer);
+  return [...requests, answer];
+}
+
+/** An answer read from the memory: from no model pi knows, so every model gets it as plain text. */
+function memoryAnswer(text: string): AgentMessage {
+  const zero = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  return {
+    role: 'assistant',
+    content: [{ type: 'text', text }],
+    api: 'optchat-memory' as never,
+    provider: 'optchat-memory' as never,
+    model: 'optchat-memory',
+    usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, totalTokens: 0, cost: zero },
+    stopReason: 'stop',
+    timestamp: 0,
+  };
+}
+
+/**
+ * The latest successful run on this branch, skipping failed and unfinished runs; none if it is over `limit` bytes.
+ * Only the session's own record: a turn is given previousMessages (the memory's log), which keeps this one's answer
+ * message when it is the same answer.
+ */
 export function previousExchange(branch: readonly SessionEntry[], limit = PREVIOUS_EXCHANGE) {
   const exchange = latestExchange(branch);
   const bytes = exchange.reduce((sum, message) => sum + Buffer.byteLength(textContent(message.content)), 0);

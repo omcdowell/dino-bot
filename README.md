@@ -97,6 +97,29 @@ from the release page.
 - An AI subscription or API key (Claude, ChatGPT, OpenRouter, …)
 - No root: the installer never uses sudo
 
+## Your data
+
+Everything DinoBot keeps is plain files in `~/.dinobot` (`DINOBOT_HOME`); its `README.md` explains
+each folder. `dinobot data where` lists them with sizes, `dinobot data export [--bot B]` writes one
+`.tar.gz` (secrets only with `--with-secrets`), `dinobot data delete --chat ID | --bot B | --all`
+erases (it asks first) and `dinobot data reindex` rebuilds `index.sqlite`, a search and sidebar index
+you can delete at any time. On the phone: Settings → your computer → **Your data**.
+The daemon's keys, password hash and tokens live apart in `~/.dinobot/secrets/` (owner-only).
+
+Every chat is written as it happens to `data/chats/<id>/log.jsonl`, one JSON object per line:
+
+```json
+{"v":1,"seq":1,"ts":"2026-12-04T10:00:01.000Z","kind":"user","text":"Summarise the report","files":[…]}
+{"v":1,"seq":2,"ts":"2026-12-04T10:00:09.000Z","kind":"assistant","text":"The report says …"}
+{"v":1,"seq":3,"ts":"2026-12-04T10:00:09.500Z","kind":"turn","status":"completed","usage":{…}}
+```
+
+`kind` is `user`, `assistant`, `reasoning`, `tool`, `turn`, `error`, `notice` or `compaction`. Lines
+are appended whole; a last line without a newline (a crash mid-write) is ignored. Each chat also has a
+`meta.json` (title, bot, engine, model). Token and cost usage is in one ledger,
+`data/ledger/usage-<yyyy-mm>.jsonl`, which both the phone's cost figure and OptChat's usage page read.
+JSON Schemas for all of these are in [docs/schemas](docs/schemas).
+
 ## Learn more
 
 - [How the installer works](docs/how-it-works.md): steps, commands, flags

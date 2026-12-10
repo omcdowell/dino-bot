@@ -64,6 +64,8 @@ export function antigravityTool(call: AcpToolCall, ctx: { mcpServerNames: readon
 export const ANTIGRAVITY_RULES: AcpRules = {
   tool: antigravityTool,
   includeToolCall: (id) => !RELAYED_SUBAGENT_CALL.test(id),
+  // agy 1.5: a session/prompt while one runs steers the turn; the earlier prompt is answered at once (end_turn).
+  steersIntoTurn: true,
   // COMPAT (Paseo antigravityAcpV1DeferredTurn): agy ends a turn while background tools still run; the turn stays open
   // until they finish, except a daemon (IsDaemon) and a recurring schedule, which agy leaves in progress for good.
   keepsTurnOpen(call) {

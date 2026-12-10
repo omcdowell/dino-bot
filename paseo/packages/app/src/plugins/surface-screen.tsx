@@ -5,7 +5,7 @@ import type {
   PluginScreenProps,
 } from "@getpaseo/plugin/client";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { X } from "lucide-react-native";
+import X from "lucide-react-native/icons/x";
 import { useCallback, useEffect, useMemo, useRef, type ComponentType } from "react";
 import { ActivityIndicator, Text, View } from "react-native";
 import { PluginClientStateProvider } from "@getpaseo/plugin/client/host";

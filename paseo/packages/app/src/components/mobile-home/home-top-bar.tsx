@@ -1,5 +1,9 @@
 import { router, type Href } from "expo-router";
-import { CalendarClock, MoreHorizontal, Search, Server, Settings } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import MoreHorizontal from "lucide-react-native/icons/ellipsis";
+import Search from "lucide-react-native/icons/search";
+import Server from "lucide-react-native/icons/server";
+import Settings from "lucide-react-native/icons/settings";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { View } from "react-native";

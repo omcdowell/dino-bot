@@ -208,6 +208,7 @@ function createService(
     defaultGetCheckoutShortstat;
   return new WorkspaceGitServiceImpl({
     logger,
+    backgroundFetchIntervalMs: 180_000,
     paseoHome: "/tmp/paseo-home",
     fileObserver,
     deps: {
@@ -1637,7 +1638,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("non-Git fallback promotes an externally initialized checkout", async () => {
+  test("a plain folder is promoted when `git init` shows up in its watch, without polling", async () => {
     const watcher = createWatcherHarness();
     let isGit = false;
     const getCheckoutSnapshotFacts = vi.fn(
@@ -1687,9 +1688,23 @@ describe("WorkspaceGitService checkout observation", () => {
       });
     });
     expect(watcher.records.filter((record) => record.directory === GIT_DIR)).toHaveLength(0);
+    const plainWatch = getWatcherRecordsForDirectory(watcher, REPO_CWD)[0];
+    // `.git` is not ignored in a plain folder, so its creation is seen.
+    expect(plainWatch?.ignore).not.toContain(path.join(REPO_CWD, ".git"));
+
+    // No polling: nothing runs while the folder is quiet, and ordinary file changes run no Git.
+    const factsBefore = getCheckoutSnapshotFacts.mock.calls.length;
+    const statusBefore = getCheckoutStatus.mock.calls.length;
+    const gitBefore = runGitCommand.mock.calls.length;
+    plainWatch?.callback(null, [{ path: path.join(REPO_CWD, "notes.md"), type: "update" }]);
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getCheckoutSnapshotFacts.mock.calls.length).toBe(factsBefore);
+    expect(getCheckoutStatus.mock.calls.length).toBe(statusBefore);
+    expect(runGitCommand.mock.calls.length).toBe(gitBefore);
 
     isGit = true;
-    await vi.advanceTimersByTimeAsync(5_000);
+    plainWatch?.callback(null, [{ path: path.join(REPO_CWD, ".git", "HEAD"), type: "create" }]);
+    await vi.advanceTimersByTimeAsync(1_000);
     await vi.waitFor(() => {
       expect(service.peekSnapshot(REPO_CWD)?.git.isGit).toBe(true);
       expect(service.getMetrics()).toMatchObject({
@@ -2001,7 +2016,7 @@ describe("WorkspaceGitService checkout observation", () => {
     service.dispose();
   });
 
-  test("non-Git discovery polling survives watcher recovery", async () => {
+  test("a plain folder is watched again after watcher recovery, not polled", async () => {
     const watcher = createWatcherHarness();
     const getCheckoutSnapshotFacts = vi.fn(
       async (): Promise<CheckoutSnapshotFacts> => ({
@@ -2035,10 +2050,9 @@ describe("WorkspaceGitService checkout observation", () => {
       expect(service.getMetrics().workspaceRefreshInFlightCount).toBe(0);
     });
     const statusCallsAfterRecovery = getCheckoutStatus.mock.calls.length;
-    await vi.advanceTimersByTimeAsync(5_000);
-    await vi.waitFor(() => {
-      expect(getCheckoutStatus.mock.calls.length).toBeGreaterThan(statusCallsAfterRecovery);
-    });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(getCheckoutStatus.mock.calls.length).toBe(statusCallsAfterRecovery);
+    expect(getWatcherRecordsForDirectory(watcher, REPO_CWD)).toHaveLength(2);
 
     subscription.unsubscribe();
     service.dispose();

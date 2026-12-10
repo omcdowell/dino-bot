@@ -23,5 +23,7 @@
       }
     }
   },
+  "corePacks": [],
+  "_corePacksNote": "Packs (lib/packs.json) kept inside the core tarball instead of fetched on demand: [\"pi\"] puts pi back in core, [\"all\"] is the layout before packs. CORE_PACKS (comma list) overrides at build time.",
   "_note": "External pins only (Node, pi, herdr with checksums). The sources are folders of this repo (paseo/, plugins/bots/, optchat/, addons/paseo-apns/): the release workflow builds the tagged commit itself, so a release tag says exactly what is inside (rel-security H3). Upstream pulls: docs/upstream.md."
 }

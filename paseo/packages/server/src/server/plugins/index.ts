@@ -58,6 +58,7 @@ interface PluginRuntimePort {
   stopAll(): Promise<void>;
   subscribe(listener: (pluginId: string, error?: string) => void): () => void;
   bindPaseoSessionHost(sessionHost: Parameters<PluginRuntime["bindPaseoSessionHost"]>[0]): void;
+  bindNotifier?(notifier: Parameters<PluginRuntime["bindNotifier"]>[0]): void;
 }
 
 interface PluginServiceDependencies {
@@ -166,6 +167,10 @@ export class PluginService {
 
   bindPaseoSessionHost(sessionHost: Parameters<PluginRuntime["bindPaseoSessionHost"]>[0]): void {
     this.runtime.bindPaseoSessionHost(sessionHost);
+  }
+
+  bindNotifier(notifier: Parameters<PluginRuntime["bindNotifier"]>[0]): void {
+    this.runtime.bindNotifier?.(notifier);
   }
 
   getProviderRegistrations(): readonly ProviderRegistration[] {

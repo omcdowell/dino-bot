@@ -553,42 +553,46 @@ describe("DS3: a typed item is delivered once, whatever the ack's timing", () =>
     assert.deepEqual(started(), ["msg_ds3_3"]);
   });
 
-  it("SDK runtime: an ack by id for an item put back in the queue is its ack; it is not sent again", async () => {
-    // A delivery that acks by id (sdk-runtime.ts): the ack comes after the item was put back for a resend.
-    let listener: ((ev: any) => void) | null = null;
-    const sent: string[] = [];
-    let st = "idle";
+  it("SDK runtime: a runtime that delivers by itself gets the inbox; the pump never types, retypes or gives up an item", async () => {
+    // sdk-runtime.ts: it sends and acks by id itself (attach, flush). Held past the ack window: still not sent again.
+    let host: any = null;
+    let flushes = 0;
+    const typed: string[] = [];
     const sdk: CcDelivery = {
-      state: async () => st,
-      prompt: async (_text, id) => {
-        sent.push(id!);
+      state: async () => "working",
+      prompt: async (text) => {
+        typed.push(text);
         return { ok: true };
       },
       clear: async () => {},
       sessionFile: async () => null,
-      subscribe: (l) => ((listener = l), () => (listener = null)),
       selfAck: () => true,
+      attach: (h) => ((host = h), () => (host = null)),
+      flush: async () => {
+        flushes++;
+        const item = host?.items.find((i: any) => i.state === "queued");
+        if (item) item.state = "delivering";
+      },
     };
     const e = await CcEngine.open(`b${++n}`, join(TMP, `p${n}`), { delivery: sdk, tickMs: 5, ackMs: 40 });
     open.push(e);
+    assert.equal(host, e, "the engine hands its inbox to the runtime");
     const events: CcEvent[] = [];
     e.onEvent((ev) => events.push(ev));
     e.enqueue("hello sdk", "msg_ds3_4");
-    await until(() => sent.length === 1);
-    await until(() => (e as any).items[0]?.state === "queued" || sent.length > 1, 3000);
-    st = "working";
-    listener!({ type: "ack", id: "msg_ds3_4", into: false });
-    await tick(30);
-    st = "idle";
-    await until(() => events.some((ev) => ev.type === "started"));
-    await tick(60);
-    assert.deepEqual(sent, ["msg_ds3_4"]);
-    assert.deepEqual(events.flatMap((ev) => (ev.type === "started" ? [ev.id] : [])), ["msg_ds3_4"]);
+    await until(() => (e as any).items[0]?.state === "delivering");
+    const at = flushes;
+    await until(() => flushes > at + 30);
+    assert.deepEqual(typed, [], "never typed by the engine");
+    assert.equal((e as any).items[0]?.state, "delivering", "not put back to be sent again");
+    assert.equal(events.some((ev) => ev.type === "blocked" || ev.type === "undelivered"), false);
+    await e.close();
+    assert.equal(host, null, "a closed engine lets go of the runtime");
   });
 });
 
 /** A bot chat on Claude Code: the provider, its engine and a FakeTui; `turns` lists the session.turn events. */
-async function chat() {
+async function chat(over: { interrupt?: (tui: FakeTui) => Promise<void>; stopAckMs?: number; stopTimes?: { stopGraceMs?: number; stopLimitMs?: number } } = {}) {
   const root = join(TMP, `bots-${++n}`);
   mkdirSync(join(root, "kit"), { recursive: true });
   writeFileSync(join(root, "kit", ".optchat-profile"), "kit\n");
@@ -600,6 +604,7 @@ async function chat() {
     running: async () => true,
     interrupt: async () => {
       keys.push("escape");
+      if (over.interrupt) return over.interrupt(tui);
       tui.st = "idle"; // Esc stops the turn; the trigger mod's turn.complete (aborted) follows
       await tui.engine.handle("POST", "/turn", q, { running: false, answered: false, reason: "aborted" });
       // The trigger mod compacts the stopped turn too (logged as pi logs every run): the inbox waits for it.
@@ -607,7 +612,14 @@ async function chat() {
     },
     delivery: () => tui,
   };
-  const provider = createCcProvider({ host, launcher: launcher as any, botsRoot: root, optchatHome: join(TMP, `oc-${n}`) });
+  const provider = createCcProvider({
+    host,
+    launcher: launcher as any,
+    botsRoot: root,
+    optchatHome: join(TMP, `oc-${n}`),
+    ...(over.stopAckMs !== undefined ? { stopAckMs: over.stopAckMs } : {}),
+    ...(over.stopTimes ? { stopTimes: over.stopTimes } : {}),
+  });
   const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "prompt.image", "session.persistence"] });
   const events: ProviderEvent[] = [];
   conn.onEvent((ev) => events.push(ev));
@@ -623,6 +635,35 @@ async function chat() {
 }
 
 describe("delivery after Stop (as for a bot on pi: bot DMs and room tasks still go)", () => {
+
+  // A Stop pressed on a long shell command: Claude Code never confirmed the interrupt, so the stop was "not
+  // acknowledged" (an error toast in the app) and the command's row kept running.
+  it("Stop on a long tool call Claude Code never confirms: acknowledged at once, the turn canceled, the tool row closed; the next message runs", async () => {
+    const { conn, host, tui, keys, send, turns, events } = await chat({ interrupt: () => new Promise(() => {}), stopAckMs: 30, stopTimes: { stopGraceMs: 30, stopLimitMs: 120 } });
+    await send("c1", "run sleep 900");
+    await until(() => turns().includes("c1:started") && tui.engine.running);
+    await tui.engine.handle("POST", "/event", q, { type: "tool", phase: "running", id: "tu1", name: "Bash", input: { command: "sleep 900" } });
+    const toolRows = () => events.flatMap((ev) => (ev.type === "timeline.item" && (ev.item as any).type === "tool_call" ? [(ev.item as any).status] : []));
+    await until(() => toolRows().length === 1);
+    await conn.send({ type: "session.interrupt", requestId: "stop", sessionId: "s1" });
+    await until(() => events.some((ev) => ev.type === "request.completed" && ev.requestId === "stop"));
+    assert.equal(keys.length, 1);
+    await until(() => turns().includes("c1:canceled"));
+    assert.deepEqual(toolRows(), ["running", "canceled"]);
+    // Claude Code's late end of the stopped turn ends nothing more.
+    await tui.engine.handle("POST", "/turn", q, { running: false, answered: false, reason: "aborted" });
+    await tui.engine.handle("POST", "/append", q, { messages: [{ kind: "talk", text: "(stopped)" }] });
+    tui.st = "idle";
+    const started: string[] = [];
+    tui.engine.onEvent((ev) => void (ev.type === "started" && ev.id && started.push(ev.id)));
+    await send("c2", "and now this");
+    await until(() => tui.typed.length === 2 && started.includes("c2"));
+    await tui.finish();
+    await until(() => turns().includes("c2:completed"));
+    assert.equal(turns().filter((t) => t === "c1:canceled").length, 1);
+    await conn.close();
+    await host.close();
+  });
 
   it("Stop: Esc for the running turn, the owner's waiting message dropped, a waiting bot DM typed next (the bot wakes)", async () => {
     const { conn, host, tui, keys, send, turns } = await chat();

@@ -1,5 +1,8 @@
 import { homedir } from "node:os";
+import { dataDeleteRpc, dataExportRpc, dataSummaryRpc } from "./shared/data-rpc";
+import { DataHost } from "./server/data-host";
 import { join } from "node:path";
+import { botsRoot } from "./server/data-root.mjs";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { BotsService, DaemonLists, LIST_CHANGE_EVENTS, setCcChatCreated, setClaudeCodeReady, setDefaultChatModel, type BotsPaseo } from "./server/bots";
 import { reloadIfHistory } from "./server/cc/history-reload";
@@ -31,8 +34,10 @@ import { CcRuntimes } from "./server/cc/runtime";
 import { SdkRuntime } from "./server/cc/sdk-runtime";
 import { createCcUsageSource } from "./server/cc/usage-source";
 import { AgyHost } from "./server/agy/engine";
+import { engineIdleMs, IdleStop } from "./server/engine/idle";
 import { createAgyProvider } from "./server/agy/provider";
 import { createAgyUsageSource } from "./server/agy/usage-source";
+import { findAgy } from "./server/agy/cli";
 import { BotPrompts, onPath } from "./server/bot-prompt";
 import { stripProfiles } from "./server/bot-dm-block";
 import { botEnv, loadSettings, readSettingsAt, writeRoomFullTools } from "./server/settings";
@@ -52,6 +57,11 @@ import { botsAvatarJsonRpc, botsAvatarPackRpc, botsAvatarPackVersionRpc, botsAva
 import { quotaRpc } from "./shared/quota-rpc";
 import { botsTimersRpc, botsTimersSetRpc } from "./shared/timers-rpc";
 import { setTimerPaused, timersAnswer } from "./server/systemd-timers";
+import { ScheduleFiles } from "./server/schedules/store";
+import { BotScheduler } from "./server/schedules/scheduler";
+import { schedulerMode } from "./server/schedules/cli";
+import { setPaused as setSchedulePaused, withScheduleRows } from "./server/schedules/rows";
+import { ulid } from "./server/bot-dm-send";
 import { INTRO_PROMPT } from "./shared/templates";
 import { botsRevRpc, type PushKind } from "./shared/push-rpc";
 import { BotsPush, type Emit } from "./server/push";
@@ -80,6 +90,7 @@ import {
   roomsRenameRpc,
 } from "./shared/manage-rpc";
 import { Onboarding } from "./server/onboarding";
+import { engineChanges } from "./shared/engine-menu";
 import {
   setupApplyRpc,
   setupImportScanRpc,
@@ -102,10 +113,12 @@ import {
   roomsSettingsSetRpc,
   roomsThreadRpc,
 } from "./shared/rooms/rpc";
-import { isOptChatProvider } from "./shared/engines";
+import { isOptChatProvider, PI_PROVIDER } from "./shared/engines";
+import { createLimitsHost } from "./server/limits-host";
 
 export default function contribute(server: PluginServerContext) {
-  const root = process.env.PASEO_BOTS_ROOT ?? join(homedir(), "bots");
+  // DINOBOT_HOME/data/bots (server/data-root.mjs: the one place that resolves data paths).
+  const root = botsRoot(process.env);
   // Host settings (<root>/.settings.json): user name and aliases, escalation bot, default model,
   // herdr instance, add-ons. Read once; a plugin reload picks up changes.
   const settings = loadSettings(process.env);
@@ -120,6 +133,19 @@ export default function contribute(server: PluginServerContext) {
   // Workers run in the plugin's own herdr instance unless the settings pick the user's server.
   const herdr = HerdrInstance.fromSettings(settings);
   void herdr.ready();
+  // Rate-limit auto-resume (server/limits.ts): bots and workers a 429 stopped are resumed when the limit resets.
+  // Rollback: DINOBOT_AUTO_RESUME=0 and a restart (nothing recorded, resumed or shown).
+  let ccUsage: ReturnType<typeof createCcUsageSource> | null = null;
+  const limitsHost = createLimitsHost({
+    env: process.env,
+    botsRoot: root,
+    herdrEnv: () => herdr.env,
+    registryPath: defaultRegistryPath(),
+    proxyReport: extensions.hasQuota() ? () => extensions.report() : undefined,
+    ccReport: (bot) => (ccUsage ? ccUsage.fetch({ bot }) : Promise.reject(new Error("no usage source"))),
+    log: (line) => console.warn(`[bots] ${line}`),
+  });
+  limitsHost?.limits.start();
 
   // Bots on Claude Code (provider optchat-cc): OptChat memory here, the TUI in herdr (server/cc/). A host with no pi
   // model chosen and a Claude plan login starts new bot chats there.
@@ -135,7 +161,10 @@ export default function contribute(server: PluginServerContext) {
   // A bot's profile has one holder: an engine switch (Claude Code <-> Antigravity) lets the other host's idle engine go.
   let agyHost: AgyHost | null = null;
   const ccHost = new CcHost(join(root, ".cc"), (bot) => agyHost?.releaseIdle(bot) ?? Promise.resolve());
-  agyHost = new AgyHost(join(root, ".agy"), (bot) => ccHost.releaseIdle(bot));
+  // Engine idle-stop (server/engine/idle.ts): an idle bot's Claude Code or agy stops after DINOBOT_ENGINE_IDLE_MINUTES
+  // (default 15) and starts again with its next message. Rollback: DINOBOT_ENGINE_IDLE_MINUTES=never and a restart.
+  const idle = new IdleStop({ idleMs: engineIdleMs(process.env), note: (line) => console.warn(line) });
+  agyHost = new AgyHost(join(root, ".agy"), (bot) => ccHost.releaseIdle(bot), idle);
   // Cache marks in the view for bots that ask (cc.viewCache / DINOBOT_CC_VIEW_CACHE=1): started on the first one; off by default.
   const viewCache = new ViewCacheShim({ stateDir: join(root, ".cc"), warn: (line) => console.warn(line) });
   const ccMods = ccModsDir(process.env);
@@ -154,15 +183,18 @@ export default function contribute(server: PluginServerContext) {
     createCcProvider({
       host: ccHost,
       launcher: ccRuntimes,
+      idle,
       skillsDir: pluginSkillsDirFor(ccMods),
       botsRoot: root,
       optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
       warn: (message) => console.warn(message),
+      onTurnEnd: limitsHost ? (bot, e) => limitsHost.engineTurnEnd("claude-code", bot, e) : undefined,
     }),
   );
   // Plan usage cards (5-hour, weekly) for those bots, from the windows their Claude Code reports (server/cc/usage-source.ts).
   // Paseo finds them through the plugin session's usage scope (daemon: PluginAgentSession.usageSession()).
-  server.registerUsageSource(createCcUsageSource({ botsRoot: root, botDir: (bot) => ccHost.botDir(bot), provider: CC_PROVIDER }));
+  ccUsage = createCcUsageSource({ botsRoot: root, botDir: (bot) => ccHost.botDir(bot), provider: CC_PROVIDER });
+  server.registerUsageSource(ccUsage);
   // Bots on Antigravity (provider optchat-agy): OptChat memory here, turns through `agy acp` (server/agy/), the owner's
   // own agy sign-in. The quota card refreshes only on the owner's refresh (server/agy/usage-source.ts).
   server.registerProvider(
@@ -172,6 +204,7 @@ export default function contribute(server: PluginServerContext) {
       botsRoot: root,
       optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
       warn: (message) => console.warn(message),
+      onTurnEnd: limitsHost ? (bot, e) => limitsHost.engineTurnEnd("agy", bot, e) : undefined,
     }),
   );
   server.registerUsageSource(createAgyUsageSource({ botsRoot: root }));
@@ -185,7 +218,7 @@ export default function contribute(server: PluginServerContext) {
   // Bots-home data is pushed when it changes on hosts that can (server.emit, Paseo plugin events);
   // apps then stop polling it. The plugin process has one Paseo API: the watch loop borrows the
   // one the last call came with. Older hosts have no emit: the apps keep polling.
-  const emit = (server as { emit?: Emit }).emit?.bind(server);
+  const emit: Emit | undefined = server.emit?.bind(server);
   let lastApi: BotsPaseo | null = null;
   const push = new BotsPush(emit, {
     previews: () => withApi(previewsFor),
@@ -214,7 +247,10 @@ export default function contribute(server: PluginServerContext) {
   });
   const avatars = new AvatarsService();
   server.handle(botsListRpc, async (_input, { paseo }) => ({
-    bots: await withAvatarHashes(await service.list(sdk(paseo)), avatars),
+    bots: (await withAvatarHashes(await service.list(sdk(paseo)), avatars)).map((bot) => {
+      const pausedUntil = limitsHost?.pausedBot(bot.id);
+      return pausedUntil ? { ...bot, pausedUntil } : bot;
+    }),
     avatarPackVersion: AVATAR_PACK_VERSION,
   }));
   // Keep-live labels (chat-prefetch): backfilled on the first call after start, then at most once
@@ -241,6 +277,13 @@ export default function contribute(server: PluginServerContext) {
   const workersFor = async (api: BotsPaseo) => {
     const { bots, ownerOf } = await service.listWithOwners(api);
     const result = await workers.byBot(bots, ownerOf);
+    if (limitsHost) {
+      for (const row of result.bots)
+        row.workers = row.workers.map((w) => {
+          const pausedUntil = limitsHost.pausedWorker(w.worker);
+          return pausedUntil ? { ...w, pausedUntil } : w;
+        });
+    }
     // Add-ons see each read (e.g. a stall watcher that DMs a bot about a stalled worker).
     extensions.workers(result.bots);
     return result;
@@ -264,16 +307,14 @@ export default function contribute(server: PluginServerContext) {
     },
     onError: () => {},
   });
-  const on = (server as { on?: PluginServerContext["on"] }).on?.bind(server);
-  if (on) {
-    try {
-      for (const name of LIST_CHANGE_EVENTS) on(name, () => lists.changed());
-      lists.watch();
-    } catch {
-      // A daemon that does not know one of these events: keep listing on every read.
-    }
+  const on = server.on.bind(server);
+  try {
+    for (const name of LIST_CHANGE_EVENTS) on(name, () => lists.changed());
+    lists.watch();
+  } catch {
+    // A daemon that does not know one of these events: keep listing on every read.
   }
-  on?.("agent.turn_started", (event, { paseo }) => busyFeed.turnStarted(sdk(paseo), event.agent.id));
+  on("agent.turn_started", (event, { paseo }) => busyFeed.turnStarted(sdk(paseo), event.agent.id));
 
   // Rows: hide "New reply" when only bot DMs started the turns behind it (decision 2026-10-08).
   const dmTurns = new DmTurnsService();
@@ -374,10 +415,38 @@ export default function contribute(server: PluginServerContext) {
   });
   // Rate-limit card's "Resets …": the add-on's usage source, if any (none in the public build).
   server.handle(quotaRpc, () => extensions.quota());
-  // Schedules screen: the host's systemd user timers (system ones only with includeAll, the app's
-  // "Show all"); pause/resume one (systemctl --user).
-  server.handle(botsTimersRpc, ({ includeAll }) => timersAnswer(undefined, { includeAll }));
-  server.handle(botsTimersSetRpc, ({ unit, paused, includeAll }) => setTimerPaused(unit, paused, undefined, { includeAll }));
+  // Bot schedules (L11): run in the daemon by server/schedules, not by systemd timers, so they work
+  // the same on Linux and macOS. DINOBOT_SCHEDULER=systemd (one release, rollback) leaves them
+  // unrun and the Schedules screen shows systemd timers only, as before; `bot-schedule migrate
+  // --undo` gives migrated timers back to systemd.
+  const scheduleFiles = new ScheduleFiles(process.env);
+  const inService = schedulerMode(process.env) === "in-service";
+  const scheduler = inService
+    ? new BotScheduler({
+        files: scheduleFiles,
+        notify: ({ to, from, text }) => botDmSender(process.env, { from, kind: "info" })({ to, id: ulid(), text }),
+        fallbackNotify: settings.escalation,
+        log: (line) => console.warn(`[bots] ${line}`),
+      })
+    : null;
+  scheduler?.start();
+  // No systemd on macOS: the list is the in-service schedules alone, with no error line.
+  const systemdTimers = (includeAll?: boolean) =>
+    process.platform === "linux" ? timersAnswer(undefined, { includeAll }) : Promise.resolve({ timers: [], error: null });
+  // Schedules screen: in-service schedules plus the host's systemd user timers (system ones only
+  // with includeAll, the app's "Show all"); pause/resume either (unit name; systemctl --user).
+  server.handle(botsTimersRpc, async ({ includeAll }) => {
+    const answer = await systemdTimers(includeAll);
+    return inService ? withScheduleRows(answer, scheduleFiles) : answer;
+  });
+  server.handle(botsTimersSetRpc, async ({ unit, paused, includeAll }) => {
+    if (inService && setSchedulePaused(scheduleFiles, unit, paused)) {
+      scheduler?.poke();
+      return withScheduleRows(await systemdTimers(includeAll), scheduleFiles);
+    }
+    const answer = await setTimerPaused(unit, paused, undefined, { includeAll });
+    return inService ? withScheduleRows(answer, scheduleFiles) : answer;
+  });
 
   // Onboarding on the phone (DinoBot): sign-in, models, optional import. pi does the work.
   // "Choose models" lists Claude Code's models too when it is signed in (v0.1.12: the Claude-Code-only setup loop).
@@ -403,6 +472,22 @@ export default function contribute(server: PluginServerContext) {
   // Providers from the app after setup (shared/provider-rpc.ts). The token in provider.install's
   // input is never logged or returned.
   server.handle(providerListRpc, () => onboarding.providerList() as never);
+  // Settings → Your data (shared/data-rpc.ts): export and erase, the same code as `dinobot data`.
+  const dataHost = new DataHost(process.env);
+  server.handle(dataSummaryRpc, () => dataHost.summary());
+  server.handle(dataExportRpc, ({ bot }) => dataHost.exportData(bot));
+  server.handle(dataDeleteRpc, async ({ bot, confirmName }, { paseo }) => {
+    if (confirmName.trim() !== bot) throw new Error(`Type ${bot} to erase it.`);
+    const groupsWithBot = groupsFile.list().filter((g) => g.members.includes(bot)).map((g) => g.name);
+    if (groupsWithBot.length) throw new Error(`Remove ${bot} from ${groupsWithBot.join(", ")} first.`);
+    // Its chats close first (the daemon stops writing them), then the files go.
+    if ((await service.list(sdk(paseo))).some((b) => b.id === bot)) await service.archiveChats(bot, sdk(paseo));
+    await ccHost.releaseIdle(bot);
+    await agyHost!.releaseIdle(bot);
+    const result = await dataHost.deleteBot(bot);
+    await homeState.forget(await featuredId(paseo), `bot:${bot}`);
+    return result;
+  });
   server.handle(providerInstallRpc, async (input) => (await onboarding.needProviders()).providerInstall(input) as never);
   server.handle(providerInstallStatusRpc, async (input) => (await onboarding.needProviders()).providerInstallStatus(input) as never);
   server.handle(providerRemoveRpc, async (input) => (await onboarding.needProviders()).providerRemove(input));
@@ -440,6 +525,7 @@ export default function contribute(server: PluginServerContext) {
       readPane: herdrPaneReader(herdr.env),
       send: botDmSender(process.env, { from: NOTIFY_SENDER, kind: "info" }),
       ownerOf: async (agentId) => (lastApi ? (await service.listWithOwners(lastApi)).ownerOf(agentId) : null),
+      rateLimited: limitsHost ? (launch, error) => limitsHost.workerStalled(launch, error) : undefined,
     });
     const watch = new HerdrEventWatch({
       socketPath: async () => {
@@ -527,7 +613,7 @@ export default function contribute(server: PluginServerContext) {
   // Group chat tools (settings `rooms.fullTools`): read fresh from the file, written keeping every other key.
   // pi-optchat reads the same file on each room turn, so no plugin reload or daemon restart is needed.
   // Settings › Host › Agents › Workers: the global default engine for herdr workers (server/worker-default.ts).
-  const workerDeps = { claudeSignedIn: () => claudeSignedIn(process.env), piSignIns: () => piSignIns(defaultPiAgentDir()) };
+  const workerDeps = { claudeSignedIn: () => claudeSignedIn(process.env), piSignIns: () => piSignIns(defaultPiAgentDir()), agyInstalled: () => findAgy(process.env) !== null };
   server.handle(workersSettingsRpc, () => workerDefault(root, workerDeps));
   server.handle(workersSettingsSetRpc, ({ engine }) => setWorkerDefault(root, engine, workerDeps));
   server.handle(roomsSettingsRpc, () => ({ fullTools: readSettingsAt(root).rooms.fullTools }));
@@ -582,6 +668,12 @@ export default function contribute(server: PluginServerContext) {
   server.handle(botsSetChatRpc, async ({ botId, chat }, { paseo }) => {
     const before = await botFiles.chat(botId);
     if (before?.provider === chat.provider && (before.thinkingOptionId ?? "") === (chat.thinkingOptionId ?? "")) return { ok: true as const, agentId: null };
+    // Same engine (MU1): the open chat switches model and thinking in place; another engine starts a new chat.
+    const inPlace = engineChanges(before, chat) ? null : await service.applyInPlace(botId, sdk(paseo), chat);
+    if (inPlace) {
+      await botFiles.setChat(botId, chat);
+      return { ok: true as const, agentId: inPlace.agentId };
+    }
     await ccHost.releaseIdle(botId);
     await agyHost!.releaseIdle(botId);
     await botFiles.setChat(botId, chat);
@@ -655,11 +747,11 @@ export default function contribute(server: PluginServerContext) {
     return { ok: true as const };
   });
 
-  const before = (server as { before?: PluginServerContext["before"] }).before?.bind(server);
+  const before = server.before.bind(server);
   // Paseo resumes agents (daemon restart) without the create-time env: give room agents theirs back.
   // OptChat agents (bots and room sessions) also get the settings (user name, escalation bot) and
   // the bots' herdr instance, so `herdr agent start` from a bot never lands in the user's herdr.
-  before?.("agent.session_open", async ({ request }) => {
+  before("agent.session_open", async ({ request }) => {
     const roomed = rooms.sessionOpen(request);
     if (!isOptChatProvider(request.provider)) return roomed;
     const base = roomed ?? request;
@@ -667,10 +759,14 @@ export default function contribute(server: PluginServerContext) {
     const prompt = roomed ? null : botPrompts.envFor(request.cwd);
     return { ...base, env: { ...base.env, ...botEnv(settings), ...(await herdr.agentEnv()), ...(prompt ?? {}) } };
   });
-  on?.("agent.turn_started", (event) => {
+  on("agent.turn_started", (event) => {
     rooms.turnStarted(event.agent.id);
   });
-  on?.("agent.turn_ended", async (event, { paseo }) => {
+  on("agent.turn_ended", async (event, { paseo }) => {
+    // pi bots' 429s (Claude Code and Antigravity bots report theirs through their providers' onTurnEnd).
+    if (limitsHost && event.agent.provider === PI_PROVIDER) {
+      limitsHost.piTurnEnd(event.agent.cwd, event.outcome);
+    }
     await rooms.turnEnded(roomsSdk(paseo), event).catch(() => {});
   });
   const roomsTimer = setInterval(() => void rooms.tick().catch(() => {}), ROOMS_CHECK_MS);
@@ -683,8 +779,10 @@ export default function contribute(server: PluginServerContext) {
     clearInterval(roomsTimer);
     clearInterval(slotTimer);
     workerNotify?.stop();
+    scheduler?.stop();
     push.stop();
     busyFeed.stop();
     extensions.stop();
+    limitsHost?.limits.stop();
   };
 }

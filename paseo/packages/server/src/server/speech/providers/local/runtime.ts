@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { hasPackage, ensurePack } from "../../../packs.js";
 
 import type { PaseoSpeechConfig } from "../../../bootstrap.js";
 import type { SpeechToTextProvider, TextToSpeechProvider } from "../../speech-provider.js";
@@ -153,6 +154,17 @@ export async function initializeLocalSpeechServices(params: {
     providers,
     models: localModels,
   });
+
+  if (localConfig && requiredLocalModelIds.length > 0) {
+    // The speech engine (sherpa-onnx) is the voice pack; the first start with local speech
+    // fetches it (in the background of the daemon start, like the models). A failed fetch leaves
+    // voice unavailable with its reason in the log; chat is not affected.
+    await ensurePack("voice", { present: () => hasPackage("sherpa-onnx-node") }).catch(
+      (error: unknown) => {
+        logger.warn({ err: error }, "Voice pack unavailable; local speech stays off");
+      },
+    );
+  }
 
   const workerClient = localConfig
     ? new LocalSpeechWorkerClient({

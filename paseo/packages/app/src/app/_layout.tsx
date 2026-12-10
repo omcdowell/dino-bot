@@ -2,12 +2,14 @@ import "@/styles/unistyles";
 import { noteProvisionalReply, provisionalFromNotification } from "@/timeline/provisional-open";
 import { startOutboxRuntime } from "@/runtime/outbox-runtime";
 import { startDictationRuntime } from "@/runtime/dictation-runtime";
+import { startOtaRuntime } from "@/ota/ota-entry";
 import { dictationVault } from "@/dictation/dictation-vault";
 import { startNetworkMonitor } from "@/runtime/network-monitor";
+import { registerServiceWorker } from "@/pwa/register-service-worker";
 import { getOutboxSender } from "@/composer/outbox/sender";
 import { BottomSheetModalProvider } from "@gorhom/bottom-sheet";
 import { PortalProvider } from "@gorhom/portal";
-import { LucideProvider } from "lucide-react-native";
+import { LucideProvider } from "lucide-react-native/context";
 import * as Linking from "expo-linking";
 import * as Notifications from "expo-notifications";
 import { Stack, useNavigationContainerRef, usePathname, useRouter } from "expo-router";
@@ -404,7 +406,9 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   }, []);
 
   useEffect(() => startOutboxRuntime(getHostRuntimeStore()), []);
+  useEffect(() => registerServiceWorker(), []);
   useEffect(() => startDictationRuntime(getHostRuntimeStore(), dictationVault, AppState), []);
+  useEffect(() => startOtaRuntime(getHostRuntimeStore(), AppState), []);
 
   // Desktop: lid open / unlock reconnects now instead of at the next heartbeat or backoff.
   useEffect(

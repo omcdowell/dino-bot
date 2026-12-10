@@ -10,6 +10,7 @@ import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { CcHost } from "../server/cc/engine";
 import { createCcProvider } from "../server/cc/provider";
 import { parseTaskNotification, taskNotificationItem } from "../server/cc/task-notification";
+import { previousExchange } from "../server/engine/turn-context";
 // @ts-expect-error plain JS mods, loaded by Claude Code
 import { register as registerInbox } from "../claude-code/inbox/hooks/register.js";
 // @ts-expect-error plain JS mods, loaded by Claude Code
@@ -211,8 +212,14 @@ describe("claude-code mods: a background task's notification", () => {
   });
 
   it("view mod: Claude Code's record of a slash command (the SDK runtime's /compact) is neither logged nor a previous request", async () => {
-    const { hooks, calls, $ } = fakeMod(registerView, (method, path) =>
-      path === "/append" ? { ids: [1, 2], total: 2 } : path.startsWith("/view") ? { view: "<chat>\nv\n</chat>", total: 2, bytes: 10, previousExchange: true, previousExchangeBytes: 100_000 } : {},
+    // The daemon's /view: the previous exchange from what was logged (engine/turn-context.ts), as memory-host gives it.
+    let logged: Array<{ kind: string; text: string }> = [];
+    const { hooks, calls, $ } = fakeMod(registerView, (method, path, body) =>
+      path === "/append"
+        ? ((logged = body.messages), { ids: [1, 2], total: 2 })
+        : path.startsWith("/view")
+          ? { view: "<chat>\nv\n</chat>", total: 2, bytes: 10, previous: previousExchange(logged, 100_000) }
+          : {},
     );
     const r = await hooks.get("session.compact")!(
       $,

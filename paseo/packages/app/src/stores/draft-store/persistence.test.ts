@@ -3,6 +3,7 @@ import type { PersistStorage, StorageValue } from "zustand/middleware";
 import {
   createDraftPersistStorage,
   DRAFT_PERSIST_INTERVAL_MS,
+  DRAFT_PERSIST_RETRY_MS,
   type PersistenceScheduler,
 } from "./persistence";
 
@@ -105,5 +106,91 @@ describe("draft persistence", () => {
     await drafts.flush();
 
     expect(drafts.text()).toBe("pending checkpoint");
+  });
+
+  it("a flush waits for a checkpoint already on its way to disk", async () => {
+    const disk: { saved: StorageValue<DraftState> | null } = { saved: null };
+    let land: (() => void) | null = null;
+    const storage: PersistStorage<DraftState> = {
+      getItem: () => disk.saved,
+      setItem: (_name, value) =>
+        new Promise<void>((resolve) => {
+          land = () => {
+            disk.saved = value;
+            resolve();
+          };
+        }),
+      removeItem: () => undefined,
+    };
+    const drafts = createDraftPersistStorage(storage);
+    // The first change is written at once; the store has not answered yet.
+    void drafts.setItem("drafts", { state: { text: "typed" } });
+    let flushed = false;
+    const flush = (async () => {
+      await drafts.flush();
+      flushed = true;
+    })();
+    await Promise.resolve();
+    expect(flushed).toBe(false);
+    land!();
+    await flush;
+    expect(disk.saved?.state.text).toBe("typed");
+  });
+
+  it("tries a failed write again, so a cleared draft does not come back after a restart", async () => {
+    let nowMs = 0;
+    let scheduled: { callback: () => void; dueAt: number } | null = null;
+    const disk: { saved: StorageValue<DraftState> | null } = {
+      saved: { state: { text: "sent message" }, version: 0 },
+    };
+    let failNext = true;
+    const storage: PersistStorage<DraftState> = {
+      getItem: () => disk.saved,
+      setItem: (_name, value) => {
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(new Error("database is locked"));
+        }
+        disk.saved = value;
+      },
+      removeItem: () => undefined,
+    };
+    const drafts = createDraftPersistStorage(storage, {
+      now: () => nowMs,
+      schedule: (callback, delayMs) => (scheduled = { callback, dueAt: nowMs + delayMs }),
+      cancel: () => {
+        scheduled = null;
+      },
+    });
+    // The composer cleared after a send; that write fails.
+    await drafts.setItem("drafts", { state: { text: "" } });
+    expect(disk.saved?.state.text).toBe("sent message");
+    expect(scheduled).not.toBeNull();
+    nowMs += DRAFT_PERSIST_RETRY_MS;
+    scheduled!.callback();
+    await drafts.flush();
+    expect(disk.saved?.state.text).toBe("");
+  });
+
+  it("does not retry a failed write that a newer one replaced", async () => {
+    const written: string[] = [];
+    let failNext = true;
+    const storage: PersistStorage<DraftState> = {
+      getItem: () => null,
+      setItem: (_name, value) => {
+        if (failNext) {
+          failNext = false;
+          return Promise.reject(new Error("database is locked"));
+        }
+        written.push(value.state.text);
+      },
+      removeItem: () => undefined,
+    };
+    const drafts = createDraftPersistStorage(storage);
+    const first = drafts.setItem("drafts", { state: { text: "old" } });
+    void drafts.setItem("drafts", { state: { text: "new" } });
+    await first;
+    await drafts.flush();
+    expect(written).toEqual(["new"]);
   });
 });

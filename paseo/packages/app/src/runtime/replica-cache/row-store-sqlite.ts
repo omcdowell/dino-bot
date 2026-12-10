@@ -1,11 +1,12 @@
-import type {
-  ReplicaHostRows,
+import {
+  type ReplicaHostRows,
   ReplicaRow,
-  ReplicaRowChanges,
-  ReplicaRowIndexEntry,
-  ReplicaRowKey,
-  ReplicaRowStore,
+  type ReplicaRowChanges,
+  type ReplicaRowIndexEntry,
+  type ReplicaRowKey,
+  type ReplicaRowStore,
 } from "./row-store";
+import { REPLICA_ROW_KINDS } from "./row-store-schema";
 
 export type SqliteValue = string | number | null;
 
@@ -23,7 +24,7 @@ export interface ReplicaSqliteDriver {
 const CREATE_ROWS_SQL = `
   CREATE TABLE IF NOT EXISTS rows (
     server_id TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('agent', 'workspace', 'project', 'timeline', 'timeline_page', 'checkpoint', 'body')),
+    kind TEXT NOT NULL CHECK (kind IN (${REPLICA_ROW_KINDS.map((kind) => `'${kind}'`).join(", ")})),
     id TEXT NOT NULL,
     payload TEXT NOT NULL,
     bytes INTEGER NOT NULL DEFAULT 0,
@@ -40,22 +41,62 @@ const CREATE_META_SQL = `
 `;
 
 /**
- * B2b: the `body` kind (durable tool bodies by hash) widened the kind CHECK without a schema
+ * New kinds (B2b `body`; R10 `cursor`, `outbox`, `draft`) widen the kind CHECK without a schema
  * bump, so an existing cache is copied over instead of dropped (no cold re-download after update).
  */
 async function widenRowKinds(connection: ReplicaSqliteConnection): Promise<void> {
   const table = await connection.all<{ sql: string }>(
     "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'rows'",
   );
-  if (!table[0] || table[0].sql.includes("'body'")) return;
+  if (!table[0] || REPLICA_ROW_KINDS.every((kind) => table[0].sql.includes(`'${kind}'`))) return;
   await connection.transaction(async (transaction) => {
-    await transaction.exec("ALTER TABLE rows RENAME TO rows_before_body");
+    await transaction.exec("ALTER TABLE rows RENAME TO rows_before_widen");
     await transaction.exec(CREATE_ROWS_SQL);
     await transaction.exec(
-      "INSERT INTO rows (server_id, kind, id, payload, bytes, touched_at) SELECT server_id, kind, id, payload, bytes, touched_at FROM rows_before_body",
+      "INSERT INTO rows (server_id, kind, id, payload, bytes, touched_at) SELECT server_id, kind, id, payload, bytes, touched_at FROM rows_before_widen",
     );
-    await transaction.exec("DROP TABLE rows_before_body");
+    await transaction.exec("DROP TABLE rows_before_widen");
   });
+}
+
+const LEGACY_COPY_BATCH = 200;
+
+/**
+ * R10: copies the rows of the pre-R10 replica database into phone.sqlite in batches (a 500 MB
+ * cache must not be read into memory at once). Rows already in the target win. Run once, before
+ * the target is used; the caller deletes the legacy database afterwards.
+ */
+export async function copyLegacyReplicaRows(
+  legacy: ReplicaSqliteConnection,
+  target: ReplicaSqliteConnection,
+): Promise<number> {
+  const table = await legacy.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'rows'",
+  );
+  if (!table[0]) return 0;
+  let copied = 0;
+  let lastRowId = 0;
+  while (true) {
+    const batch = await legacy.all<
+      StoredRow & { rowid: number; bytes: number; touched_at: number }
+    >(
+      `SELECT rowid, server_id, kind, id, payload, bytes, touched_at FROM rows
+       WHERE rowid > ? ORDER BY rowid LIMIT ${LEGACY_COPY_BATCH}`,
+      [lastRowId],
+    );
+    if (batch.length === 0) return copied;
+    await target.transaction(async (transaction) => {
+      for (const row of batch) {
+        await transaction.run(
+          `INSERT OR IGNORE INTO rows (server_id, kind, id, payload, bytes, touched_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+          [row.server_id, row.kind, row.id, row.payload, row.bytes, row.touched_at],
+        );
+      }
+    });
+    copied += batch.length;
+    lastRowId = batch[batch.length - 1].rowid;
+  }
 }
 
 interface StoredMeta {
@@ -95,6 +136,10 @@ interface StoredRow {
 export function createSqliteReplicaRowStore(
   driver: ReplicaSqliteDriver,
   schemaVersion: number,
+  options: {
+    /** R10: runs once after the schema is ready (the legacy replica copy into phone.sqlite). */
+    afterOpen?: (connection: ReplicaSqliteConnection) => Promise<void>;
+  } = {},
 ): ReplicaRowStore {
   let connection: ReplicaSqliteConnection | null = null;
   let opening: Promise<void> | null = null;
@@ -129,6 +174,7 @@ export function createSqliteReplicaRowStore(
         await openedConnection.exec(CREATE_ROWS_SQL);
         await widenRowKinds(openedConnection);
       }
+      await options.afterOpen?.(openedConnection);
 
       connection = openedConnection;
     })();

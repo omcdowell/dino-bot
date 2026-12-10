@@ -24,6 +24,9 @@ export interface BotsPaseo {
       send?(text: string, options?: { messageId?: string }): Promise<unknown>;
       /** Paseo fork 0.11.2+ (chat-prefetch); older daemons lack it. Merges labels; does not resume. */
       setLabels?(labels: Record<string, string>): Promise<unknown>;
+      /** Paseo fork (MU1)+; older daemons lack them: a change of model then starts a new chat. */
+      setModel?(modelId: string | null): Promise<unknown>;
+      setThinkingOption?(thinkingOptionId: string | null): Promise<unknown>;
       timeline?: {
         refetch(options?: { direction?: "tail"; limit?: number; projection?: "projected" | "canonical" }): Promise<{
           entries: Array<{ timestamp: string; turnId?: string; item: { type: string; text?: string; message?: string } }>;
@@ -41,6 +44,13 @@ export interface BotsPaseo {
           labels?: Record<string, string>;
         }): Promise<{ id: string }>;
       };
+    }>;
+  };
+  /** The provider's models, to start a chat on an engine saved without one (concreteChat). */
+  providers?: {
+    listModels(provider: string): Promise<{
+      models?: Array<{ id: string; isDefault?: boolean; isSelectable?: boolean }>;
+      error?: string | null;
     }>;
   };
   config: { get(): Promise<unknown> };
@@ -374,6 +384,21 @@ export async function botChatConfig(cwd: string): Promise<ChatConfig | null> {
 /** The engine a chat config runs on (shared/engines.ts id: `pi`, `claude-code`); "" for none known. */
 export const chatEngine = (config: ChatConfig) => engineOfProvider(config.provider)?.id ?? "";
 
+/**
+ * The chat config with a model: Paseo starts agents only from "provider/model", while a bot may be set to an engine
+ * alone (Claude Code or Antigravity picked with no model, or no model chosen on the host). Such an engine starts on its
+ * provider's default model, the one the model picker shows for it.
+ */
+export async function concreteChat(config: ChatConfig, paseo: Pick<BotsPaseo, "providers">): Promise<ChatConfig> {
+  // No model list (an SDK without providers): Paseo decides.
+  if (providerModel(config.provider) || !paseo.providers) return config;
+  const list = await paseo.providers.listModels(config.provider);
+  const models = (list?.models ?? []).filter((m) => m.isSelectable !== false);
+  const model = models.find((m) => m.isDefault) ?? models[0];
+  if (!model) throw new Error(`No model to start a chat on ${config.provider}${list?.error ? `: ${list.error}` : ""}.`);
+  return { ...config, provider: `${config.provider}/${model.id}` };
+}
+
 export async function createChat(bot: Bot, paseo: BotsPaseo, carried?: ChatConfig | null): Promise<string> {
   const workspace = await paseo.workspaces.open(bot.cwd);
   const configured = (await botChatConfig(bot.cwd)) ?? (await chatConfig(paseo));
@@ -382,6 +407,7 @@ export async function createChat(bot: Bot, paseo: BotsPaseo, carried?: ChatConfi
   let config = carried && (configured === DEFAULT_CHAT_CONFIG || chatEngine(carried) === chatEngine(configured)) ? carried : configured;
   // No model chosen anywhere (a fresh host that logged in to Claude Code only): the bot runs on Claude Code.
   if (config === DEFAULT_CHAT_CONFIG && (await claudeCodeReady().catch(() => false))) config = { provider: CC_CHAT_PROVIDER };
+  config = await concreteChat(config, paseo);
   const agent = await workspace.agents.create({
     config,
     title: bot.name,
@@ -558,6 +584,26 @@ export class BotsService {
       for (const chat of open) await paseo.agents.ref(chat.id).archive();
       this.lists.changed();
       return open.length;
+    });
+  }
+
+  /**
+   * Switches the bot's current chat to `run` in place when it already runs on that engine: the model and thinking
+   * change in the open chat, as the app's model menu always did. Null when there is no such chat or the daemon cannot
+   * (no setModel): the caller starts a new chat instead.
+   */
+  applyInPlace(botId: string, paseo: BotsPaseo, run: ChatConfig) {
+    return this.locks.run(botId, async () => {
+      const bot = await this.bot(botId, paseo);
+      const chat = chatFor(bot, await activeAgents(paseo));
+      if (!chat || chatEngine(run) !== (engineOfProvider(chat.provider)?.id ?? "")) return null;
+      const ref = paseo.agents.ref(chat.id);
+      if (!ref.setModel || !ref.setThinkingOption) return null;
+      const model = providerModel(run.provider);
+      if ((chat.runtimeInfo?.model || chat.model || "") !== model) await ref.setModel(model || null);
+      await ref.setThinkingOption(run.thinkingOptionId ?? null);
+      this.lists.changed();
+      return { agentId: chat.id };
     });
   }
 

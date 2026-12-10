@@ -5,9 +5,9 @@
  * for pi bots. A prompt goes into the bot's engine inbox (engine.ts); the bot's Claude Code TUI in herdr takes it
  * (the inbox mod) and reports its steps and tool calls back, which become the agent's timeline here.
  */
-import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { realDir } from "../data-root.mjs";
 import {
   negotiateProviderCapabilities,
   type ProviderConnection,
@@ -18,7 +18,7 @@ import {
   type ProviderCommand,
 } from "@getpaseo/plugin/server/provider";
 import type { CcEngine, CcHost } from "./engine";
-import { CC_SDK_CAPS, CC_TUI_CAPS, ccSession, type CcEngineSession } from "../engine/cc";
+import { CC_SDK_CAPS, CC_TUI_CAPS, ccSession, type CcEngineSession, type CcSessionOptions } from "../engine/cc";
 import { EngineError, type EngineAccepted, type EngineEvent } from "../engine/contract";
 import { ccProxyFor, findClaude } from "./launch";
 import type { CcLaunch } from "./runtime";
@@ -31,6 +31,8 @@ import { skillCommandText, skillPrompt, type CcSkill } from "./skills";
 import { addHidden, ccPersistence, hiddenOf, listCcSessions, rewindRange, shown, type Hidden } from "./sessions";
 import { OPTCHAT_COMMAND, optchatCommand, withProfileLock } from "./profile-tools";
 import { CC_PROVIDER_ID, readChatSetting } from "../../shared/engines";
+import { messageText, uploadedFileText, type MessageContent } from "../engine/turn-context";
+import type { IdleStop } from "../engine/idle";
 
 export const CC_PROVIDER = CC_PROVIDER_ID;
 /**
@@ -85,12 +87,31 @@ export interface CcProviderDeps {
   catalogKey?: (cwd: string | undefined, env: Record<string, string | undefined>) => string;
   /** The bots plugin's shared skills folder (plugins/bots/skills), listed in each bot's prompt (skills.ts). */
   skillsDir?: string;
+  /** session.interrupt's longest wait before it is acknowledged (tests: short); default STOP_ACK_MS. */
+  stopAckMs?: number;
+  /** The engine session's waits for Claude Code's turn end after a stop (engine/cc.ts; tests: short). */
+  stopTimes?: CcSessionOptions;
+  /**
+   * Idle-stop (engine/idle.ts): each bot's Claude Code stops when it has been idle for the set time and starts again
+   * with its next message; opening a chat no longer starts it. Absent or disabled (the rollback): it starts with the
+   * chat and runs until the daemon stops.
+   */
+  idle?: IdleStop;
+  /** Every turn end of a bot's engine, chat open or not: rate-limit auto-resume (server/limits.ts) records its 429s here. */
+  onTurnEnd?: (bot: string, e: Extract<EngineEvent, { type: "turn.end" }>) => void;
 }
+
+/**
+ * session.interrupt's longest wait for the stop before it is acknowledged: under Paseo's own (agent-manager
+ * INTERRUPT_SESSION_TIMEOUT_MS, 2 s), so a slow Claude Code never makes a Stop "not acknowledged".
+ */
+const STOP_ACK_MS = 1_500;
 
 /** The bot and its OptChat profile folder for a chat's cwd, or an error a person can act on. */
 export function resolveBot(cwd: string, botsRoot: string, optchatHome: string): { bot: string; profileDir: string } {
-  const dir = resolve(cwd);
-  if (dirname(dir) !== resolve(botsRoot)) throw new Error(`A Claude Code bot chat runs in a bot folder (${botsRoot}/<bot>), not ${cwd}.`);
+  // Real paths on both sides: the old ~/bots is a symlink to DINOBOT_HOME/data/bots for one release.
+  const dir = realDir(resolve(cwd));
+  if (dirname(dir) !== realDir(botsRoot)) throw new Error(`A Claude Code bot chat runs in a bot folder (${botsRoot}/<bot>), not ${cwd}.`);
   let profile = "";
   try {
     profile = readFileSync(join(dir, ".optchat-profile"), "utf8").trim();
@@ -101,34 +122,19 @@ export function resolveBot(cwd: string, botsRoot: string, optchatHome: string): 
 
 const IMAGE_EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
 
-/** The prompt's text; images are kept in the profile (images/<sha256>.<ext>) and named by path, as pi-optchat does. */
+/**
+ * The prompt's text: the turn context's message (engine/turn-context.ts messageText, which pi-optchat logs from too):
+ * images kept in the profile (images/<sha256>.<ext>) and named by path, files by Paseo's uploaded-file lines.
+ */
 export function promptText(content: readonly ProviderContent[], profileDir: string): string {
-  const parts: string[] = [];
-  for (const c of content) {
-    if (c.type === "text") parts.push(c.text);
-    else if (c.type === "image") {
-      const bytes = Buffer.from(c.data, "base64");
-      const path = join(profileDir, "images", `${createHash("sha256").update(bytes).digest("hex")}.${IMAGE_EXT[c.mimeType] ?? "bin"}`);
-      mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-      writeFileSync(path, bytes, { mode: 0o600 });
-      parts.push(`[image: ${path} (read the file to see it)]`);
-    } else if (c.type === "uploaded_file") parts.push(uploadedFileText(c)); // a video goes this way too: models cannot watch video
-    else if (typeof (c as { text?: unknown }).text === "string") parts.push((c as unknown as { text: string }).text); // a text attachment
-  }
-  return parts.join("\n").trim();
+  return messageText(content as readonly MessageContent[], join(profileDir, "images"));
 }
 
 /**
- * A file the person sent (saved on the host by the daemon), named for the bot as Paseo names it for pi
- * (protocol uploaded-file-text.ts renderUploadedFileText; keep the lines the same): the daemon reads these
- * lines back as the message's file chips, live and in a reopened chat. A video adds its length (the bot pulls
- * frames itself); optional so an older @getpaseo/plugin block without `durationMs` still typechecks.
+ * A file the person sent, named for the bot as Paseo names it for pi (engine/turn-context.ts uploadedFileText): the
+ * daemon reads these lines back as the message's file chips, live and in a reopened chat.
  */
-export function uploadedFileText(f: { fileName: string; path: string; mimeType: string; size: number; durationMs?: number }): string {
-  const lines = [`Uploaded file: ${f.fileName}`, `Path: ${f.path}`, `MIME: ${f.mimeType}`, `Size: ${f.size} bytes`];
-  if (typeof f.durationMs === "number") lines.push(`Duration: ${Math.round(f.durationMs) / 1000} s`);
-  return lines.join("\n");
-}
+export { uploadedFileText };
 
 const IMAGE_LINE = / ?\n?\[image: (\/[^\n]*?) \(read the file to see it\)\]/g;
 
@@ -253,8 +259,17 @@ interface Session {
   stopping: Set<string>;
   /** Messages given up (undelivered, a failed turn and an error notice): one the TUI took after all clears them. */
   undelivered: Set<string>;
+  /**
+   * The person's messages sent and not yet taken, by id: the text their row shows. The row goes into the chat when
+   * Claude Code takes the message (its turn starts, or it is folded into the running turn at a tool call's end), so
+   * it sits where the model got it (the prompt result's `row: "on-take"`; Paseo records none at the send).
+   */
+  rows: Map<string, string>;
   current: string | null;
   step: number;
+  /** The running turn's tool calls not yet ended (their rows show running): ended with the turn, as an interrupted
+   * tool gets no end of its own. */
+  tools: Map<string, { name: string; input: unknown }>;
   /** The permission card for a prompt held in the bot's terminal, until the bot moves on or the owner dismisses it. */
   blocked: string | null;
   /** Tool calls of the SDK runtime waiting for the owner's Allow or Deny (their cards' ids). */
@@ -380,17 +395,28 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     if (had?.engine === engine) return had;
     if (had) closeBridge(bot);
     const caps = deps.launcher.runtimeOf?.(bot) === "tui" ? CC_TUI_CAPS : CC_SDK_CAPS;
-    const b: Bridge = { engine, session: ccSession(bot, engine, deps.launcher, caps), off: () => {}, chats: new Map(), turn: null };
+    const b: Bridge = { engine, session: ccSession(bot, engine, deps.launcher, caps, deps.stopTimes), off: () => {}, chats: new Map(), turn: null };
     b.off = b.session.on((e) => {
       const to = route(b, bot, e);
       if (e.type === "turn.end") {
         b.chats.delete(e.turn);
         if (b.turn === e.turn) b.turn = null;
+        deps.onTurnEnd?.(bot, e);
       }
       const s = to ? sessions.get(to) : undefined;
       if (s && s.engine === engine) onEngine(s, e);
     });
     bridges.set(bot, b);
+    // The engine is followed for idleness while the daemon runs, with or without a chat open on it.
+    deps.idle?.follow(bot, {
+      on: (l) => engine.onEvent(() => l({ type: "notice", level: "info", text: "" })),
+      park: async () => {
+        const now = bridges.get(bot);
+        if (now?.engine === engine && now.session.park) return now.session.park();
+        if (now || !engine.quiet() || engine.queued > 0 || !deps.launcher.park) return false;
+        return deps.launcher.park(bot);
+      },
+    });
     return b;
   };
   const closeBridge = (bot: string) => {
@@ -499,6 +525,13 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     emit({ type: "session.commands", sessionId: s.id, commands });
   };
 
+  /** Stops the bot's running turn; it always ends (engine/cc.ts interrupt). Never throws. */
+  function stopTurn(s: Session): Promise<void> {
+    return bridgeFor(s.bot, s.engine)
+      .session.interrupt()
+      .catch((error: Error) => warn(`cc ${s.bot}: stop: ${error.message}`));
+  }
+
   function onEngine(s: Session, e: EngineEvent) {
     // The bot moved on: what held it in the terminal was answered there.
     if (e.type === "turn.start" || e.type === "turn.input" || e.type === "text" || e.type === "thinking" || e.type === "tool" || e.type === "turn.end") unblock(s);
@@ -511,15 +544,17 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         s.current = ours ? id : (id ?? `t-${Date.now().toString(36)}`);
         s.step = 0;
         s.waiting = s.waiting.filter((w) => w !== id);
-        if (id !== null && s.stopping.delete(id)) void deps.launcher.interrupt(s.bot).catch(() => {});
+        if (id !== null && s.stopping.delete(id)) void stopTurn(s);
+        if (id !== null && ours) taken(s, id);
         if (id !== null && s.undelivered.delete(id)) {
           // Given up, then taken after all (a late ack): its notice goes, and its turn runs again; that turn's end
           // clears the chat's error (Paseo ignores an end for the failed turn itself). Its row is shown already.
           emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", dismissed: true } });
           emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "started" });
         } else if (id !== null && s.steered.delete(id)) {
-          // A steered message, shown when it was sent: its turn starts now.
+          // A steered message the running turn did not take: its own turn starts now, its row first in it.
           emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "started" });
+          taken(s, id);
         } else if (!ours) {
           submitted(e.text ?? "", e.origin === "engine", s.current!, id ?? undefined);
           emit({ type: "session.turn", sessionId: s.id, turnId: s.current!, state: "started" });
@@ -541,6 +576,8 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         return;
       case "tool":
         if (!s.current) return;
+        if (e.phase === "running") s.tools.set(e.id, { name: e.name, input: e.input });
+        else s.tools.delete(e.id);
         item({
           type: "tool_call",
           id: `c-${e.id}`,
@@ -606,6 +643,17 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         return;
       case "turn.end":
         if (!s.current) return;
+        // Tool calls the turn left open (Claude Code gives an interrupted one no end): canceled with a stop, else failed.
+        for (const [id, t] of s.tools)
+          item({
+            type: "tool_call",
+            id: `c-${id}`,
+            callId: id,
+            name: t.name,
+            detail: ccToolDetail({ name: t.name, input: t.input, done: true, isError: e.reason !== "stopped" }),
+            ...(e.reason === "stopped" ? { status: "canceled", error: null } : { status: "failed", error: "The turn ended before this tool call did." }),
+          } as never);
+        s.tools.clear();
         if (e.reason === "refused") emit({ type: "session.turn", sessionId: s.id, turnId: s.current, state: "failed", error: { message: turnError("refusal", e.detail) } });
         else if (e.reason === "error")
           // As pi's process exit when Claude Code's session went; else an API error (retries exhausted, the context limit), with why.
@@ -637,6 +685,8 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", dismissed: true } });
       return;
     }
+    // Folded into the running turn at a tool call's end: its row goes in here, where the model got it.
+    taken(s, id);
     if (s.steered.delete(id)) return;
     // Sent before this session (kept in the inbox through a daemon restart): its row was never shown here.
     if (!s.waiting.includes(id)) return void submittedRow(s, text, false, id, id);
@@ -644,11 +694,21 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "completed" });
   }
 
+  /** The person's message is taken (or given up): its row, once, at this point of the chat. */
+  function taken(s: Session, id: string) {
+    const text = s.rows.get(id);
+    if (text === undefined) return;
+    s.rows.delete(id);
+    emit({ type: "timeline.item", sessionId: s.id, item: { type: "user_message", id: `u-${id}`, text, clientMessageId: id, revertToken: { turn: id } }, timestamp: new Date().toISOString() });
+  }
+
   /** A message the engine never took: its turn failed, with why. */
   function undelivered(s: Session, id: string, reason: string) {
     unblock(s);
     s.stopping.delete(id);
     s.undelivered.add(id);
+    // Never taken: its row goes in now, with the notice of why (the message is not lost from the chat).
+    taken(s, id);
     if (s.steered.delete(id)) {
       emit({ type: "session.notice", sessionId: s.id, notice: { id: `undelivered-${id}`, severity: "error", title: "Message not delivered", description: `${reason}.` } });
       return;
@@ -697,10 +757,12 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       effort: input.config.thinkingOption || undefined,
       waiting: [],
       steered: new Set(),
+      rows: new Map(),
       stopping: new Set(),
       undelivered: new Set(),
       current: null,
       step: 0,
+      tools: new Map(),
       blocked: null,
       asks: new Set(),
       commands: "",
@@ -732,7 +794,9 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         emit({ type: "timeline.item", sessionId: s.id, timestamp: r.timestamp, item });
       }
     emit({ type: "session.ready", requestId: input.requestId, sessionId: s.id });
-    void startTui(s);
+    // With idle-stop on, Claude Code starts with the first message (or now, for one left in the inbox), not when a
+    // chat is opened: a phone opening its chats starts no engines.
+    if (!deps.idle?.enabled || engine.queued > 0 || !engine.quiet()) void startTui(s);
   }
 
   function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>) {
@@ -770,7 +834,10 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     // runs on, or it was answered.
     const known = s.engine.known(turnId);
     if (known) {
-      const result = known === "waiting" && s.waiting.includes(turnId) ? { type: "turn" as const, turnId } : { type: "completed" as const };
+      const result =
+        known === "waiting" && s.waiting.includes(turnId)
+          ? { type: "turn" as const, turnId, ...(s.rows.has(turnId) ? { row: "on-take" as const } : {}) }
+          : { type: "completed" as const };
       emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result });
       return;
     }
@@ -779,18 +846,18 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       const active = s.waiting.at(-1) ?? s.current;
       if (!active) return fail("No turn is running to steer into.");
       own(s);
-      emit({ type: "timeline.item", sessionId: s.id, item: { type: "user_message", id: `u-${turnId}`, text: display, clientMessageId: turnId, revertToken: { turn: turnId } } });
+      s.rows.set(turnId, display);
       s.steered.add(turnId);
       deliver(s, text, turnId);
-      emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "steer", turnId: active } });
+      emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "steer", turnId: active, row: "on-take" } });
       void startTui(s);
       return;
     }
     own(s);
-    emit({ type: "timeline.item", sessionId: s.id, item: { type: "user_message", id: `u-${turnId}`, text: display, clientMessageId: turnId, revertToken: { turn: turnId } } });
+    s.rows.set(turnId, display);
     s.waiting.push(turnId);
     deliver(s, text, turnId);
-    emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "turn", turnId } });
+    emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: turnId, result: { type: "turn", turnId, row: "on-take" } });
     emit({ type: "session.turn", sessionId: s.id, turnId, state: "started" });
     void startTui(s);
   }
@@ -865,14 +932,24 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
           for (const id of s.waiting) {
             const text = s.engine.itemText(id);
             if (text !== undefined && isBotTraffic(text)) kept.push(id);
-            else if (bridgeFor(s.bot, s.engine).session.cancel(id) || text === undefined) emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "canceled" });
+            else if (bridgeFor(s.bot, s.engine).session.cancel(id) || text === undefined) {
+              // Never taken: its row stays in the chat, with its turn canceled.
+              taken(s, id);
+              emit({ type: "session.turn", sessionId: s.id, turnId: id, state: "canceled" });
+            }
             else {
               kept.push(id);
               s.stopping.add(id);
             }
           }
           s.waiting = kept;
-          if (s.current) await deps.launcher.interrupt(s.bot).catch(() => {});
+          // Acknowledged once the stop is under way, at most STOP_ACK_MS: the turn's end comes as an event (the engine
+          // session ends it even when Claude Code never does), and Paseo ends it on its side if that is late.
+          if (s.current) {
+            let timer: ReturnType<typeof setTimeout> | undefined;
+            await Promise.race([stopTurn(s), new Promise<void>((r) => (timer = setTimeout(r, deps.stopAckMs ?? STOP_ACK_MS)))]);
+            clearTimeout(timer);
+          }
         }
         emit({ type: "request.completed", requestId: input.requestId });
         return;
@@ -913,7 +990,10 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     },
     async close() {
       closed = true;
-      for (const bot of [...bridges.keys()]) closeBridge(bot);
+      for (const bot of [...bridges.keys()]) {
+        deps.idle?.forget(bot);
+        closeBridge(bot);
+      }
       sessions.clear();
       listeners.clear();
     },

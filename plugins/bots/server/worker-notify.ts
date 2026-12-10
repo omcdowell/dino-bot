@@ -13,6 +13,10 @@
  *   stalled  stopped on an error (server/workers.ts resolveWorker); 401 → sign in again, 429 → the
  *            reset time when the error gives one. A new error after a resume is a new stall.
  *   gone     its agent is no longer in herdr and it never reported; the DM gives the resume command.
+ *   stalled, background: a Claude Code worker waiting on its own background task past the cap
+ *            (launch minutes, else 30): "background job running <N> min: <command>". Unlike the
+ *            others it is sent again RETRY_MS apart while the job still runs (new DM each time, at
+ *            most MAX_ATTEMPTS sends per task).
  * blocked/idle/gone only without a report since the launch (a report, also `--status blocked`, means
  * its bot already heard from it). Launches from well before the notifier's first run get no
  * blocked/idle/gone DM (no flood of old workers on install).
@@ -55,7 +59,8 @@ import {
   type LaunchRecord,
   type WorkerView,
 } from "./workers.ts";
-import { sessionPath, type ErrorReader } from "./worker-errors.ts";
+import { sessionPath, type ErrorReader, type StallError } from "./worker-errors.ts";
+import { isRateLimit } from "./limits.ts";
 import { ulid, type DmSend } from "./bot-dm-send.ts";
 
 export const NOTIFY_SENDER = "worker:stall-watch";
@@ -173,9 +178,26 @@ export function idleMessage(view: WorkerView, last: string | null): string {
   ].join("\n");
 }
 
-export function stalledMessage(view: WorkerView): string {
+/** A Claude Code worker whose background task has run past its cap (server/worker-bg-task.ts). */
+export function backgroundMessage(view: WorkerView): string {
+  return [
+    view.error?.message ?? "background job running: (command unknown)",
+    `Your herdr worker ${view.worker}${where(view)} is waiting on that background job and has not reported. ` +
+      `Check it with \`herdr agent read ${view.worker}\`; if the job hangs, tell the worker to stop it (\`herdr agent prompt ${view.worker} "…"\`), ${closeIt(view.worker)}.`,
+  ].join("\n");
+}
+
+/** `resumesAt`: the daemon resumes this rate-limited worker itself then (server/limits.ts); the bot need not. */
+export function stalledMessage(view: WorkerView, resumesAt: string | null = null): string {
   const when = view.error?.at ? ` at ${view.error.at.replace(/\.\d+Z$/, "Z")}` : "";
   const error = view.error ? `"${view.error.message}"` : "an error";
+  if (resumesAt) {
+    return [
+      `Your herdr worker ${view.worker}${where(view)} stopped on a rate limit${when}: ${error}.`,
+      `DinoBot resumes it automatically when the limit resets (about ${resumesAt.replace(/\.\d+Z$/, "Z")}); you need not prompt it. ` +
+        `Check it later with \`herdr agent read ${view.worker}\`, ${closeIt(view.worker)}.`,
+    ].join("\n");
+  }
   const hint = view.error ? stalledHint(view.error.message) : null;
   return [
     `Your herdr worker ${view.worker}${where(view)} stopped on an error${when} without reporting: ${error}.`,
@@ -185,11 +207,16 @@ export function stalledMessage(view: WorkerView): string {
   ].join("\n");
 }
 
-/** How to start a gone worker again on its own session (workers skill §7 for pi, §9 for Claude Code). */
+/** How to start a gone worker again on its own session (workers skill §7 for pi, §9 for Claude Code, §10 for agy). */
 export function resumeCommand(launch: Pick<LaunchRecord, "worker" | "engine" | "sessionId" | "session">): string {
   const w = launch.worker;
   if (launch.engine === "cc" && launch.sessionId) {
     return `herdr agent start ${w} --kind claude --pane <pane> --timeout 60000 -- --resume ${launch.sessionId} <the other flags from the workers skill §9>`;
+  }
+  if (launch.engine === "agy") {
+    return launch.sessionId
+      ? `herdr agent start ${w} --kind agy --pane <pane> --timeout 60000 -- --conversation ${launch.sessionId} --model gemini-4-neon-high --dangerously-skip-permissions`
+      : "launch.sh --engine agy on the brief again (workers skill §2): no agy conversation id was recorded at launch, so it cannot resume by id";
   }
   if (launch.sessionId) {
     return `herdr agent start ${w} --kind pi --pane <pane> --timeout 60000 -- --model "<worker model>" <skill flags> --session-id ${launch.sessionId} --name ${w}`;
@@ -250,6 +277,12 @@ export interface WorkerNotifierOptions {
   send: DmSend;
   /** Bot of a launching Paseo agent, for launches that name no bot. */
   ownerOf?: (agentId: string) => Promise<string | null> | string | null;
+  /**
+   * Rate-limit auto-resume (server/limits.ts): a worker stalled on a 429 is recorded (`Limits.hit`, idempotent per
+   * error) and resumed by the daemon when the limit resets. -> when that is, or null (not taken: no error time).
+   * Absent (DINOBOT_AUTO_RESUME=0): the bot is told to resume it itself, as before.
+   */
+  rateLimited?: (launch: LaunchRecord, error: StallError) => Promise<string | null>;
   now?: () => number;
 }
 
@@ -270,6 +303,8 @@ export class WorkerNotifier {
   /** First time each launch was seen blocked by herdr (in memory: a reload starts the 60 s again). */
   private readonly blockedSince = new Map<string, number>();
   private readonly inflight = new Set<string>();
+  /** Rate-limited workers the daemon resumes itself: when (server/limits.ts). */
+  private readonly pausedUntil = new Map<string, string>();
 
   constructor(options: WorkerNotifierOptions) {
     this.o = options;
@@ -338,11 +373,19 @@ export class WorkerNotifier {
       } else {
         this.blockedSince.delete(lk);
       }
-      if (view.state === "stalled") add("stalled", view.error?.at ?? null);
+      if (view.state === "stalled") {
+        if (!view.background && view.error && isRateLimit(view.error.message) && this.o.rateLimited) {
+          const until = await this.o.rateLimited(launch, view.error).catch(() => null);
+          if (until) this.pausedUntil.set(lk, until);
+        }
+        add("stalled", view.background ? `bg:${view.background.id}` : (view.error?.at ?? null));
+        if (view.background) due(now + TICK_MS); // repeat RETRY_MS apart while it runs
+      }
       else if (view.reason === "idle" && watchNew) add("idle");
       else if (view.reason === "gone" && watchNew) add("gone");
       else if (view.state === "running" && agent && (agent.agent_status === "idle" || agent.agent_status === "done")) {
-        // Within grace, or Claude Code busy while herdr shows idle: herdr will send no event when that changes.
+        // Within grace, Claude Code busy, or waiting on a background task (cap) while herdr shows idle:
+        // herdr will send no event when that changes.
         due(now - since < GRACE_MS ? since + GRACE_MS : now + TICK_MS);
       }
     }
@@ -361,7 +404,10 @@ export class WorkerNotifier {
     try {
       for (const c of todo) {
         const legacy = this.legacyKey(c);
-        if (records.some((r) => (r.type === "notice-sent" && r.key === c.key) || (r.type === "stall-sent" && legacy !== null && r.key === legacy))) continue;
+        // A background-job stall is repeated (new DM each time) RETRY_MS apart; the rest are sent once.
+        const repeats = c.view.background !== undefined;
+        const sentDms = new Set(records.flatMap((r) => (r.type === "notice-sent" && r.key === c.key ? [r.dm] : [])));
+        if (!repeats && (sentDms.size > 0 || records.some((r) => r.type === "stall-sent" && legacy !== null && r.key === legacy))) continue;
         const claims = records.filter((r): r is Claim => r.type === "notice" && r.key === c.key);
         if (claims.length >= MAX_ATTEMPTS) continue;
         const now = this.now();
@@ -371,7 +417,9 @@ export class WorkerNotifier {
         if (!bot) continue;
         const text = await this.message(c).catch(() => null);
         if (!text) continue;
-        const dm = claims[0]?.dm ?? ulid(now);
+        // Retry an unsent DM with its id (bot-dm drops a duplicate); a repeat after a delivered one is a new DM.
+        const unsent = claims.filter((r) => !sentDms.has(r.dm)).at(-1);
+        const dm = repeats ? (unsent?.dm ?? ulid(now)) : (claims[0]?.dm ?? ulid(now));
         try {
           const claim: Claim = { v: 1, type: "notice", ts: new Date(now).toISOString(), key: c.key, worker: c.worker, bot, condition: c.condition, dm };
           appendJsonl(this.o.noticesPath, claim);
@@ -406,7 +454,7 @@ export class WorkerNotifier {
         return idleMessage(c.view, last);
       }
       case "stalled":
-        return stalledMessage(c.view);
+        return c.view.background ? backgroundMessage(c.view) : stalledMessage(c.view, this.pausedUntil.get(`${c.launch.worker}|${c.launch.id ?? c.view.since}`) ?? null);
       case "gone":
         return goneMessage(c.view, c.launch);
     }

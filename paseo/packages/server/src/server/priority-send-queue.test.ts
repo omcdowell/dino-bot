@@ -1,7 +1,14 @@
 import { describe, expect, it } from "vitest";
-import { BATCH_MAX_BYTES, PrioritySendQueue, STARVATION_MS, type Lane } from "./priority-send-queue.js";
+import {
+  BATCH_MAX_BYTES,
+  CONSTRAINED_BATCH_BYTES,
+  CONSTRAINED_QUIET_MS,
+  PrioritySendQueue,
+  STARVATION_MS,
+  type Lane,
+} from "./priority-send-queue.js";
 
-function harness(options: { pending?: () => number } = {}) {
+function harness(options: { pending?: () => number; constrained?: () => boolean } = {}) {
   const frames: string[] = [];
   let clock = 0;
   let pending = 0;
@@ -15,11 +22,14 @@ function harness(options: { pending?: () => number } = {}) {
       return timers.length;
     },
     cancel: () => {},
+    ...(options.constrained ? { constrained: options.constrained } : {}),
   });
   const messages = () =>
     frames.flatMap((frame) => {
       const parsed = JSON.parse(frame) as { type: string; m?: unknown[]; id?: string };
-      return parsed.type === "batch" ? (parsed.m as Array<{ id: string }>).map((m) => m.id) : [parsed.id];
+      return parsed.type === "batch"
+        ? (parsed.m as Array<{ id: string }>).map((m) => m.id)
+        : [parsed.id];
     });
   return {
     queue,
@@ -71,7 +81,8 @@ describe("PrioritySendQueue", () => {
     const h = harness();
     for (let i = 0; i < 6; i += 1) h.queue.enqueue(msg(`m${i}`, 6000), 1);
     h.queue.drain();
-    for (const frame of h.frames) expect(Buffer.byteLength(frame)).toBeLessThanOrEqual(BATCH_MAX_BYTES + 64);
+    for (const frame of h.frames)
+      expect(Buffer.byteLength(frame)).toBeLessThanOrEqual(BATCH_MAX_BYTES + 64);
     expect(h.messages()).toEqual(["m0", "m1", "m2", "m3", "m4", "m5"]);
   });
 
@@ -132,7 +143,7 @@ describe("PrioritySendQueue", () => {
 
   it("property: per-domain order survives random lanes, focus changes and promotions", () => {
     let seed = 7;
-    const rand = () => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31);
+    const rand = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
     for (let trial = 0; trial < 200; trial += 1) {
       let pending = 0;
       const frames: string[] = [];
@@ -164,7 +175,10 @@ describe("PrioritySendQueue", () => {
       queue.flushAll();
       for (const frame of frames) {
         const parsed = JSON.parse(frame) as { type?: string; m?: unknown[] };
-        const items = (parsed.type === "batch" ? parsed.m : [parsed]) as Array<{ d: string; n: number }>;
+        const items = (parsed.type === "batch" ? parsed.m : [parsed]) as Array<{
+          d: string;
+          n: number;
+        }>;
         for (const item of items) (sentOrder[item.d] ??= []).push(item.n);
       }
       for (const [key, order] of Object.entries(sentOrder)) {
@@ -177,7 +191,8 @@ describe("PrioritySendQueue", () => {
 
   it("lingers live rows into one frame until the window ends or an urgent message flushes", async () => {
     const h = harness();
-    for (const id of ["start", "tool1", "tool2"]) h.queue.enqueue(msg(id), 1, "agent:a", undefined, true);
+    for (const id of ["start", "tool1", "tool2"])
+      h.queue.enqueue(msg(id), 1, "agent:a", undefined, true);
     await Promise.resolve();
     expect(h.frames).toHaveLength(0);
     // first text of the turn is urgent: it goes now and carries the lingering rows
@@ -195,7 +210,8 @@ describe("PrioritySendQueue", () => {
 
   it("flushes lingering rows once they fill a batch", async () => {
     const h = harness();
-    for (let i = 0; i < 5; i += 1) h.queue.enqueue(msg(`r${i}`, BATCH_MAX_BYTES / 4), 3, "agent:b", undefined, true);
+    for (let i = 0; i < 5; i += 1)
+      h.queue.enqueue(msg(`r${i}`, BATCH_MAX_BYTES / 4), 3, "agent:b", undefined, true);
     await Promise.resolve();
     expect(h.frames.length).toBeGreaterThan(0);
     expect(h.messages()).toEqual(["r0", "r1", "r2", "r3", "r4"]);
@@ -207,5 +223,84 @@ describe("PrioritySendQueue", () => {
     await Promise.resolve();
     expect(h.messages()).toEqual(["attention"]);
   });
-});
 
+  it("flushThrough sends lanes up to the given one and keeps the rest queued (G8)", () => {
+    const h = harness();
+    h.queue.enqueue(msg("history"), 6);
+    h.queue.enqueue(msg("reply"), 1);
+    h.queue.enqueue(msg("control"), 0);
+    h.setPending(1 << 20); // the socket is busy: nothing would go on its own
+    h.queue.flushThrough(1);
+    expect(h.messages()).toEqual(["control", "reply"]);
+    expect(h.queue.queuedMessages).toBe(1);
+  });
+
+  describe("constrained mode (R11: P0-P3 only)", () => {
+    it("serves lanes 0-2 and holds lanes 3+ until the link has been quiet", () => {
+      const h = harness({ constrained: () => true });
+      h.queue.enqueue(msg("other-chat"), 3);
+      h.queue.enqueue(msg("history"), 6);
+      h.queue.enqueue(msg("open"), 1);
+      h.queue.enqueue(msg("dir"), 2);
+      h.queue.drain();
+      expect(h.messages()).toEqual(["open", "dir"]);
+      h.advance(CONSTRAINED_QUIET_MS - 1);
+      h.runTimers();
+      expect(h.messages()).toEqual(["open", "dir"]);
+      h.advance(1);
+      h.runTimers();
+      // One background batch per quiet window.
+      expect(h.messages()).toEqual(["open", "dir", "other-chat"]);
+      h.runTimers();
+      expect(h.messages()).toEqual(["open", "dir", "other-chat", "history"]);
+    });
+
+    it("gives no starvation picks to background lanes", () => {
+      const h = harness({ constrained: () => true });
+      h.queue.enqueue(msg("history"), 6);
+      h.queue.enqueue(msg("t0"), 1);
+      h.queue.drain();
+      for (let i = 1; i <= 10; i += 1) {
+        h.advance(STARVATION_MS);
+        h.queue.enqueue(msg(`t${i}`), 1);
+        h.queue.drain();
+      }
+      expect(h.messages()).not.toContain("history");
+    });
+
+    it("waits for the socket buffer to empty before a background batch", () => {
+      let pending = 1;
+      const h = harness({ constrained: () => true, pending: () => pending });
+      h.queue.enqueue(msg("history"), 6);
+      h.advance(CONSTRAINED_QUIET_MS);
+      h.queue.drain();
+      expect(h.messages()).toEqual([]);
+      pending = 0;
+      h.runTimers();
+      expect(h.messages()).toEqual(["history"]);
+    });
+
+    it("caps a background batch at CONSTRAINED_BATCH_BYTES", () => {
+      const h = harness({ constrained: () => true });
+      for (let i = 0; i < 4; i += 1) h.queue.enqueue(msg(`b${i}`, 2_000), 4);
+      h.advance(CONSTRAINED_QUIET_MS);
+      h.queue.drain();
+      expect(h.frames).toHaveLength(1);
+      expect(h.frames[0]!.length).toBeLessThanOrEqual(CONSTRAINED_BATCH_BYTES + 100);
+      expect(h.queue.queuedMessages).toBe(2);
+    });
+
+    it("drains normally again once the link is good", () => {
+      let constrained = true;
+      const h = harness({ constrained: () => constrained });
+      h.queue.enqueue(msg("history"), 6);
+      h.queue.enqueue(msg("other"), 3);
+      h.queue.enqueue(msg("token"), 1);
+      h.queue.drain();
+      expect(h.messages()).toEqual(["token"]);
+      constrained = false;
+      h.runTimers();
+      expect(h.messages()).toEqual(["token", "other", "history"]);
+    });
+  });
+});

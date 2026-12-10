@@ -84,6 +84,8 @@ export class CcBridge {
     if (this.pumpTimer) clearInterval(this.pumpTimer);
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.detach?.();
+    this.detach = null;
   }
 
   /** An item is typed and not yet acked. */
@@ -105,22 +107,19 @@ export class CcBridge {
   setDelivery(delivery: CcDelivery | undefined) {
     this.unsubscribe?.();
     this.unsubscribe = null;
+    this.detach?.();
+    this.detach = null;
     this.opts.delivery = delivery;
     if (delivery?.subscribe) this.unsubscribe = delivery.subscribe((e) => this.deliveryEvent(e));
+    // The SDK runtime sends the inbox's items itself and reports their acks by id (sdk-runtime.ts).
+    if (delivery?.attach) this.detach = delivery.attach(this.h);
   }
+  private detach: (() => void) | null = null;
 
-  /** A delivery that sees its own acks (the SDK runtime): the item by its id; no text is matched. */
+  /** The SDK runtime's permission requests and rate limits. */
   private deliveryEvent(e: CcDeliveryEvent) {
     if (this.h.closed) return;
-    if (e.type === "permission" || e.type === "permission-done" || e.type === "rate-limits") return this.h.emit(e);
-    // Being sent, or sent before and put back for a resend (a session gone, a refusal): its ack either way.
-    const item = this.h.items.find((i) => i.id === e.id && (i.state === "delivering" || retypable(i)));
-    if (item) {
-      item.state = "delivering";
-      return e.into ? this.merged(item, "id") : this.acked(item, "id");
-    }
-    const late = this.givenUp.get(e.id);
-    if (late) this.lateAck(late, e.into);
+    this.h.emit(e);
   }
 
   private backoff(now = Date.now()) {
@@ -189,6 +188,11 @@ export class CcBridge {
   }
 
   private async deliverStep(d: CcDelivery) {
+    // The SDK runtime's own delivery (attach): no typing, deadline or retype here.
+    if (d.selfAck?.()) {
+      this.inflight = null;
+      return d.flush?.();
+    }
     const now = Date.now();
     const f = this.inflight;
     if (f) {
@@ -205,7 +209,7 @@ export class CcBridge {
       const st = await d.state().catch(() => "unknown");
       if (st === "working" || st === "blocked") {
         // A turn runs (ours with a lost ack, or another): look again when it is over.
-        if (now - f.typedAt < BUSY_TURN_MS || d.selfAck?.()) {
+        if (now - f.typedAt < BUSY_TURN_MS) {
           f.deadline = now + (this.opts.ackMs ?? ACK_MS);
           return;
         }
@@ -251,8 +255,7 @@ export class CcBridge {
     if (st !== "idle" && st !== "done") {
       // working: a turn of the TUI's own (typed there, a task notification) the hooks have not reported yet;
       // blocked: a permission prompt or a question waits in the terminal. Never type into either.
-      // The SDK runtime sends its permission requests itself (permission events), answered in the app.
-      if (st === "blocked" && !this.blockedSince && !d.selfAck?.()) {
+      if (st === "blocked" && !this.blockedSince) {
         this.blockedSince = now;
         this.h.emit({ type: "blocked", since: now });
       }
@@ -332,7 +335,7 @@ export class CcBridge {
         if (body.running) {
           const wasRunning = this.h.idle(now) ? false : this.h.turn.running;
           if (body.origin === "sdk") {
-            // A message the SDK runtime sent: its ack comes by id (deliveryEvent); here only the turn runs.
+            // A message the SDK runtime sent: its ack comes by id (sdk-runtime.ts); here only the turn runs.
             const into = typeof body.into === "boolean" ? body.into : wasRunning;
             Object.assign(this.h.turn, { running: true, since: wasRunning ? this.h.turn.since : now });
             if (!into) this.h.turn.prompt = plainPrompt(String(body.text ?? ""));

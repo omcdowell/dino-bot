@@ -1,0 +1,13 @@
+# What a person does to send: tap the composer, type, tap the send button (whatever its label says:
+# send, steer, or queue). Run with -e TEXT=<message>.
+appId: ${APP_ID}
+---
+# The text field itself (its label is "Message agent..."; unique on the chat screen): the root's
+# centre falls between the field and the toolbar, so a tap on the root does not focus it. Not
+# `childOf: message-input-root`: the field is a grandchild of it, and Maestro finds no match.
+- tapOn:
+    text: "Message agent.*"
+- inputText: ${TEXT}
+- tapOn:
+    text: "Send message|Send and steer|Queue message"
+- hideKeyboard

@@ -24,9 +24,6 @@ const launchOptions =
 export default defineConfig({
   testDir: "./e2e/browser",
   globalSetup: "./e2e/support/global-setup.ts",
-  // The generated 13 MB zod-aot validator is plain ESM. Babel-transforming it costs the
-  // Playwright worker ~2 GB, so Node loads it as is.
-  build: { external: ["**/generated/validation/*.aot.js"] },
   timeout: 60_000,
   expect: {
     timeout: 10_000,

@@ -306,6 +306,33 @@ describe("ScheduleService", () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
+  test("a run past its time limit is stopped, recorded as failed and the schedule moves on", async () => {
+    const service = createScheduleService({
+      paseoHome: tempDir,
+      logger: createTestLogger(),
+      agentManager: new AgentManager({ logger: createTestLogger() }),
+      agentStorage,
+      providerSnapshotManager: NO_UNATTENDED_SCHEDULE_POLICY,
+      now: () => now,
+      runTimeLimitMs: 50,
+      runner: () => new Promise<ScheduleExecutionResult>(() => {}),
+    });
+    const created = await service.create({
+      prompt: "Hang forever",
+      cadence: { type: "every", everyMs: 60_000 },
+      target: { type: "new-agent", config: { provider: "claude", cwd: tempDir } },
+    });
+    now = new Date("2026-01-01T00:01:00.000Z");
+    await service.tick();
+    const inspected = await service.inspect(created.id);
+    expect(inspected.runs).toHaveLength(1);
+    expect(inspected.runs[0]).toMatchObject({
+      status: "failed",
+      error: "Run stopped: it ran past its 1 s time limit",
+    });
+    expect(inspected.nextRunAt).toBe("2026-01-01T00:02:00.000Z");
+  });
+
   test("ticks due schedules and records run history on disk", async () => {
     const service = createScheduleService({
       paseoHome: tempDir,

@@ -22,8 +22,9 @@ export const RateLimitCardSchema = z.object({
 export type RateLimitCardData = z.infer<typeof RateLimitCardSchema>;
 
 const RETRY_RE = /^Provider retry \(attempt (\d+)\):\s*([\s\S]*)$/;
-const CONSUMER_RE = /Consumer \\?"([^"\\]+)\\?" exceeded quota \((five_hour|seven_day_fable|seven_day)\)/;
-const LIMIT_RE = /rate.?limit|\b429\b|exceeded quota|usage limit|overloaded_error|\b529\b/i;
+// A proxy that names a consumer says `Consumer "<name>" quota exceeded (<window>)`; older text had "exceeded quota".
+const CONSUMER_RE = /Consumer \\?"([^"\\]+)\\?" (?:quota exceeded|exceeded quota) \((five_hour|seven_day_fable|seven_day)\)/;
+const LIMIT_RE = /rate.?limit|\b429\b|exceeded quota|quota exceeded|usage limit|overloaded_error|\b529\b/i;
 const RETRY_AFTER_RE = /retry[- ]after[":\s]+(\d+)/i;
 
 export function rateLimitCardData(message: string): RateLimitCardData | null {

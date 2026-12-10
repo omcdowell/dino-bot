@@ -117,6 +117,7 @@ const sections = [
   ["The push plugin (apns/), Apache-2.0", [join(stage, "apns", "NOTICE")]],
   ["pi-optchat (optchat/), MIT", [join(stage, "optchat", "LICENSE"), join(stage, "optchat", "THIRD_PARTY_NOTICES.md")]],
   ["Node.js (node/)", [join(licences, "node-LICENSE")]],
+  ["sigstore-js, the release signature checker (installer/lib/vendor/sigstore.mjs), Apache-2.0 and others", [join(stage, "installer", "lib", "vendor", "sigstore-LICENCES.txt")]],
   ["pi (pi/), Copyright (c) 2025 Mario Zechner, MIT", [join(licences, "pi-LICENSE")]],
   ["herdr (herdr/), Apache-2.0", [join(licences, "herdr-NOTICE")]],
   ["libheif-js (LGPL-3.0)", [join(licences, "libheif-NOTICE")]],

@@ -1,5 +1,10 @@
 import * as Clipboard from "expo-clipboard";
-import { AlertTriangle, Copy, FileText, Plus, RotateCw, Trash2 } from "lucide-react-native";
+import AlertTriangle from "lucide-react-native/icons/triangle-alert";
+import Copy from "lucide-react-native/icons/copy";
+import FileText from "lucide-react-native/icons/file-text";
+import Plus from "lucide-react-native/icons/plus";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";

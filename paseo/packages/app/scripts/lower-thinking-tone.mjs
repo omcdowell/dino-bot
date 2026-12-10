@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const target = resolve(here, "../src/utils/thinking-tone.native-pcm.ts");
+const target = resolve(here, "../src/utils/thinking-tone.pcm16.txt");
 
 const gainArg = process.argv[2];
 if (!gainArg) {
@@ -22,12 +22,7 @@ if (!Number.isFinite(gain) || gain < 0) {
 }
 
 const source = readFileSync(target, "utf8");
-const match = source.match(/"([A-Za-z0-9+/=]+)"/);
-if (!match) {
-  console.error("Could not find base64 string in target file.");
-  process.exit(1);
-}
-const originalBase64 = match[1];
+const originalBase64 = source.trim();
 
 const buf = Buffer.from(originalBase64, "base64");
 if (buf.byteLength % 2 !== 0) {
@@ -47,8 +42,7 @@ for (let i = 0; i < buf.byteLength; i += 2) {
 }
 
 const newBase64 = out.toString("base64");
-const updated = source.replace(originalBase64, newBase64);
-writeFileSync(target, updated);
+writeFileSync(target, `${newBase64}\n`);
 
 console.log(`Scaled thinking tone by ${gain}.`);
 console.log(`  samples:   ${buf.byteLength / 2}`);

@@ -8,6 +8,7 @@ import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, relative, resolve, isAbsolute } from "node:path";
+import { realDir } from "../data-root.mjs";
 import { botChatConfig, chatConfig, type ChatConfig } from "../bots";
 import { engineOfProvider, providerModel } from "../../shared/engines";
 import { OPTCHAT_PROVIDER } from "../../shared/rpc";
@@ -155,7 +156,7 @@ const BUSY = new Set(["running", "initializing"]);
 export const agentBusy = (agent: RoomAgent | undefined) => !!agent && BUSY.has(agent.status ?? "");
 
 function inside(parent: string, child: string): boolean {
-  const rel = relative(resolve(parent), resolve(child));
+  const rel = relative(realDir(parent), realDir(resolve(child)));
   return rel === "" || (!!rel && !rel.startsWith("..") && !isAbsolute(rel));
 }
 

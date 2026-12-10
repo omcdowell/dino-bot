@@ -36,6 +36,8 @@ export const BotSchema = z.object({
   featured: z.boolean().default(false),
   /** The bot's current chat, if it has one. */
   agentId: z.string().nullable(),
+  /** A rate limit paused the bot: when the daemon resumes it (ISO; server/limits.ts). Absent: not paused. */
+  pausedUntil: z.string().optional(),
 });
 export type Bot = z.infer<typeof BotSchema>;
 

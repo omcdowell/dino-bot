@@ -80,6 +80,10 @@ export const CLIENT_CAPS = {
   // protocol/compact-v2 (feature map by hash, per-message tables, omitted defaults, epoch times).
   // The client undoes it before validation. Old clients keep today's bytes.
   compactV2: "compact_v2",
+  // sync_cursors (R9): capable clients may send resume{cursors} (hello `rs`, sync.pull.request) and
+  // get the heads collection as sync.heads deltas/snapshots, then live sync.heads deltas. Others
+  // keep the per-screen fetches. Not a COMPAT shim: the old path goes in R12.
+  syncCursors: "sync_cursors",
 } as const;
 
 export type ClientCapability = (typeof CLIENT_CAPS)[keyof typeof CLIENT_CAPS];
@@ -119,6 +123,7 @@ export const CLIENT_CAPABILITY_BITS: readonly ClientCapability[] = [
   CLIENT_CAPS.prioritySync,
   CLIENT_CAPS.compactV2,
   CLIENT_CAPS.deviceTokens,
+  CLIENT_CAPS.syncCursors,
 ];
 
 /** Splits a capability map into the `cb` bits (true values of known bits) and the rest. */

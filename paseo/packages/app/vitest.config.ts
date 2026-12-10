@@ -12,7 +12,31 @@ const resolvePackageEntry = (packageName: string) => {
     : path.resolve(rootNodeModules, packageName);
 };
 
+// On-demand data assets (metro.config.cjs): Metro turns an import into an asset id; here a test reads
+// the file itself (`?raw`) or mocks src/on-demand/text-asset.
+const onDemandAssetIds = {
+  name: "on-demand-asset-ids",
+  enforce: "pre" as const,
+  load(id: string) {
+    return /\.(txt|html)$/.test(id) ? "export default 0;" : null;
+  },
+};
+
+// The app imports Lucide icons one by one (R6: lucide-react-native/icons/<file>). Tests keep
+// seeing them as named exports of the root module, so test-stubs/lucide-react-native.ts and each
+// test's vi.mock("lucide-react-native") still apply. The import name is the root export name.
+const lucideIconImport = /^import (\w+) from "lucide-react-native\/icons\/[a-z0-9-]+";$/gm;
+const lucideIconsAsRootExports = {
+  name: "lucide-icons-as-root-exports",
+  enforce: "pre" as const,
+  transform(code: string, id: string) {
+    if (id.includes("/node_modules/") || !code.includes("lucide-react-native/icons/")) return null;
+    return code.replace(lucideIconImport, 'import { $1 } from "lucide-react-native";');
+  },
+};
+
 export default defineConfig({
+  plugins: [onDemandAssetIds, lucideIconsAsRootExports],
   test: {
     environment: "node",
     exclude: [...configDefaults.exclude, "e2e/**"],
@@ -22,7 +46,11 @@ export default defineConfig({
         test: {
           name: "unit",
           environment: "node",
-          include: ["src/**/*.{test,spec}.{ts,tsx}", "native-release-version.test.ts"],
+          include: [
+            "src/**/*.{test,spec}.{ts,tsx}",
+            "native-release-version.test.ts",
+            "plugins/*.test.ts",
+          ],
           setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
           exclude: [...configDefaults.exclude, "e2e/**", "src/**/*.browser.{test,spec}.{ts,tsx}"],
         },
@@ -112,6 +140,10 @@ export default defineConfig({
       ".json",
     ],
     alias: [
+      {
+        find: /^lucide-react-native\/context$/,
+        replacement: path.join(resolvePackageEntry("lucide-react-native"), "dist/esm/context.mjs"),
+      },
       {
         find: /^@getpaseo\/relay\/e2ee$/,
         replacement: path.resolve(__dirname, "../relay/src/e2ee.ts"),

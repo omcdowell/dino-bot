@@ -16,6 +16,7 @@ import {
 import {
   addOutboxRecord,
   getOutboxRecord,
+  isOutboxRecordUnsaved,
   onOutboxChanged,
   removeOutboxRecord,
   updateOutboxRecord,
@@ -55,6 +56,8 @@ export interface OutboxSendClient {
     fileName: string;
     mimeType: string;
     bytes: Uint8Array;
+    /** R11: same key on a retry = continue from the bytes the host already holds. */
+    resumeKey?: string;
     onProgress?: (sentBytes: number, totalBytes: number) => void;
   }) => Promise<{
     file: { id: string; fileName: string; mimeType: string } | null;
@@ -243,6 +246,8 @@ export class OutboxSender {
     }
     for (const record of list) {
       if (!OPEN_STATES.has(record.state)) continue;
+      // Not on disk yet (PL1): wait, and keep the order. Its save wakes the sender.
+      if (isOutboxRecordUnsaved(record.clientMessageId)) break;
       if (this.inFlight.has(record.clientMessageId)) {
         if (record.state === "outbox") break;
         continue;
@@ -401,6 +406,7 @@ export class OutboxSender {
         fileName: image.fileName ?? `photo-${index + 1}${extensionFor(image.mimeType)}`,
         mimeType: image.mimeType,
         bytes,
+        resumeKey: `${id}:${image.id}`,
         onProgress: (sentBytes, totalBytes) =>
           setOutboxUploadProgress(id, { ...progress, sentBytes, totalBytes }),
       });

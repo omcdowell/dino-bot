@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import type {
   CheckoutPipelineJob,
   CheckoutPrStatusResponse,
@@ -782,6 +782,9 @@ describe("formatAge", () => {
 
 const english = i18n.getFixedT("en");
 const french = i18n.getFixedT("fr");
+
+// Only English is bundled; French loads on demand.
+beforeAll(() => i18n.loadLanguages("fr"));
 
 describe("getStateLabelKey", () => {
   it.each([

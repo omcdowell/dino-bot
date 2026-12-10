@@ -3,6 +3,7 @@ import {
   TimelineProjection,
   type ProjectedTimelineRow,
 } from "./timeline-projection.js";
+import type { DataLog, DataLogChat, TurnStatus } from "../data-log/data-log.js";
 import type { PluginLifecycle } from "../plugins/lifecycle/index.js";
 import { describeHookAgent, publishAgentStream } from "../plugins/lifecycle/index.js";
 import type { PluginSessionOpenRequest } from "@getpaseo/plugin/server";
@@ -362,6 +363,8 @@ export interface CreateAgentOptions {
 
 export interface AgentManagerOptions {
   pluginLifecycle?: PluginLifecycle;
+  /** DinoBot's data root writer: the normalised chat log and the usage ledger (data-log.ts). */
+  dataLog?: DataLog | null;
   /** An internal workspace makes every agent created inside it internal. */
   clients?: ProviderClientMap;
   providerDefinitions?: ProviderEnabledMap;
@@ -805,7 +808,6 @@ export interface RetiredInternalAgent {
   lastMessage: string | null;
 }
 
-
 /** A provider's own words for why it cannot run (a plugin provider's status diagnostic), or null. */
 async function providerUnavailableReason(client: AgentClient): Promise<string | null> {
   try {
@@ -825,6 +827,9 @@ async function unavailableProviderError(provider: string, client: AgentClient): 
 
 export class AgentManager {
   private readonly pluginLifecycle: PluginLifecycle | undefined;
+  private readonly dataLog: DataLog | null | undefined;
+  /** The engines' own running usage totals per chat (lastUsage shows the ledger's cost instead). */
+  private readonly engineUsage = new Map<string, AgentUsage>();
   private readonly retiredInternalAgents = new Map<
     string,
     RetiredInternalAgent & { expiresAt: number }
@@ -836,6 +841,12 @@ export class AgentManager {
   private readonly timelineStore = new InMemoryAgentTimelineStore();
   /** Client message ids whose turn start definitely failed, per agent (in memory). */
   private readonly rejectedSubmissions = new Map<string, Set<string>>();
+  /**
+   * Sent messages accepted by a provider that records their user rows itself once its agent takes them
+   * (AgentSession.takesPromptRow), per agent: the prompt (its images and files) and the turn it was sent for,
+   * until that row comes.
+   */
+  private readonly rowsOnTake = new Map<string, Map<string, { prompt: AgentPromptInput; turnId: string }>>();
   private readonly providerSubagents = new ProviderSubagentStore();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
@@ -872,6 +883,7 @@ export class AgentManager {
 
   constructor(options: AgentManagerOptions) {
     this.pluginLifecycle = options.pluginLifecycle;
+    this.dataLog = options.dataLog;
     this.idFactory = options?.idFactory ?? (() => randomUUID());
     this.registry = options?.registry;
     this.durableTimelineStore = options?.durableTimelineStore;
@@ -1302,6 +1314,7 @@ export class AgentManager {
   ): "accepted" | "rejected" | "none" {
     if (this.rejectedSubmissions.get(agentId)?.has(clientMessageId)) return "rejected";
     if (!this.agents.has(agentId)) return "none";
+    if (this.rowsOnTake.get(agentId)?.has(clientMessageId)) return "accepted";
     try {
       return this.timelineStore.getSubmittedUserMessage(agentId, clientMessageId)
         ? "accepted"
@@ -2834,7 +2847,10 @@ export class AgentManager {
               event.item.clientMessageId === options.clientMessageId,
           )
         : undefined;
-      if (options?.clientMessageId) {
+      const rowOnTake =
+        options?.clientMessageId !== undefined &&
+        this.deferSubmittedPrompt(agent, prompt, options.clientMessageId, turnId);
+      if (options?.clientMessageId && !rowOnTake) {
         this.recordSubmittedPrompt(agent, prompt, options.clientMessageId, "accepted", {
           messageId: options.clientMessageId,
           turnId,
@@ -2847,7 +2863,7 @@ export class AgentManager {
       for (const stagedEvent of pendingRun.stagedEvents.splice(0)) {
         const isAcceptedTurnStart =
           stagedEvent.type === "turn_started" && getAgentStreamEventTurnId(stagedEvent) === turnId;
-        if (isAcceptedTurnStart || stagedEvent === stagedSubmittedPromptEcho) {
+        if (isAcceptedTurnStart || (stagedEvent === stagedSubmittedPromptEcho && !rowOnTake)) {
           continue;
         }
         this.enqueueSessionEvent(agent.id, stagedEvent);
@@ -3141,11 +3157,31 @@ export class AgentManager {
     if (!clientMessageId) {
       return;
     }
+    if (this.deferSubmittedPrompt(agent, prompt, clientMessageId, expectedTurnId)) return;
     this.recordSubmittedPrompt(agent, prompt, clientMessageId, "accepted", {
       messageId: clientMessageId,
       turnId: expectedTurnId,
     });
     this.emitState(agent);
+  }
+
+  /**
+   * A message whose provider records its user row itself when the agent takes it: kept until that row comes, so
+   * the row sits where the agent received it (a steer folded in at a tool result, a message behind others), not
+   * where it was sent. True when deferred.
+   */
+  private deferSubmittedPrompt(
+    agent: ActiveManagedAgent,
+    prompt: AgentPromptInput,
+    clientMessageId: string,
+    turnId: string,
+  ): boolean {
+    if (!agent.session?.takesPromptRow?.(clientMessageId)) return false;
+    if (this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId)) return true;
+    const rows = this.rowsOnTake.get(agent.id) ?? new Map();
+    rows.set(clientMessageId, { prompt, turnId });
+    this.rowsOnTake.set(agent.id, rows);
+    return true;
   }
 
   async waitForAgentRunStart(agentId: string, options?: WaitForAgentStartOptions): Promise<void> {
@@ -3300,11 +3336,23 @@ export class AgentManager {
     }
   }
 
-  async cancelAgentRun(agentId: string): Promise<AgentRunCancellationResult> {
-    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId));
+  /**
+   * Interrupts the agent's run. `force` (the person's Stop): a provider that does not acknowledge the interrupt in time
+   * no longer keeps the run alive in the app; the turn is canceled here as for an acknowledged interrupt whose turn did
+   * not end. Without it a run whose interrupt is not acknowledged is `refused` (reload, replace and rewind must not go
+   * on while the provider may still be running).
+   */
+  async cancelAgentRun(
+    agentId: string,
+    options?: { force?: boolean },
+  ): Promise<AgentRunCancellationResult> {
+    return this.runForegroundMutation(agentId, () => this.cancelAgentRunNow(agentId, options));
   }
 
-  private async cancelAgentRunNow(agentId: string): Promise<AgentRunCancellationResult> {
+  private async cancelAgentRunNow(
+    agentId: string,
+    options?: { force?: boolean },
+  ): Promise<AgentRunCancellationResult> {
     const agent = this.requireSessionAgent(agentId);
     const run =
       this.runs.getRun(agentId) ??
@@ -3321,8 +3369,22 @@ export class AgentManager {
         : this.rescueTimeouts.interruptSessionMs,
     });
 
+    if (!interruptAcknowledged && settlement === "completed") {
+      this.closeRunningToolCalls(agent);
+      return { status: "settled" };
+    }
+    if (!interruptAcknowledged && !options?.force) {
+      return { status: "refused" };
+    }
     if (!interruptAcknowledged) {
-      return { status: settlement === "completed" ? "settled" : "refused" };
+      this.logger.warn(
+        { agentId, kind: run.kind },
+        "cancelAgentRun: interrupt not acknowledged, force-canceling the turn",
+      );
+    }
+    if (settlement === "timed_out") {
+      // The turn is ended here, not by the provider: its tool calls never get their end.
+      this.closeRunningToolCalls(agent);
     }
 
     const runTurnId = this.runs.getTurnId(agentId);
@@ -3366,7 +3428,34 @@ export class AgentManager {
       this.touchUpdatedAt(agent);
       this.emitState(agent);
     }
+    // A provider that ended the turn without ending its tool calls (an interrupted tool gets no result) leaves them
+    // running in the app forever.
+    this.closeRunningToolCalls(agent);
     return { status: "settled" };
+  }
+
+  /** Marks the agent's tool calls still shown as running canceled: its run is over, so none of them runs any more. */
+  private closeRunningToolCalls(agent: ActiveManagedAgent): void {
+    if (!this.timelineStore.has(agent.id)) return;
+    for (const row of this.timelineStore.getRows(agent.id)) {
+      const item = row.item;
+      if (item.type !== "tool_call" || item.status !== "running") continue;
+      const canceled: AgentTimelineItem = { ...item, status: "canceled", error: null };
+      const recorded = this.recordTimeline(
+        agent.id,
+        canceled,
+        row.turnId ? { turnId: row.turnId } : undefined,
+      );
+      this.dispatchStream(
+        agent.id,
+        { type: "timeline", item: canceled, provider: agent.provider },
+        {
+          seq: recorded.seq,
+          epoch: this.timelineStore.getEpoch(agent.id),
+          timestamp: recorded.timestamp,
+        },
+      );
+    }
   }
 
   private async cancelAgentRunBefore(
@@ -4015,6 +4104,8 @@ export class AgentManager {
   ): ManagedAgentClosed {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     this.agents.delete(agent.id);
+    this.rowsOnTake.delete(agent.id);
+    this.engineUsage.delete(agent.id);
     this.previousStatuses.delete(agent.id);
     if (agent.unsubscribeSession) {
       agent.unsubscribeSession();
@@ -4538,6 +4629,10 @@ export class AgentManager {
       await dispatchPromise;
     }
 
+    this.logTurnEnd(agent, event, {
+      live: !options?.fromHistory && terminalDisposition !== "stale",
+    });
+
     if (!options?.fromHistory) {
       if (isTurnTerminalEvent(event)) {
         this.runs.settleTerminalRun(agent.id, eventTurnId);
@@ -4634,7 +4729,8 @@ export class AgentManager {
         this.onStreamThreadStarted(agent);
         return undefined;
       case "usage_updated":
-        agent.lastUsage = event.usage;
+        if (this.dataLog) this.engineUsage.set(agent.id, event.usage);
+        agent.lastUsage = this.withLedgerCost(agent, event.usage);
         this.emitState(agent);
         return undefined;
       case "mode_changed":
@@ -4797,6 +4893,9 @@ export class AgentManager {
     if (terminalDisposition === "stale") return;
     if (event.usage) {
       agent.lastUsage = { ...agent.lastUsage, ...event.usage };
+      if (this.dataLog) {
+        this.engineUsage.set(agent.id, { ...this.engineUsage.get(agent.id), ...event.usage });
+      }
     }
     // If no usage on turn_completed, keep lastUsage as-is so context window
     // data accumulated during streaming isn't lost when the provider omits
@@ -5063,7 +5162,22 @@ export class AgentManager {
     const { clientMessageId, messageId } = item;
     if (!clientMessageId) return null;
     let existing = this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId);
-    if (!existing) {
+    const rows = this.rowsOnTake.get(agent.id);
+    const onTake = rows?.get(clientMessageId);
+    if (onTake) {
+      rows!.delete(clientMessageId);
+      if (rows!.size === 0) this.rowsOnTake.delete(agent.id);
+    }
+    if (!existing && onTake) {
+      // Taken now: the row as sent (its images and files), at this point of the timeline.
+      this.recordSubmittedPrompt(agent, onTake.prompt, clientMessageId, "accepted", {
+        messageId: clientMessageId,
+        turnId: turnId ?? onTake.turnId,
+        ...(messageId ? { providerMessageId: messageId } : {}),
+      });
+      this.emitState(agent);
+      existing = this.timelineStore.getSubmittedUserMessage(agent.id, clientMessageId);
+    } else if (!existing) {
       this.recordSubmittedPromptItem(
         agent,
         { ...item, messageId: clientMessageId },
@@ -5152,7 +5266,49 @@ export class AgentManager {
     item = limitAgentTimelineItemContent(item);
     const row = this.timelineStore.append(agentId, item, options);
     this.enqueueDurableTimelineAppend(agentId, row);
+    // Live rows only: history replays and imports pass their original timestamp and are already logged.
+    if (this.dataLog && options?.timestamp === undefined) {
+      const agent = this.agents.get(agentId);
+      if (agent && !agent.internal) this.dataLog.item(this.dataLogChat(agent), item, row.timestamp);
+    }
     return row;
+  }
+
+  /**
+   * A live turn ended: the turn line gets the engine's running totals, the ledger the difference,
+   * and the meter then shows the ledger's figure.
+   */
+  private logTurnEnd(agent: ManagedAgent, event: AgentStreamEvent, input: { live: boolean }): void {
+    if (!this.dataLog || !input.live || agent.internal || !isTurnTerminalEvent(event)) return;
+    let status: TurnStatus = "canceled";
+    if (event.type === "turn_completed") status = "completed";
+    else if (event.type === "turn_failed") status = "failed";
+    const engine = event.type === "turn_completed" ? this.engineUsage.get(agent.id) : undefined;
+    this.dataLog.turn(this.dataLogChat(agent), status, engine);
+    agent.lastUsage = this.withLedgerCost(agent, agent.lastUsage);
+  }
+
+  private dataLogChat(agent: ManagedAgent): DataLogChat {
+    return {
+      id: agent.id,
+      provider: agent.provider,
+      cwd: agent.cwd,
+      title: agent.config.title ?? null,
+      model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+      sessionId: agent.persistence?.sessionId ?? null,
+      createdAt: agent.createdAt.toISOString(),
+    };
+  }
+
+  /** The chat's cost from the usage ledger (one figure: the app's meter and OptChat's page add the same lines). */
+  private withLedgerCost(
+    agent: ManagedAgent,
+    usage: AgentUsage | undefined,
+  ): AgentUsage | undefined {
+    if (!this.dataLog || agent.internal || !usage) return usage;
+    const engine = this.engineUsage.get(agent.id) ?? usage;
+    const cost = this.dataLog.meterCost(this.dataLogChat(agent), engine);
+    return cost === undefined ? usage : { ...usage, totalCostUsd: cost };
   }
 
   private emitState(agent: ManagedAgent, options?: { persist?: boolean }): void {

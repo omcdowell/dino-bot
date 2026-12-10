@@ -11,6 +11,7 @@ import { randomBytes } from "node:crypto";
 import type { CcEngine, CcEvent } from "../cc/engine";
 import type { CcLaunch } from "../cc/runtime";
 import { EngineError, type EngineAccepted, type EngineCaps, type EngineEvent, type EngineMessage, type EngineSession } from "./contract";
+import { isRateLimit } from "../limits";
 
 /** The capabilities live in the engine table (shared/engines.ts) with the engine's other facts. */
 export { CC_SDK_CAPS, CC_TUI_CAPS } from "../../shared/engines";
@@ -36,6 +37,18 @@ const originOf = (origin: string | undefined): { origin?: "engine" | "person" } 
  */
 export type CcEngineSession = EngineSession & { cancel(id: string): boolean };
 
+/** How long interrupt waits for Claude Code's turn end after the launcher's interrupt returned. */
+const STOP_GRACE_MS = 3_000;
+/** interrupt's longest wait in all: the turn ends then even if the launcher's interrupt never returned. */
+const STOP_LIMIT_MS = 15_000;
+
+export interface CcSessionOptions {
+  /** interrupt's wait for the turn's end after the launcher's interrupt (tests: short). */
+  stopGraceMs?: number;
+  /** interrupt's longest wait in all (tests: short). */
+  stopLimitMs?: number;
+}
+
 /** A prefix for this session's turn ids, so turn ids never repeat across sessions or daemon restarts (contract rule 5). */
 const sessionPrefix = () => `cc-${randomBytes(6).toString("hex")}`;
 
@@ -43,7 +56,7 @@ const sessionPrefix = () => `cc-${randomBytes(6).toString("hex")}`;
  * One bot's Claude Code as an EngineSession. `launch` stops a turn and answers permissions; `engine` holds the bot's
  * inbox and reports its events. Close it before opening another on the same engine.
  */
-export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, "interrupt" | "answer">, caps: EngineCaps): CcEngineSession {
+export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, "interrupt" | "answer" | "park" | "wake">, caps: EngineCaps, options: CcSessionOptions = {}): CcEngineSession {
   const listeners = new Set<(e: EngineEvent) => void>();
   const emit = (e: EngineEvent) => {
     for (const l of [...listeners]) l(e);
@@ -56,6 +69,8 @@ export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, 
   let turns = 0;
   let step = 0;
   let closed = false;
+  /** Stopped for idleness (park): the next send starts Claude Code again. */
+  let parked = false;
   /** Thinking blocks of the running turn not yet closed: their text so far, closed (final) at the step's or turn's end. */
   const thinking = new Map<string, string>();
   /** The open answer block of the running step: closed (final) when the step's whole answer comes. */
@@ -123,7 +138,8 @@ export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, 
         return;
       case "complete": {
         const reason = e.aborted && e.reason !== "error" && e.reason !== "refusal" ? "stopped" : e.reason === "refusal" ? "refused" : e.reason === "error" ? "error" : "done";
-        if (reason === "error") end("error", { error: { kind: "engine", message: e.detail ?? "Claude Code reported an error" }, ...(e.detail ? { detail: e.detail } : {}) });
+        // A 429 or plan limit is kind rate-limit (contract.ts): the daemon resumes the bot when it resets (server/limits.ts).
+        if (reason === "error") end("error", { error: { kind: isRateLimit(e.detail) ? "rate-limit" : "engine", message: e.detail ?? "Claude Code reported an error" }, ...(e.detail ? { detail: e.detail } : {}) });
         else end(reason, e.detail ? { detail: e.detail } : {});
         return;
       }
@@ -179,19 +195,33 @@ export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, 
       const accepted = new Promise<EngineAccepted>((resolve, reject) => waiting.set(message.id, { resolve, reject })).finally(() => waiting.delete(message.id));
       sent.set(message.id, accepted);
       engine.enqueue(ccText(message), message.id);
+      if (parked && launch.wake) {
+        parked = false;
+        launch.wake(bot).catch(() => {}); // a start that fails says so through the launcher's own note
+      }
       // Nothing to type (only blank text): the inbox took nothing.
       if (engine.known(message.id) === null) waiting.get(message.id)?.reject(new EngineError("undelivered", "the message has no text"));
       return accepted;
     },
     async interrupt() {
       if (!turn || closed) return;
+      const stopping = turn;
       const ended = new Promise<void>((resolve) => stops.push(resolve));
-      try {
-        await launch.interrupt(bot);
-      } catch (error) {
-        throw new EngineError("unavailable", `could not stop the turn: ${(error as Error).message}`);
-      }
-      await ended;
+      let failed = "";
+      const timers: Array<ReturnType<typeof setTimeout>> = [];
+      const after = (ms: number) => new Promise<void>((resolve) => timers.push(setTimeout(resolve, ms)));
+      const launched = launch.interrupt(bot).then(
+        () => after(options.stopGraceMs ?? STOP_GRACE_MS),
+        (error: Error) => {
+          failed = error.message;
+        },
+      );
+      // A stop always ends the turn: when Claude Code's own end does not come in time (an interrupt it never acted on,
+      // a hook that never ran, a launcher that never returned), the turn ends here as stopped. Its late end, if any,
+      // finds no turn.
+      await Promise.race([ended, launched, after(options.stopLimitMs ?? STOP_LIMIT_MS)]);
+      for (const t of timers) clearTimeout(t);
+      if (turn === stopping) end("stopped", { detail: failed ? `could not stop Claude Code: ${failed}` : "Claude Code did not confirm the stop" });
     },
     on(listener) {
       listeners.add(listener);
@@ -208,6 +238,21 @@ export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, 
       listeners.clear();
     },
   };
+  // Idle-stop: only with nothing unfinished on the memory side (no turn, nothing queued or being typed); the runtime
+  // then checks its own side (sdk-runtime.ts / launch.ts park).
+  if (launch.park)
+    session.park = async () => {
+      if (closed || turn || !engine.quiet() || engine.queued > 0) return false;
+      const ok = await launch.park!(bot);
+      if (!ok || closed) return ok;
+      // A message came while it was stopping: it starts again at once.
+      if (engine.queued > 0) {
+        await launch.wake?.(bot).catch(() => {});
+        return false;
+      }
+      parked = true;
+      return true;
+    };
   // Optional methods exactly as the capabilities say (contract.ts capsMismatch).
   if (caps.permissions === "ask")
     session.permission = async (id, answer) => {

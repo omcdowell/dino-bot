@@ -12,8 +12,10 @@
   "categories": {
     "correctness": "error"
   },
+  // lib/vendor/sigstore.mjs: the vendored sigstore-js bundle, third-party code we do not edit.
   "ignorePatterns": [
     "paseo/**",
+    "lib/vendor/sigstore.mjs",
     "**/node_modules/**",
     "**/dist/**"
   ],

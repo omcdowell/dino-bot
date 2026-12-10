@@ -2,6 +2,7 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DaemonPermission } from "./authorization/index.js";
+import { secretFilePath } from "./secret-files.js";
 
 /**
  * Per-device session tokens: after one successful password check, a client gets a token it can
@@ -46,7 +47,7 @@ export const DEVICE_TOKEN_RENEW_AFTER_MS = 24 * 60 * 60 * 1000;
 export const TOKEN_RENEWAL_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
 /** Tokens kept per clientId: the current one plus replaced ones still in their grace. */
 const MAX_TOKENS_PER_CLIENT = 3;
-export const REVOKED_DEVICES_FILE_NAME = "revoked-devices.json";
+export const REVOKED_DEVICES_FILE_NAME = "revoked-devices.json" as const;
 
 export interface SessionTokenBinding {
   clientId: string;
@@ -108,7 +109,7 @@ interface PersistedTokenFile {
   entries: PersistedTokenEntry[];
 }
 
-export const SESSION_TOKEN_FILE_NAME = "session-tokens.json";
+export const SESSION_TOKEN_FILE_NAME = "session-tokens.json" as const;
 
 export interface SessionTokenVerification extends SessionTokenGrant {
   /** Issue a replacement: second half of its life, a device token a day old, or a replaced one. */
@@ -479,13 +480,13 @@ export function listPairedDevices(paseoHome: string, now = Date.now()): PairedDe
   let file: PersistedTokenFile | null = null;
   try {
     file = parsePersistedTokenFile(
-      JSON.parse(readFileSync(join(paseoHome, SESSION_TOKEN_FILE_NAME), "utf8")),
+      JSON.parse(readFileSync(secretFilePath(paseoHome, SESSION_TOKEN_FILE_NAME), "utf8")),
     );
   } catch {
     file = null;
   }
   if (!file) return [];
-  const revoked = readRevokedDevices(join(paseoHome, REVOKED_DEVICES_FILE_NAME));
+  const revoked = readRevokedDevices(secretFilePath(paseoHome, REVOKED_DEVICES_FILE_NAME));
   const byClient = new Map<string, PersistedTokenEntry>();
   for (const entry of file.entries) {
     if (now >= entry.expiresAt) continue;
@@ -517,7 +518,7 @@ export function revokePairedDevices(
   target: string[] | "all",
   now = Date.now(),
 ): void {
-  const path = join(paseoHome, REVOKED_DEVICES_FILE_NAME);
+  const path = secretFilePath(paseoHome, REVOKED_DEVICES_FILE_NAME);
   const revoked = readRevokedDevices(path);
   for (const clientId of target === "all" ? ["*"] : target) revoked[clientId] = now;
   const tmp = `${path}.${process.pid}.tmp`;

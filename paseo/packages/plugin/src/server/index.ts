@@ -6,6 +6,12 @@ export type {
   UsageDetail,
 } from "./usage.js";
 export type {
+  PluginNotification,
+  PluginNotifyOutcome,
+  DeliveredNotification,
+  NotifyTransportRegistration,
+} from "./notify.js";
+export type {
   PluginHandlerContext,
   PluginServerContext,
   PluginServerContribution,

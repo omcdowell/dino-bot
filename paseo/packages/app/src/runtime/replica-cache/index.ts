@@ -23,6 +23,7 @@ import {
 } from "@/types/stream";
 import { normalizeAgentSnapshot } from "@/utils/agent-snapshots";
 import { clearLegacyReplicaCache } from "./legacy-cleanup";
+import { getPhoneBudget, type PhoneBudget } from "./phone-budget";
 import {
   REPLICA_SINGLETON_ROW_ID,
   type ReplicaRow,
@@ -32,6 +33,7 @@ import {
   type ReplicaRowKind,
   type ReplicaRowStore,
 } from "./row-store";
+import { DEVICE_SERVER_ID } from "./row-store-schema";
 import { utf8ByteLength } from "./row-store-sqlite";
 import {
   archivedChainEnd,
@@ -391,14 +393,36 @@ type StoredProject = z.infer<typeof StoredProjectSchema>;
 interface ReplicaCacheOptions {
   maxBytes?: number;
   clearLegacyCache?: () => Promise<void>;
+  /**
+   * R10: the shared phone budget. When set, the cache registers as the "log" class: before it
+   * evicts chat history it asks tool bodies and sent images to give room back, and it never holds
+   * more than the device cap minus what they still hold.
+   */
+  budget?: PhoneBudget;
 }
+
+const REPLICA_BUDGET_NAME = "replica";
 
 type StructuredReplicaUpsert =
   | { serverId: string; kind: "agent"; id: string; value: Agent }
   | { serverId: string; kind: "workspace"; id: string; value: WorkspaceDescriptor }
   | { serverId: string; kind: "project"; id: string; value: ProjectDescriptor }
   | { serverId: string; kind: "timeline"; id: string; value: CachedTimeline }
-  | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint };
+  | { serverId: string; kind: "checkpoint"; id: string; value: DirectoryCheckpoint }
+  | { serverId: string; kind: "cursor"; id: string; value: SyncCursor };
+
+/** R10 sync_cursors: a collection cursor (opaque except for equality). */
+export interface SyncCursor {
+  e: string;
+  s: number;
+}
+
+const SyncCursorSchema = z.strictObject({ e: z.string(), s: z.number().int().nonnegative() });
+
+/** The cursor row of a chat: "chat:<agentId>". */
+export function chatCursorKey(agentId: string): string {
+  return `chat:${agentId}`;
+}
 
 const DirectoryCursorSchema = z.strictObject({
   generation: z.string(),
@@ -950,6 +974,10 @@ function applyDirectoryRow(
   }
 }
 
+function chatCursorRowKey(serverId: string, agentId: string): ReplicaRowKey {
+  return { serverId, kind: "cursor", id: chatCursorKey(agentId) };
+}
+
 function isTimelineKind(kind: ReplicaRowKind): boolean {
   return kind === "timeline" || kind === "timeline_page";
 }
@@ -987,7 +1015,11 @@ export class ReplicaCache {
   ) {
     this.maxBytes = Math.max(options.maxBytes ?? MAX_CACHE_BYTES, 0);
     this.clearLegacyCache = options.clearLegacyCache ?? clearLegacyReplicaCache;
+    this.budget = options.budget ?? null;
+    this.budget?.register(REPLICA_BUDGET_NAME, "log", { usedBytes: () => this.totalBytes });
   }
+
+  private readonly budget: PhoneBudget | null;
 
   private readonly clearLegacyCache: () => Promise<void>;
 
@@ -1057,8 +1089,55 @@ export class ReplicaCache {
     }
     if (invalidRows.length > 0) {
       await this.repairInvalidDirectoryRows(serverId, invalidRows, result.checkpoint);
+      // Heads were dropped: the heads cursor no longer describes what is stored.
+      if (invalidRows.some((row) => row.kind === "agent"))
+        this.commitCursor(serverId, "heads", null);
     }
     return result;
+  }
+
+  /**
+   * R10 sync_cursors: the stored cursors of a host ("heads", "chat:<agentId>"). A cursor is only
+   * ever written in the same transaction as the rows it covers (commitCursor, commitTimeline).
+   */
+  async readCursors(serverId: string): Promise<Map<string, SyncCursor>> {
+    const rows = await this.readRows(serverId, ["cursor"]);
+    const cursors = new Map<string, SyncCursor>();
+    for (const row of rows) {
+      try {
+        cursors.set(row.id, SyncCursorSchema.parse(JSON.parse(row.payload)));
+      } catch {
+        this.queueDelete({ serverId, kind: "cursor", id: row.id });
+      }
+    }
+    return cursors;
+  }
+
+  /**
+   * R10: stores a collection cursor with the pending row changes it was applied with: they reach
+   * the store in one transaction, so after a crash the cursor never runs ahead of its rows.
+   * null removes it (the next resume asks for a snapshot).
+   */
+  commitCursor(serverId: string, key: string, cursor: SyncCursor | null): void {
+    if (!this.activeServerIds.has(serverId)) return;
+    if (cursor) this.queueUpsert({ serverId, kind: "cursor", id: key, value: cursor });
+    else this.queueDelete({ serverId, kind: "cursor", id: key });
+    this.schedulePersist();
+  }
+
+  /** R10: what the budget evicted is reported, never silent (G10). */
+  private reportEvictions(rows: readonly ReplicaRowIndexEntry[]): void {
+    if (rows.length === 0) return;
+    for (const kind of ["timeline_page", "timeline"] as const) {
+      const picked = rows.filter((row) => row.kind === kind);
+      if (picked.length === 0) continue;
+      (this.budget ?? getPhoneBudget()).recordEviction({
+        class: "log",
+        what: kind === "timeline" ? "chat heads" : "chat pages",
+        count: picked.length,
+        bytes: picked.reduce((sum, row) => sum + rowBytes(row), 0),
+      });
+    }
   }
 
   async readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined> {
@@ -1466,6 +1545,15 @@ export class ReplicaCache {
         const rows = this.materializeTimeline(upsert.serverId, upsert.id, upsert.value);
         upserts.push(...rows.upserts);
         for (const key of rows.deletes) deletes.set(pendingRowKey(key), key);
+        // R10: the chat's cursor is the end of the rows written here, in the same transaction.
+        const cursorKey = chatCursorRowKey(upsert.serverId, upsert.id);
+        const range = upsert.value.range;
+        if (range) {
+          upserts.push({
+            ...cursorKey,
+            payload: JSON.stringify({ e: range.epoch, s: range.endSeq }),
+          });
+        } else deletes.set(pendingRowKey(cursorKey), cursorKey);
         continue;
       }
       const row = this.materializeUpsert(upsert);
@@ -1473,8 +1561,10 @@ export class ReplicaCache {
       else deletes.set(pendingRowKey(upsert), upsert);
     }
     for (const key of pending.deletes) {
-      // A deleted chat takes its sealed pages with it.
+      // A deleted chat takes its sealed pages and its cursor with it.
       if (key.kind !== "timeline") continue;
+      const cursorKey = chatCursorRowKey(key.serverId, key.id);
+      deletes.set(pendingRowKey(cursorKey), cursorKey);
       for (const page of this.agentPages(key.serverId, key.id)) {
         deletes.set(pendingRowKey(page.key), page.key);
       }
@@ -1484,7 +1574,11 @@ export class ReplicaCache {
         upserts.filter((row) => row.serverId === serverId && !isTimelineKind(row.kind)).map(rowKey),
       );
       for (const row of this.storedRows.get(serverId)?.values() ?? []) {
-        if (!isTimelineKind(row.kind) && !replacementKeys.has(rowKey(row))) {
+        if (
+          !isTimelineKind(row.kind) &&
+          row.kind !== "cursor" &&
+          !replacementKeys.has(rowKey(row))
+        ) {
           deletes.set(pendingRowKey(row), row);
         }
       }
@@ -1555,6 +1649,9 @@ export class ReplicaCache {
         break;
       case "checkpoint":
         value = serializeDirectoryCheckpoint(upsert.value);
+        break;
+      case "cursor":
+        value = { e: upsert.value.e, s: upsert.value.s };
         break;
     }
     return {
@@ -1652,9 +1749,14 @@ export class ReplicaCache {
       const previous = this.storedRows.get(row.serverId)?.get(rowKey(row));
       adjust(row.serverId, utf8ByteLength(row.payload) - (previous ? rowBytes(previous) : 0));
     }
-    if (projectedTotal <= this.maxBytes) return { changes, evicted: new Set() };
+    let limit = this.maxBytes;
+    if (this.budget && projectedTotal > this.totalBytes) {
+      await this.budget.reclaimFor(REPLICA_BUDGET_NAME, projectedTotal);
+      limit = Math.min(limit, this.budget.allowance(REPLICA_BUDGET_NAME));
+    }
+    if (projectedTotal <= limit) return { changes, evicted: new Set() };
 
-    const target = Math.floor(this.maxBytes * EVICT_TO_RATIO);
+    const target = Math.floor(limit * EVICT_TO_RATIO);
     const evictedRows = this.pickHistoryEvictions(changedKeys, projectedTotal - target);
     for (const entry of evictedRows) adjust(entry.serverId, -rowBytes(entry));
     const boundedChanges: ReplicaRowChanges = {
@@ -1662,10 +1764,15 @@ export class ReplicaCache {
       deletes: [
         ...changes.deletes,
         ...evictedRows.map(({ serverId, kind, id }) => ({ serverId, kind, id })),
+        // An evicted chat head loses its cursor: the next resume asks for a fresh tail.
+        ...evictedRows
+          .filter((entry) => entry.kind === "timeline")
+          .map((entry) => chatCursorRowKey(entry.serverId, entry.id)),
       ],
     };
+    this.reportEvictions(evictedRows);
     const evicted = new Set<string>();
-    if (projectedTotal <= this.maxBytes) return { changes: boundedChanges, evicted };
+    if (projectedTotal <= limit) return { changes: boundedChanges, evicted };
 
     const touchedServerIds = new Set<string>();
     for (const key of changes.deletes) touchedServerIds.add(key.serverId);
@@ -1674,12 +1781,19 @@ export class ReplicaCache {
       (serverId) => !touchedServerIds.has(serverId),
     );
     writeOrder.push(...touchedServerIds);
-    while (projectedTotal > this.maxBytes) {
+    while (projectedTotal > limit) {
       const serverId = writeOrder.shift();
       if (serverId === undefined) break;
-      projectedTotal -= projectedHostBytes.get(serverId) ?? 0;
+      const hostBytes = projectedHostBytes.get(serverId) ?? 0;
+      projectedTotal -= hostBytes;
       projectedHostBytes.delete(serverId);
       evicted.add(serverId);
+      (this.budget ?? getPhoneBudget()).recordEviction({
+        class: "heads",
+        what: "whole host cache",
+        count: 1,
+        bytes: hostBytes,
+      });
       this.invalidatedHosts.add(serverId);
       if (this.storedRows.has(serverId)) await this.rowStore.deleteHost(serverId);
       this.removeStoredHost(serverId);
@@ -1770,6 +1884,8 @@ export class ReplicaCache {
       this.totalBytes = 0;
       const inactive = new Set<string>();
       for (const entry of entries) {
+        // R10: outbox and drafts belong to the device; host pruning and the budget skip them.
+        if (entry.serverId === DEVICE_SERVER_ID) continue;
         if (!this.activeServerIds.has(entry.serverId)) {
           inactive.add(entry.serverId);
           continue;

@@ -22,7 +22,7 @@ import { discardImport, pendingImport, prepareImport, runImport } from './import
 import { chooseImport, showProgress } from './import/ui.ts';
 import { backgroundState, finishBackground } from './import/auto.ts';
 import { importModelFor } from './model-defaults.ts';
-import { showUsage } from './usage-page.ts';
+import { showUsage, usageText } from './usage-page.ts';
 import { showSettings } from './settings-page.ts';
 import { errorText, SessionController } from './controller.ts';
 import room from './room/index.ts';
@@ -338,7 +338,12 @@ export default function optchat(pi: ExtensionAPI) {
       }
       case 'usage': {
         const a = session.required();
-        if (ctx.mode !== 'tui') throw new Error('/optchat usage requires interactive Pi.');
+        if (ctx.mode !== 'tui') {
+          // No TUI (pi's RPC mode under Paseo): the same totals as text, which reaches the app as a notification row.
+          session.collectUsage(ctx);
+          ctx.ui.notify(usageText({ profile: a.name, session: ctx.sessionManager.getSessionId(), usage: a.usage }), 'info');
+          return;
+        }
         return showUsage(ctx, {
           profile: a.name,
           session: ctx.sessionManager.getSessionId(),

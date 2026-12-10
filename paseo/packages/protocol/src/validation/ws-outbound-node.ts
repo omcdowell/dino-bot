@@ -1,15 +1,10 @@
-import type { z } from "zod";
-import { WSOutboundMessageSchema, type WSOutboundMessage } from "../messages.js";
-
-type WSOutboundValidationResult =
-  | { success: true; data: WSOutboundMessage }
-  | { success: false; error: z.ZodError };
+import { WSOutboundMessageSchema } from "../messages.js";
+import type { WSOutboundValidationResult } from "./ws-outbound.js";
 
 // Node resolves "@getpaseo/protocol/validation/ws-outbound" here (package.json "node" condition):
-// the zod schema the AOT validator is compiled from. The AOT build exists for Hermes, which has no
-// JIT; under V8 its 13 MB module costs ~85 MB of resident memory in every Node process that holds
-// a DaemonClient (the daemon's plugin clients, the plugin process, the CLI), and zod's own JIT
-// validates fast enough there. The phone and web bundles keep ./ws-outbound.ts.
-export function validateWSOutboundMessage(input: unknown): WSOutboundValidationResult {
-  return WSOutboundMessageSchema.safeParse(input);
+// the daemon's plugin clients, the plugin process and the CLI keep the full zod parse, which V8's
+// JIT runs fast enough. The phone and web bundles resolve ./ws-outbound.ts, the envelope check.
+export function validateWSOutboundMessage(input: unknown, _bytes = 0): WSOutboundValidationResult {
+  const result = WSOutboundMessageSchema.safeParse(input);
+  return result.success ? result : { success: false, error: { message: result.error.message } };
 }

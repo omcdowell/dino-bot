@@ -5,7 +5,8 @@
  * The chat is an ordinary Paseo agent (label bot=<id>), as for a Claude Code bot (cc/provider.ts, whose message,
  * image, history and rewind handling this shares): bot-dm, rooms, schedules, previews and push work the same. A
  * prompt goes into the bot's engine inbox; agy's turn comes back as the contract's events (engine/contract.ts), which
- * become the chat's timeline here. agy's permission requests are cards in the app; Stop cancels the turn.
+ * become the chat's timeline here. agy's tools run without asking by default (`--dangerously-skip-permissions`,
+ * engine.ts); with DINOBOT_AGY_ASK_PERMISSIONS=1 its permission requests are cards in the app. Stop cancels the turn.
  *
  * The model list is agy's own (`agy models`), read when the app asks for it: the app's model and thinking pickers
  * need no build of their own.
@@ -19,7 +20,7 @@ import {
   type ProviderModel,
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
-import { EngineError, type EngineAccepted, type EngineEvent } from "../engine/contract";
+import { EngineError, ledgerTokens, type EngineAccepted, type EngineEvent } from "../engine/contract";
 import { commandList, piImageText, promptImages, promptText, replayItems, resolveBot } from "../cc/provider";
 import { ccToolDetail } from "../cc/tool-detail";
 import { CcUsageLedger } from "../cc/usage";
@@ -66,6 +67,8 @@ export interface AgyProviderDeps {
   models?: (env: Env) => Promise<AgyModel[]>;
   /** The provider's status (default: agy found, its version). */
   status?: (env: Env) => ReturnType<typeof agyStatus>;
+  /** Every turn end of a bot's engine, chat open or not: rate-limit auto-resume (server/limits.ts) records its 429s here. */
+  onTurnEnd?: (bot: string, e: Extract<EngineEvent, { type: "turn.end" }>) => void;
 }
 
 /** agy's models as the app's picker lists them: each model with its thinking levels; agy's combined slugs as aliases. */
@@ -279,6 +282,7 @@ function connection(deps: AgyProviderDeps & { models: (env: Env) => Promise<AgyM
       if (e.type === "turn.end") {
         b.chats.delete(e.turn);
         if (b.turn === e.turn) b.turn = null;
+        deps.onTurnEnd?.(bot, e);
       }
       const s = to ? sessions.get(to) : undefined;
       if (s && s.engine === engine) onEngine(s, e);
@@ -370,6 +374,15 @@ function connection(deps: AgyProviderDeps & { models: (env: Env) => Promise<AgyM
         }
         return;
       }
+      case "turn.input": {
+        // Steered into the running turn (agy takes a prompt mid-turn): the turn goes on and ends as it would. A message
+        // this chat did not send (kept through a daemon restart, say) gets its row here.
+        const id = e.message;
+        if (id !== null && (s.steered.has(id) || s.waiting.includes(id))) return merged(s, id);
+        const rowId = id ?? `${s.current ?? "t"}-${Date.now().toString(36)}`;
+        item({ type: "user_message", id: `u-${rowId}`, text: e.text ?? "", ...(id ? { clientMessageId: id } : {}), revertToken: { turn: s.current ?? rowId } });
+        return;
+      }
       case "text":
         if (s.current) item({ type: "assistant_message", id: `a-${s.current}-${e.final ? s.step++ : s.step}`, text: streamedText(e.text, e.final) });
         return;
@@ -396,10 +409,8 @@ function connection(deps: AgyProviderDeps & { models: (env: Env) => Promise<AgyM
           // agy's context meter (usage_update): this turn's fill of the model's window.
           usage = l.run(s.id, { run: `agy-${s.bot}`, context: { window: raw.contextSize, tokens: raw.contextUsed } });
         } else {
-          // A turn's or a summary's tokens (agy reports input with its cached part in it).
-          const input = u.input ?? 0;
-          const cached = Math.min(u.cacheRead ?? 0, input);
-          usage = l.extra(s.id, { input_tokens: input - cached, cache_read_input_tokens: cached, cache_creation_input_tokens: u.cacheWrite ?? 0, output_tokens: u.output ?? 0 }, 0);
+          // A turn's or a summary's tokens (agy's input is uncached: its cache reads are counted apart).
+          usage = l.extra(s.id, ledgerTokens(u), 0);
         }
         emit({ type: "session.usage", sessionId: s.id, ...(s.current ? { turnId: s.current } : {}), usage });
         return;
@@ -555,7 +566,8 @@ function connection(deps: AgyProviderDeps & { models: (env: Env) => Promise<AgyM
     }
     const row = { type: "user_message" as const, id: `u-${turnId}`, text: skillCommandText(display) || display, clientMessageId: turnId, revertToken: { turn: turnId } };
     if (p.delivery === "steer") {
-      // agy takes no message into a running turn: it is the next turn, sent once this one ends.
+      // Into the running turn when agy can take it now (a second prompt to its session: turn.input), else the next
+      // turn, sent once this one ends (turn.start).
       const active = s.waiting.at(-1) ?? s.current;
       if (!active) return fail("No turn is running to steer into.");
       own(s);

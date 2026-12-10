@@ -1,4 +1,9 @@
-import { ArrowUpToLine, ChevronRight, Globe, Monitor, RotateCw, Trash2 } from "lucide-react-native";
+import ArrowUpToLine from "lucide-react-native/icons/arrow-up-to-line";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Globe from "lucide-react-native/icons/globe";
+import Monitor from "lucide-react-native/icons/monitor";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Trash2 from "lucide-react-native/icons/trash";
 import type { TFunction } from "i18next";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -45,6 +50,7 @@ import { formatLatency } from "@/utils/latency";
 import type { Theme } from "@/styles/theme";
 import { GroupChatToolsCard } from "./group-chat-tools-card";
 import { WorkerEngineCard } from "./worker-engine-card";
+import { DataCard } from "./data-card";
 import { restartDaemonFromSettings, updateDaemonFromSettings } from "./daemon-lifecycle";
 
 const ThemedRestart = withUnistyles(RotateCw);
@@ -256,6 +262,7 @@ export function HostAgentsPage({ serverId }: { serverId: string }) {
           <Text style={styles.emptyText}>{t("settings.host.agents.unavailable")}</Text>
         </View>
       )}
+      <DataCard serverId={serverId} />
       <AgentSkillsSection serverId={serverId} />
       <AgentProfilesSection serverId={serverId} />
     </View>

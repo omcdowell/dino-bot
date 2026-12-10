@@ -19,7 +19,6 @@ import {
   compactorPrompt,
   CompactorError,
   NODE,
-  promptParts,
   readSettings,
   task,
   Turns,
@@ -30,10 +29,12 @@ import {
 } from "pi-optchat/api";
 import { ccBotSkills, formatCcSkills, type CcSkill } from "./skills";
 import { readSettings as readBotsSettings } from "../settings";
-import { parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
+import { botRunner, parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
 import { spawnPiRunner, type PiRunner } from "./pi-runner";
 import { anthropicPrice, priceOf, type CcRunUsage, type CcTokens } from "./usage";
 import { plainPrompt, sameText, typedText, type CcDelivery } from "./deliver";
+import { ledgerTokens, type EngineError, type EngineSession } from "../engine/contract";
+import { contextText, standingInstructions, turnContext, type TurnContextSource } from "../engine/turn-context";
 
 /** A compaction the TUI's inbox mod runs with `$.model.complete`. */
 export interface CcJob {
@@ -98,6 +99,15 @@ export interface InboxItem {
    * looks in the transcript from here, and a late hook or the turn log that carries it counts as its delivery (DS3).
    */
   firstTypedAt?: number;
+  /**
+   * SDK runtime: Claude Code took it into the turn that was running (a mid-turn message, folded in at a tool call's
+   * end). That turn's compaction logs it; if the compaction does not carry it, the log takes it after the turn's.
+   */
+  folded?: boolean;
+  /** Folded in at the end of this tool call (its tool_use id): logged right after its result, where it was taken. */
+  after?: string;
+  /** Folded: when Claude Code took it (ISO), its log date. */
+  takenAt?: string;
 }
 
 export interface CcEngineOptions {
@@ -140,6 +150,29 @@ export interface OwnCompactor {
   run(system: string, prompt: string, signal: AbortSignal): Promise<{ text: string; tokens?: CcTokens; model?: string } | { error: string; status?: number; retryAfterMs?: number }>;
 }
 
+/**
+ * The summariser of an engine that implements the contract's one-shot `complete` (caps.complete): what makes the
+ * runner `"engine"` (shared/compactor-runner.ts) available to its bots. A new engine passes this as `ownCompactor`.
+ */
+export function ownCompactorOf(label: string, model: () => string | undefined, complete: NonNullable<EngineSession["complete"]>): OwnCompactor {
+  return {
+    label,
+    model,
+    run: async (system, prompt, signal) => {
+      try {
+        const r = await complete({ system, prompt, signal });
+        const u = r.usage;
+        const tokens = u ? ledgerTokens(u) : undefined;
+        return { text: r.text, ...(tokens ? { tokens } : {}), ...(u?.model ? { model: u.model } : {}) };
+      } catch (error) {
+        if (signal.aborted) throw error;
+        const kind = (error as EngineError).kind;
+        return { error: (error as Error).message, ...(kind === "rate-limit" ? { status: 429 } : kind === "auth" ? { status: 401 } : {}) };
+      }
+    },
+  };
+}
+
 export const BUSY_TURN_MS = 30 * 60_000;
 const COMPACT_DUE_MS = 120_000;
 const JOB_LEASE_MS = 5 * 60_000;
@@ -174,6 +207,8 @@ function inSessionModel(c: { provider?: unknown; model?: unknown; thinking?: unk
 export interface CompactorPlan {
   runner: CompactorRunner;
   why: RunnerWhy;
+  /** The bot's own setting when this engine cannot take it (`"engine"` on Claude Code): read as automatic. */
+  ignored?: CompactorRunner;
   /** What the pi runner sends: the profile's compactor verbatim (thinking "medium" when it names none). */
   pi: { provider: string; model: string; thinking: string };
   /** What the in-session runner (and a pi fallback) sends: compactorModel(). */
@@ -181,13 +216,14 @@ export interface CompactorPlan {
 }
 
 /** Where the next summary runs and on what (compactor-runner.ts), from the profile's config.json and the host default. */
-export function compactorPlan(dir: string, host: CompactorRunner | null): CompactorPlan {
+export function compactorPlan(dir: string, host: CompactorRunner | null, ownEngine = false): CompactorPlan {
   const { compactor, runner: bot } = readProfileConfig(dir);
   const c = compactor && typeof compactor.provider === "string" && typeof compactor.model === "string" ? compactor : undefined;
-  const { runner, why } = resolveRunner({ bot, compactor: c ?? DEFAULT_COMPACTOR, host });
+  const { runner, why } = resolveRunner({ bot, compactor: c ?? DEFAULT_COMPACTOR, host, ownEngine });
   return {
     runner,
     why,
+    ...(bot && !botRunner(bot, ownEngine) ? { ignored: bot } : {}),
     pi: c
       ? { provider: c.provider as string, model: c.model as string, thinking: typeof c.thinking === "string" ? c.thinking : "medium" }
       : { ...DEFAULT_COMPACTOR },
@@ -302,9 +338,8 @@ export class MemoryHost {
    */
   systemPrompt(): string {
     this.loadSettings();
-    const env = this.opts.env ?? process.env;
-    const p = promptParts(this.dir, this.memory, this.settings.previousExchange, env, false);
-    return [p.custom, formatCcSkills(this.skills()), p.bot, p.instructions.trim()].filter(Boolean).join("\n\n");
+    // The turn context's standing instructions (engine/turn-context.ts), with the skills as pi lists them.
+    return standingInstructions(this.dir, this.memory, this.settings, this.opts.env ?? process.env, { skills: formatCcSkills(this.skills()) });
   }
 
   // ------------------------------------------------------------------ compaction jobs
@@ -319,10 +354,14 @@ export class MemoryHost {
   }
 
   private plan(): CompactorPlan {
-    let plan = compactorPlan(this.dir, this.hostRunner());
-    // An engine with its own completion summarises on it unless the bot itself asks for pi.
-    if (this.opts.ownCompactor && plan.why !== "bot") plan = { ...plan, runner: "in-session", why: "default" };
+    // An engine with its own completion (caps.complete, given as ownCompactor) summarises on it unless the bot itself
+    // asks for pi (shared/compactor-runner.ts).
+    const plan = compactorPlan(this.dir, this.hostRunner(), !!this.opts.ownCompactor);
     this.lastPlan = plan;
+    if (plan.ignored && this.warnedPlan !== `ignored:${plan.ignored}`) {
+      this.warnedPlan = `ignored:${plan.ignored}`;
+      this.warn(`cc ${this.bot}: compactorRunner "${plan.ignored}" needs an engine with its own completion (such as Antigravity); read as automatic`);
+    }
     // A non-Claude model kept in-session by the bot's own setting runs as a Claude family: say so once, not silently.
     const key = `${plan.runner}:${plan.pi.provider}/${plan.pi.model}:${plan.inSession.model}`;
     if (!this.opts.ownCompactor && plan.runner === "in-session" && plan.why === "bot" && !(plan.pi.provider === "anthropic" && /^claude-/.test(plan.pi.model)) && this.warnedPlan !== key) {
@@ -369,8 +408,10 @@ export class MemoryHost {
     }
     const rest = this.opts.piRestMs ?? PI_REST_MS;
     this.piRestUntil = Date.now() + rest;
-    this.warn(`cc ${this.bot}: pi compactor failed (${model}): ${error.slice(0, 300)}; running in-session for ${Math.round(rest / 60_000)} min`);
-    this.appendLog("compactor-runner.jsonl", { t: new Date().toISOString(), runner: "pi", model, fallback: "in-session", restMs: rest, error: error.slice(0, 2000) });
+    const fallback = this.opts.ownCompactor ? "engine" : "in-session";
+    const where = this.opts.ownCompactor ? `on ${this.opts.ownCompactor.label}` : "in-session";
+    this.warn(`cc ${this.bot}: pi compactor failed (${model}): ${error.slice(0, 300)}; running ${where} for ${Math.round(rest / 60_000)} min`);
+    this.appendLog("compactor-runner.jsonl", { t: new Date().toISOString(), runner: "pi", model, fallback, restMs: rest, error: error.slice(0, 2000) });
     return inSession("pi");
   }
 
@@ -380,7 +421,7 @@ export class MemoryHost {
     if ("text" in r) {
       const model = r.model ?? own.model() ?? null;
       if (r.tokens) this.emit({ type: "extra-usage", tokens: r.tokens, costUsd: null, model });
-      this.logUsage({ runner: "in-session", model, usage: r.tokens ?? null, costUsd: null, ...(fallbackFrom ? { fallbackFrom } : {}) });
+      this.logUsage({ runner: "engine", model, usage: r.tokens ?? null, costUsd: null, ...(fallbackFrom ? { fallbackFrom } : {}) });
     }
     return r;
   }
@@ -577,7 +618,7 @@ export class MemoryHost {
 
   /** Where summaries run now: the runner, why, the model; while pi rests after a failure, until when. */
   compactorStatus() {
-    const plan = this.lastPlan ?? compactorPlan(this.dir, this.hostRunner());
+    const plan = this.lastPlan ?? compactorPlan(this.dir, this.hostRunner(), !!this.opts.ownCompactor);
     return {
       runner: plan.runner,
       why: plan.why,
@@ -611,13 +652,22 @@ export class MemoryHost {
     const messages = ((raw ?? []) as AppendEntry[])
       .filter((m) => typeof m?.text === "string" && m.text.trim())
       .map((m) => (m.kind === "user" && m.text.includes("pasted_content") ? { ...m, text: plainPrompt(m.text) } : m));
+    // Folded into the turn (SDK runtime; Claude Code's compaction leaves it out): in at the end of the call it was
+    // taken at (after that call's result), by the call's id, as the model saw it. Otherwise after the turn (below).
+    for (const i of this.items.filter((i) => i.state === "submitted" && i.folded && i.after)) {
+      const result = messages.findIndex((m) => m.kind === "echo" && m.call === i.after);
+      const at = result >= 0 ? result : messages.findIndex((m) => m.kind === "tool" && m.call === i.after);
+      if (at >= 0) messages.splice(at + 1, 0, { kind: "user", text: i.text, receipt: i.id, ...(i.takenAt ? { date: i.takenAt } : {}) });
+    }
     for (let k = 0; k < messages.length; k++) {
       let m = messages[k]!;
       // A user message that is an inbox item carries its id as the receipt, then leaves the journal.
       // Submitted, or typed and not acked (its hook lost or late: DS3): the logged message is that item's, so it
       // is receipted and never typed again.
       const item =
-        m.kind === "user"
+        m.kind === "user" && m.receipt
+          ? this.items.find((i) => i.id === m.receipt)
+          : m.kind === "user"
           ? (this.items.find((i) => i.state === "submitted" && sameText(m.text, i.text)) ??
             this.items.find((i) => (i.state === "delivering" || retypable(i)) && sameText(m.text, i.text)))
           : undefined;
@@ -633,12 +683,22 @@ export class MemoryHost {
         k = digestWrite(this.turns, messages, k, item?.id);
         if (k === messages.length - 1) this.turns.flush();
         for (let i = before; i < this.memory.root.length; i++) ids.push(i);
-      } else ids.push(this.memory.append(m.kind, m.kind === "echo" ? cap(m.text) : m.text, undefined, item?.id).i);
+      } else ids.push(this.memory.append(m.kind, m.kind === "echo" ? cap(m.text) : m.text, m.date, item?.id).i);
       if (item) {
         this.receipts.add(item.id);
         this.items = this.items.filter((i) => i !== item);
         this.saveInbox();
       }
+    }
+    // Folded into the turn (SDK runtime) and not in its compaction: logged after it, never lost or twice.
+    for (const i of this.items.filter((i) => i.state === "submitted" && i.folded)) {
+      ids.push(this.memory.append("user", i.text, i.date, i.id).i);
+      this.receipts.add(i.id);
+      this.deliveryLog({ ev: "folded-logged", id: i.id });
+    }
+    if (this.items.some((i) => i.folded)) {
+      this.items = this.items.filter((i) => !(i.state === "submitted" && i.folded));
+      this.saveInbox();
     }
     // A turn stopped before any answer: Claude Code dropped its prompt, so the compaction did not carry it. Logged
     // as sent (as pi logs a stopped run), it leaves the journal.
@@ -657,29 +717,38 @@ export class MemoryHost {
     return { ids, total: this.memory.root.length };
   }
 
-  /** The view for the mods (/view): after the pending summaries when `settle` (ms) is given; 202 if they did not settle. */
+  /**
+   * The view for the mods (/view): after the pending summaries when `settle` (ms) is given; 202 if they did not settle.
+   * With it the rest of the turn context a turn's prompt needs (engine/turn-context.ts): the previous exchange from the
+   * log, and the view and exchange as one text (`context`).
+   */
   async view(settle: string | null): Promise<{ status: number; json: unknown }> {
-    if (settle !== null) {
-      const ac = new AbortController();
-      const t = setTimeout(() => ac.abort(), Math.min(Number(settle) || 20_000, 60_000));
-      try {
-        await this.memory.settle(ac.signal);
-      } catch {
-        return { status: 202, json: { settled: false, pending: this.memory.pending } };
-      } finally {
-        clearTimeout(t);
-      }
-    }
-    this.loadSettings();
+    const ctx = await this.turnContext(settle === null ? 0 : Math.min(Number(settle) || 20_000, 60_000));
+    if (settle !== null && !ctx.settled) return { status: 202, json: { settled: false, pending: this.memory.pending } };
     return { status: 200, json: {
-      settled: true,
-      view: this.memory.render(),
+      settled: ctx.settled,
+      view: ctx.view,
       bytes: this.memory.size,
       total: this.memory.root.length,
+      previous: ctx.previous,
+      context: contextText(ctx),
+      // For a view mod loaded before the turn context (a TUI that outlived the daemon's update).
       previousExchange: this.settings.previousExchange,
       previousExchangeBytes: this.settings.previousExchangeKB * 1000,
     } };
   }
+
+  /**
+   * The turn context now, but the message (engine/turn-context.ts): the view after the pending summaries, waiting up to
+   * `waitMs` (0: the view as it is, `settled` false only when summaries are pending), the standing instructions and
+   * the previous exchange as the profile's settings say.
+   */
+  async turnContext(waitMs: number): Promise<TurnContextSource> {
+    this.loadSettings();
+    const { message: _, ...ctx } = await turnContext({ memory: this.memory, dir: this.dir, settings: this.settings, env: this.opts.env ?? process.env, skills: formatCcSkills(this.skills()), waitMs });
+    return ctx;
+  }
+
 
   /** A compaction job's answer from the TUI (/job), with what it cost as Claude Code reported it. */
   jobAnswer(body: any): boolean {
@@ -751,6 +820,9 @@ interface AppendEntry {
   call?: string;
   result?: string;
   isError?: boolean;
+  /** A folded message put in by append itself: its inbox item's id, and when it was taken. */
+  receipt?: string;
+  date?: string;
 }
 
 /**
@@ -764,7 +836,7 @@ function digestWrite(log: Turns, messages: AppendEntry[], k: number, receipt?: s
   const assistant = (content: unknown[]) => ({ role: "assistant", content, stopReason: content.some((c: any) => c.type === "toolCall") ? "toolUse" : "stop", timestamp }) as never;
   const call = (e: AppendEntry) => ({ type: "toolCall", id: e.call, name: e.name, arguments: e.input ?? {} });
   const isCall = (e: AppendEntry | undefined) => e?.kind === "tool" && typeof e.call === "string";
-  if (m.kind === "user") log.write({ role: "user", content: m.text, timestamp } as never, receipt);
+  if (m.kind === "user") log.write({ role: "user", content: m.text, timestamp: m.date ? Date.parse(m.date) : timestamp } as never, receipt);
   else if (m.kind === "talk" || isCall(m)) {
     const content: unknown[] = m.kind === "talk" ? [{ type: "text", text: m.text }] : [call(m)];
     while (isCall(messages[k + 1])) content.push(call(messages[++k]!));

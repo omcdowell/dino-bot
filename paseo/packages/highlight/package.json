@@ -15,6 +15,11 @@
       "types": "./dist/index.d.ts",
       "source": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./codemirror": {
+      "types": "./dist/codemirror.d.ts",
+      "source": "./src/codemirror.ts",
+      "default": "./dist/codemirror.js"
     }
   },
   "publishConfig": {

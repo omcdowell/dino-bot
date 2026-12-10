@@ -151,7 +151,12 @@ export const DEFAULT_CLIENT_CAPABILITIES = {
   [CLIENT_CAPS.explicitEventSubscriptions]: true,
   [CLIENT_CAPS.prioritySync]: true,
   [CLIENT_CAPS.compactV2]: true,
-} satisfies Record<Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost>, true>;
+  // sync_cursors is left out until the client stores collections and cursors (R10); a caller
+  // that does (the J3 journey) passes it as an explicit override.
+} satisfies Record<
+  Exclude<ClientCapability, typeof CLIENT_CAPS.browserHost | typeof CLIENT_CAPS.syncCursors>,
+  true
+>;
 
 /** Calling releases demand; ready waits for membership, or local attachment on broadcast hosts. */
 export type TimelineSubscription = (() => void) & {

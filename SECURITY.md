@@ -53,17 +53,20 @@ The daemon logs leave out authorization headers and tokens.
 - `install.sh` and `dinobot update` download over HTTPS only. They check two things before
   anything is unpacked, and stop with "Nothing was installed" (or "nothing changed") if either fails:
   1. the **SHA-256 checksum** (`<tarball>.sha256`), which catches a broken download; and
-  2. the **signature** (`<tarball>.sigstore.json`), which proves who made the build. Every release
-     is built and signed by this repository's release workflow on GitHub Actions
-     (`.github/workflows/release.yml`, at a `v…` tag) with Sigstore "keyless" signing: there is no
-     signing key that could be stolen. GitHub vouches for the workflow's identity, Sigstore issues
-     a short-lived certificate for it, and the signature is recorded in Sigstore's public
-     transparency log. A tarball signed by anyone else, built from a branch, or changed after
-     signing is refused.
-- The signature is checked with `cosign` from the Sigstore project. If you don't have cosign 3 or
-  newer, the installer downloads one (about 100 MB, once) from Sigstore's GitHub releases and
-  refuses it unless its SHA-256 matches the value written into `install.sh`. It is kept in
-  `~/.dinobot/tools` for updates.
+  2. the **signature** (`<tarball>.sigstore.json`), which proves who made the build. Every
+     release is built by this repository's release workflow on GitHub Actions
+     (`.github/workflows/release.yml`, at a `v…` tag) and signed there "keyless" with Sigstore:
+     GitHub vouches for the workflow, Sigstore issues a short-lived certificate for it and logs the
+     signing in its public transparency log. There is no signing key to steal. A tarball signed by
+     anything other than this repository's release workflow, or changed after signing, is refused.
+- The signature is checked with Sigstore's own JavaScript library, bundled in DinoBot
+  (`lib/vendor/sigstore.mjs`), on DinoBot's own Node. The installer takes that Node and the checker
+  out of the download and checks their SHA-256 against values written into `install.sh` before
+  running them, so nothing extra is downloaded. Sigstore's trust data is fetched from
+  tuf-repo-cdn.sigstore.dev; if it cannot be reached the install or update stops (it never skips
+  the check).
+- For one more release, `--verify=cosign` (or `DINOBOT_VERIFY=cosign`) checks the same signature
+  with `cosign` instead, which is downloaded (about 50 MB) if you do not have it.
 - The whole script runs inside one function, so a download that is cut off part-way runs nothing.
 - Releases are built on clean GitHub runners from the tagged commit of this repo (its `paseo/`,
   `plugins/bots/`, `optchat/` and `addons/paseo-apns/` folders) and the exact versions listed in
@@ -74,13 +77,20 @@ The daemon logs leave out authorization headers and tokens.
 cosign verify-blob dinobot-darwin-arm64.tar.gz \
   --bundle dinobot-darwin-arm64.tar.gz.sigstore.json \
   --certificate-identity-regexp '^https://github\.com/omcdowell/dino-bot/\.github/workflows/release\.yml@refs/tags/v[0-9]' \
-  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-github-workflow-repository omcdowell/dino-bot
+# or, with Node and a clone of this repo:
+node lib/sigstore-verify.mjs --file dinobot-darwin-arm64.tar.gz \
+  --bundle dinobot-darwin-arm64.tar.gz.sigstore.json \
+  --identity-re '^https://github\.com/omcdowell/dino-bot/\.github/workflows/release\.yml@refs/tags/v[0-9]' \
+  --issuer https://token.actions.githubusercontent.com --repo omcdowell/dino-bot --tuf-cache ./tuf
 ```
-`install.sh`, `SHA256SUMS` and each tarball in a release have their own `.sigstore.json`.
+`install.sh`, `SHA256SUMS` and each file in a release have their own `.sigstore.json`.
 
 What the signature does not cover: `install.sh` itself when you pipe it straight into `sh` (you
 trust GitHub's HTTPS for that; download it, check it as above, then run it), and the owner's
-GitHub account: whoever can push a `v…` tag to this repository can make a release.
+GitHub account: whoever can push a `v…` tag to this repository and run its release workflow can
+make a release.
 
 ## Known gaps (beta)
 - Pairing codes are one-use (one device, 10 minutes), and each device gets its own token

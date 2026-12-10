@@ -161,6 +161,11 @@ export interface PluginClientContext extends PluginCommandCapabilities, PluginCl
   addTimelineRenderer<Schema extends ZodType>(
     contribution: PluginTimelineRendererContribution<Schema>,
   ): PluginCleanup;
+  /**
+   * Replaces the composer's model and thinking controls for the agents it `matches`. Missing on older apps: check
+   * first.
+   */
+  addAgentModelMenu?(contribution: PluginAgentModelMenuContribution): PluginCleanup;
   openPanel(id: string, options: PluginClientOpenPanelOptions): void;
   /** Events this plugin's server emits (`server.emit`). Missing on older apps: check first. */
   events?: PluginClientEvents;
@@ -280,6 +285,31 @@ export interface PluginTimelineItemProps<Data = unknown> extends PluginHostProps
     data: Data;
   };
   timestamp: Date;
+}
+
+/** The agent a model menu is shown for, as the composer knows it. */
+export interface PluginAgentModelMenuAgent {
+  provider: string;
+  /** The running model id; null: the provider's default. */
+  model: string | null;
+  thinkingOptionId: string | null;
+  labels: Record<string, string>;
+}
+
+export interface PluginAgentModelMenuProps extends PluginHostProps {
+  agentId: string;
+  agent: PluginAgentModelMenuAgent;
+  disabled: boolean;
+}
+
+/**
+ * A plugin's own model menu for some agents, in place of the composer's model and thinking controls (and their
+ * "Create profile"). The plugin applies the change itself; the first match across plugins wins.
+ */
+export interface PluginAgentModelMenuContribution {
+  id: string;
+  matches(agent: Pick<PluginAgentModelMenuAgent, "provider" | "labels">): boolean;
+  Component: ComponentType<PluginAgentModelMenuProps>;
 }
 
 export interface PluginTimelineRendererContribution<Schema extends ZodType = ZodType> {

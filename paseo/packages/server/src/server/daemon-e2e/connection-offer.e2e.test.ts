@@ -264,7 +264,14 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
         cause: err,
       });
     } finally {
+      // Wait for the daemon to exit before removing its home: it writes there while shutting down
+      // (TS1: ENOTEMPTY from rm racing the exit).
+      const exited =
+        proc.exitCode !== null || proc.signalCode !== null
+          ? Promise.resolve()
+          : new Promise<void>((resolve) => proc.once("exit", () => resolve()));
       proc.kill();
+      await exited;
       await rm(tempHome, { recursive: true, force: true });
     }
   }, 30000);

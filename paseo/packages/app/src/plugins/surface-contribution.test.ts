@@ -40,6 +40,7 @@ function installation(
     themes: [],
     timelineTransformers: [],
     timelineRenderers: [],
+    agentModelMenus: [],
   };
 }
 

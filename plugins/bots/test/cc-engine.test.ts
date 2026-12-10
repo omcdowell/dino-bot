@@ -198,10 +198,11 @@ describe("cc provider", () => {
     const shown = events.slice(4).map((e) =>
       e.type === "timeline.item" ? `${e.item.type}:${(e.item as any).text ?? (e.item as any).status}` : e.type === "session.turn" ? `turn:${e.turnId}:${e.state}` : e.type,
     );
+    // Its row goes in when the TUI takes it (Paseo records none at the send: row "on-take").
     assert.deepEqual(shown, [
-      "user_message:hi kit",
       "session.prompt_result",
       "turn:c1:started",
+      "user_message:hi kit",
       "tool_call:running",
       "tool_call:completed",
       "assistant_message:Hello!",
@@ -258,7 +259,7 @@ describe("cc provider", () => {
     // Sent while c1 runs: accepted for c1 (Paseo checks the turn id), not a turn of its own.
     await msg("c2", "also this", "steer");
     await tick(20);
-    assert.deepEqual(result("c2").result, { type: "steer", turnId: "c1" });
+    assert.deepEqual(result("c2").result, { type: "steer", turnId: "c1", row: "on-take" });
     assert.equal(engine.itemText("c2"), "also this"); // in the inbox
     assert.equal(tui.typed.length, 1); // never typed into a running turn
     await engine.handle("POST", "/turn", new URLSearchParams(), { running: false, answered: true });
@@ -272,14 +273,72 @@ describe("cc provider", () => {
     const shown = events.slice(from).map((e) =>
       e.type === "timeline.item" ? `${e.item.type}:${(e.item as any).text}` : e.type === "session.turn" ? `turn:${e.turnId}:${e.state}` : e.type,
     );
+    // Its row is where the bot took it: c1 never did (it ended first), so at the start of its own turn, after c1's
+    // answer, not where it was sent (that split c1's answer in the chat).
     assert.deepEqual(shown, [
-      "user_message:also this",
       "session.prompt_result",
       "turn:c1:completed",
       "turn:c2:started",
+      "user_message:also this",
       "assistant_message:Done both.",
       "turn:c2:completed",
     ]);
+    await conn.close();
+    await host.close();
+  });
+
+  it("a steer folded into the running turn is shown where the bot took it: after the call it came in at, before what it says next", async () => {
+    const root = join(TMP, "bots-fold");
+    mkdirSync(join(root, "otto"), { recursive: true });
+    writeFileSync(join(root, "otto", ".optchat-profile"), "otto\n");
+    const host = new CcHost(join(root, ".cc"));
+    const tui = typing();
+    const launcher = { ensure: async () => {}, interrupt: async () => {}, running: async () => true, delivery: () => tui };
+    const provider = createCcProvider({ host, launcher: launcher as any, botsRoot: root, optchatHome: join(TMP, "oc") });
+    const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer", "session.persistence"] });
+    const events: ProviderEvent[] = [];
+    conn.onEvent((e) => events.push(e));
+    await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "skip", config: { cwd: join(root, "otto"), env: {}, mcpServers: {}, settings: {}, persist: true } });
+    await tick(50);
+    const engine = host.engines.get("otto")!;
+    const msg = (id: string, text: string, delivery: "auto" | "steer") =>
+      conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: id, delivery, input: { type: "message", content: [{ type: "text", text }] } } });
+    const tool = (phase: "running" | "done", id: string) =>
+      engine.handle("POST", "/event", new URLSearchParams(), { type: "tool", phase, id, name: "Bash", input: { command: id }, ...(phase === "done" ? { output: "ok", isError: false } : {}) });
+    await msg("c1", "five steps", "auto");
+    await until(() => tui.typed.length === 1);
+    await engine.handle("POST", "/turn", new URLSearchParams(), { running: true, typed: true, text: "five steps", origin: "composer" });
+    const from = events.length;
+    await tool("running", "step1");
+    await msg("c2", "say HERON", "steer");
+    await tick(20);
+    await tool("done", "step1");
+    await engine.handle("POST", "/event", new URLSearchParams(), { type: "step", answer: "done 1" });
+    await tool("running", "step2");
+    await tool("done", "step2");
+    // Taken in at step 2's end (Claude Code folds a mid-turn message in after a call's result), not when sent: what
+    // the SDK runtime does on its command_lifecycle start (SdkRuntime.taken, into the running turn).
+    const item = engine.items.find((i) => i.id === "c2")!;
+    Object.assign(item, { state: "submitted", folded: true });
+    engine.emit({ type: "merged", id: "c2", text: item.text });
+    await engine.handle("POST", "/event", new URLSearchParams(), { type: "step", answer: "HERON" });
+    await engine.handle("POST", "/turn", new URLSearchParams(), { running: false, answered: true });
+    const shown = events.slice(from).map((e) =>
+      e.type === "timeline.item" ? `${e.item.type}:${(e.item as any).text ?? `${(e.item as any).callId} ${(e.item as any).status}`}` : e.type === "session.turn" ? `turn:${e.turnId}:${e.state}` : e.type,
+    );
+    assert.deepEqual(shown, [
+      "tool_call:step1 running",
+      "session.prompt_result",
+      "tool_call:step1 completed",
+      "assistant_message:done 1",
+      "tool_call:step2 running",
+      "tool_call:step2 completed",
+      "user_message:say HERON",
+      "assistant_message:HERON",
+      "turn:c1:completed",
+    ]);
+    const row = events.find((e) => e.type === "timeline.item" && e.item.type === "user_message" && (e.item as any).text === "say HERON") as any;
+    assert.equal(row.item.clientMessageId, "c2");
     await conn.close();
     await host.close();
   });

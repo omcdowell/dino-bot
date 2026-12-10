@@ -1,14 +1,12 @@
-export { REPLICA_ROW_STORE_SCHEMA_VERSION, REPLICA_SINGLETON_ROW_ID } from "./row-store-schema";
+export {
+  DEVICE_SERVER_ID,
+  REPLICA_ROW_KINDS,
+  REPLICA_ROW_STORE_SCHEMA_VERSION,
+  REPLICA_SINGLETON_ROW_ID,
+} from "./row-store-schema";
+import type { ReplicaRowKindName } from "./row-store-schema";
 
-export type ReplicaRowKind =
-  | "agent"
-  | "workspace"
-  | "project"
-  | "timeline"
-  | "timeline_page"
-  | "checkpoint"
-  /** B2b: a tool call's full body, id = the daemon's bodyHash. Budgeted by DurableBodyCache. */
-  | "body";
+export type ReplicaRowKind = ReplicaRowKindName;
 
 export interface ReplicaRowKey {
   serverId: string;

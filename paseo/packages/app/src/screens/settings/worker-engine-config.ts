@@ -11,26 +11,29 @@ export const WORKER_ENGINE_RPC = {
   set: "workers.settings.set",
 } as const;
 
-export type WorkerEngineChoice = "auto" | "cc" | "pi";
+export type WorkerEngineChoice = "auto" | "cc" | "pi" | "agy";
 
 export const WORKER_ENGINE_TITLE = "Workers";
 export const WORKER_ENGINE_HINT =
-  "What your bots' workers run on by default. Automatic: Claude Code when it is signed in on this computer, else pi. For per-bot defaults, ask your bot.";
+  "What your bots' workers run on by default. Automatic: Claude Code when it is signed in on this computer, else pi. Antigravity uses your Google AI plan's quota, shared with Antigravity bots. For per-bot defaults, ask your bot.";
 
 export const WORKER_ENGINE_OPTIONS: { value: WorkerEngineChoice; label: string }[] = [
   { value: "auto", label: "Automatic" },
   { value: "cc", label: "Claude Code" },
   { value: "pi", label: "pi" },
+  { value: "agy", label: "Antigravity" },
 ];
 
 export interface WorkerEngineAnswer {
   engine: WorkerEngineChoice;
-  effective: "cc" | "pi";
+  effective: "cc" | "pi" | "agy";
   claudeCode: boolean;
   pi: boolean;
+  /** agy is installed on the computer (an older plugin does not say: false). */
+  agy: boolean;
 }
 
-const ENGINE_NAME = { cc: "Claude Code", pi: "pi" } as const;
+const ENGINE_NAME = { cc: "Claude Code", pi: "pi", agy: "Antigravity" } as const;
 
 /** The plugin's answer, or null when it is not one (an older plugin, another plugin's reply). */
 export function parseWorkerEngineAnswer(value: unknown): WorkerEngineAnswer | null {
@@ -38,9 +41,9 @@ export function parseWorkerEngineAnswer(value: unknown): WorkerEngineAnswer | nu
   const v = value as Record<string, unknown>;
   const engine = v.engine;
   const effective = v.effective;
-  if (engine !== "auto" && engine !== "cc" && engine !== "pi") return null;
-  if (effective !== "cc" && effective !== "pi") return null;
-  return { engine, effective, claudeCode: v.claudeCode === true, pi: v.pi === true };
+  if (engine !== "auto" && engine !== "cc" && engine !== "pi" && engine !== "agy") return null;
+  if (effective !== "cc" && effective !== "pi" && effective !== "agy") return null;
+  return { engine, effective, claudeCode: v.claudeCode === true, pi: v.pi === true, agy: v.agy === true };
 }
 
 export interface WorkerEngineCardState {
@@ -76,6 +79,8 @@ function statusText(a: WorkerEngineAnswer): string | null {
     return "Claude Code is not signed in on this computer: workers will not start until it is.";
   if (a.engine === "pi" && !a.pi)
     return "pi has no sign-in on this computer: workers will not start until it has one.";
+  if (a.engine === "agy" && !a.agy)
+    return "Antigravity (agy) is not installed on this computer: workers will not start until it is.";
   return null;
 }
 

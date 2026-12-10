@@ -10,10 +10,12 @@ import { ApnsSender, Http2Transport, type Transport } from "./apns-client.ts";
 import { DeviceStore, tokenTail } from "./devices.ts";
 import { PushLog } from "./push-log.ts";
 import { RateLimiter, GLOBAL_KEY } from "./rate-limit.ts";
-import { notify, type NotifyInput } from "./notify.ts";
+import { apnsDeviceCount, deliverApns, notify, notifyViaHost, type HostNotify, type NotifyInput } from "./notify.ts";
+import type { DeliveredNotification } from "@getpaseo/plugin/server";
 import { createEndpoint, listen } from "./endpoint.ts";
 import { LiveActivityService, type SyncInput, type Timers } from "./live-activity.ts";
 import type { ApnsEnvironment } from "./config.ts";
+import { ExpoDeviceStore, expoTail, type FetchLike } from "./expo.ts";
 
 export interface ServiceOptions {
   settings: Settings;
@@ -23,6 +25,14 @@ export interface ServiceOptions {
   retryDelayMs?: () => number;
   /** Live Activity timers (tests pass a manual clock). */
   timers?: Timers;
+  /** Expo push service: fetch stand-in for tests. */
+  expoFetch?: FetchLike;
+  /**
+   * The daemon's notifier (`server.notify`). With it /notify goes through the daemon's one rule and
+   * this add-on only delivers to raw-APNs devices (deliverApns); Expo tokens are the daemon's.
+   * COMPAT(plugin-notify): without it (an older host) the add-on sends APNs and Expo itself.
+   */
+  hostNotify?: HostNotify | null;
 }
 
 export class ApnsService {
@@ -31,6 +41,7 @@ export class ApnsService {
   readonly limiter: RateLimiter;
   readonly sender: ApnsSender | null;
   readonly liveActivity: LiveActivityService;
+  readonly expoDevices: ExpoDeviceStore;
   private readonly transport: Transport;
   private readonly now: () => number;
   private server: Server | null = null;
@@ -40,6 +51,7 @@ export class ApnsService {
     this.now = options.now ?? Date.now;
     this.devices = new DeviceStore(join(settings.dir, FILES.devices), this.now);
     this.log = new PushLog(join(settings.dir, FILES.log), this.now);
+    this.expoDevices = new ExpoDeviceStore(join(settings.dir, FILES.expoDevices), this.now);
     this.limiter = new RateLimiter(settings.rateWindowMs, settings.perSender);
     this.limiter.restore(this.log.tail());
     this.transport = options.transport ?? new Http2Transport();
@@ -70,14 +82,29 @@ export class ApnsService {
   }
 
   notify(input: NotifyInput) {
+    const { hostNotify } = this.options;
+    if (hostNotify) {
+      return notifyViaHost(input, { settings: this.options.settings, limiter: this.limiter, log: this.log, now: this.now, hostNotify });
+    }
     return notify(input, {
       settings: this.options.settings,
       devices: this.devices,
       limiter: this.limiter,
       log: this.log,
       sender: this.sender,
+      expo: { devices: this.expoDevices, fetch: this.options.expoFetch },
       now: this.now,
     });
+  }
+
+  /** Raw-APNs devices reachable now: the add-on's notify transport on a notifier host. */
+  apnsDevices(): number {
+    return apnsDeviceCount({ settings: this.options.settings, devices: this.devices, sender: this.sender });
+  }
+
+  /** Delivers one notification of the daemon's notifier to the raw-APNs devices. */
+  deliverApns(notification: DeliveredNotification): Promise<number> {
+    return deliverApns(notification, { settings: this.options.settings, devices: this.devices, sender: this.sender, log: this.log });
   }
 
   /** `sender`: answer nextSlotAt for that sender's slot (per-sender mode); without it, the global slot. */
@@ -95,6 +122,8 @@ export class ApnsService {
       configError: settings.configError,
       topic,
       devices: devices.length,
+      // Expo push tokens (app builds with push transport "expo"); alerts go to them too.
+      expoDevices: this.expoDevices.list().length,
       environments: [...new Set(devices.map((d) => d.environment))],
       rateWindowSeconds: settings.rateWindowMs / 1000,
       perSender: settings.perSender,
@@ -133,6 +162,20 @@ export class ApnsService {
       ...(input.ends?.length ? { ends: input.ends } : {}),
     });
     return { ok: true, reason: null, ...out, pushes };
+  }
+
+  /** The app's Expo push token (`register-expo`). Kept in every mode; local mode sends nothing. */
+  registerExpo(input: { token: string; name?: string | null }) {
+    const added = this.expoDevices.register(input);
+    if (added) this.log.append("registered", { device: expoTail(input.token), via: "expo", name: input.name ?? null });
+    const { mode } = this.options.settings;
+    return { ok: true, devices: this.expoDevices.list().length, reason: mode === "local" ? "stored; this host sends no remote push (mode local)" : null };
+  }
+
+  revokeExpo(token: string) {
+    const removed = this.expoDevices.remove(token);
+    if (removed) this.log.append("revoked", { device: expoTail(token), via: "expo" });
+    return { ok: true, removed };
   }
 
   revoke(token: string) {

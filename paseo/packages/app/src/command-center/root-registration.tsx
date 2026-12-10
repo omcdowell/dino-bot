@@ -1,7 +1,10 @@
 import { useMemo } from "react";
 import { router, type Href } from "expo-router";
 import { useTranslation } from "react-i18next";
-import { CalendarClock, Keyboard, PanelLeft, Settings } from "lucide-react-native";
+import CalendarClock from "lucide-react-native/icons/calendar-clock";
+import Keyboard from "lucide-react-native/icons/keyboard";
+import PanelLeft from "lucide-react-native/icons/panel-left";
+import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
 import {
   getIsElectronRuntime,

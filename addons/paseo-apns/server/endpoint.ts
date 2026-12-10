@@ -2,7 +2,8 @@
  * Local HTTP endpoint for senders on this machine (bot-dm, scripts):
  *
  *   POST /notify   {sender, limitKey?, title, body, data?, collapseId?}  -> NotifyResult
- *   GET  /status[?sender=<s>]                                 -> {ok, configured, devices, nextSlotAt}
+ *   GET  /status[?sender=<s>]                                 -> {ok, configured, devices, expoDevices, nextSlotAt}
+ *        `devices` counts raw-APNs tokens, `expoDevices` Expo push tokens; /notify sends to both.
  *   POST /live-activity {sender, bots:[{id,name,working,workers,since,icon?}]} -> {ok, changed, flushAt}
  *        The busy-bots set for the Live Activity (server/live-activity.ts); not an alert, not
  *        rate limited by the alert window.
@@ -107,6 +108,7 @@ export function httpStatus(result: NotifyResult): number {
     case "key_error":
       return 503;
     case "apns_failed":
+    case "expo_failed":
       return 502;
   }
 }

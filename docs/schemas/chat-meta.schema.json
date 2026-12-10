@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "chat-meta.schema.json",
+  "title": "DINOBOT_HOME/data/chats/<id>/meta.json (format 1)",
+  "type": "object",
+  "required": ["v", "id", "title", "bot", "engine", "model", "cwd", "sessionId", "createdAt"],
+  "properties": {
+    "v": { "const": 1 },
+    "id": { "type": "string" },
+    "title": { "type": ["string", "null"] },
+    "bot": { "type": ["string", "null"] },
+    "engine": { "type": "string" },
+    "model": { "type": ["string", "null"] },
+    "cwd": { "type": ["string", "null"] },
+    "sessionId": { "type": ["string", "null"] },
+    "createdAt": { "type": ["string", "null"], "format": "date-time" }
+  },
+  "additionalProperties": false
+}

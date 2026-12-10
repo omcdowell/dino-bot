@@ -7,7 +7,14 @@ import {
 } from "./plugin-process-protocol.js";
 import type { UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
 import type { SettingsDefinition, PluginRpcContract } from "@getpaseo/plugin";
-import type { PluginHandlerContext, PluginServerContribution } from "@getpaseo/plugin/server";
+import type {
+  NotifyTransportRegistration,
+  PluginHandlerContext,
+  PluginNotification,
+  PluginNotifyOutcome,
+  PluginServerContribution,
+} from "@getpaseo/plugin/server";
+import { randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ZodType } from "zod";
 import {
@@ -82,6 +89,8 @@ export function createPluginWorker(options: {
   let daemonClient: DaemonClient | null = null;
   let paseo: PaseoApi | null = null;
   let stopping = false;
+  let notifyTransport: NotifyTransportRegistration | null = null;
+  const pendingNotifications = new Map<string, (outcome: PluginNotifyOutcome) => void>();
   function send(message: PluginProcessMessage): void {
     channel.send(message);
   }
@@ -155,6 +164,39 @@ export function createPluginWorker(options: {
     send({ type: "event", name, data: JSON.parse(encoded) as unknown });
   }
 
+  /** The daemon's notifier decides and delivers; the plugin waits for its outcome. */
+  function notify(notification: PluginNotification): Promise<PluginNotifyOutcome> {
+    if (stopping) {
+      return Promise.resolve({ kind: "failed", message: "Plugin is stopping" });
+    }
+    const requestId = randomUUID();
+    return new Promise((resolve) => {
+      pendingNotifications.set(requestId, resolve);
+      send({ type: "notify", requestId, notification: jsonTransportValue(notification) });
+    });
+  }
+
+  function registerNotifyTransport(transport: NotifyTransportRegistration): void {
+    if (typeof transport.devices !== "function" || typeof transport.deliver !== "function") {
+      throw new Error("A notify transport must implement devices() and deliver()");
+    }
+    if (notifyTransport) throw new Error("A plugin registers one notify transport");
+    notifyTransport = transport;
+  }
+
+  function deliverNotification(
+    message: Extract<PluginProcessRequest, { type: "notify.deliver" | "notify.devices" }>,
+  ): void {
+    void (async () => {
+      if (!notifyTransport) throw new Error("Plugin has no notify transport");
+      if (message.type === "notify.devices") return await notifyTransport.devices();
+      return await notifyTransport.deliver(message.notification);
+    })().then(
+      (output) => send({ type: "result", requestId: message.requestId, output }),
+      (error) => send({ type: "error", requestId: message.requestId, error: describeError(error) }),
+    );
+  }
+
   function registerUsageSource(source: UsageSourceRegistration): void {
     const id = source.id.trim();
     if (
@@ -167,7 +209,9 @@ export function createPluginWorker(options: {
       (source.fallbackFor !== undefined &&
         (!Array.isArray(source.fallbackFor) ||
           !source.fallbackFor.every((sourceId) => typeof sourceId === "string" && sourceId))) ||
-      (source.refresh !== undefined && source.refresh !== "automatic" && source.refresh !== "manual")
+      (source.refresh !== undefined &&
+        source.refresh !== "automatic" &&
+        source.refresh !== "manual")
     ) {
       throw new Error(`Invalid usage source: ${source.id}`);
     }
@@ -315,6 +359,8 @@ export function createPluginWorker(options: {
       registerSettings,
       on: hooks.on,
       before: hooks.before,
+      notify,
+      registerNotifyTransport,
     });
     if (typeof contributedCleanup !== "function") {
       throw new Error("Plugin contribution must return a cleanup function");
@@ -341,6 +387,7 @@ export function createPluginWorker(options: {
         .sort((left, right) => left.id.localeCompare(right.id))
         .map(providerMetadata),
       usageSources: usageSourceMetadata,
+      ...(notifyTransport ? { notifyTransport: true } : {}),
     });
   }
 
@@ -351,6 +398,10 @@ export function createPluginWorker(options: {
       ?.dispose()
       .catch((error) => console.error("Plugin API cleanup failed", error));
     hooks.close();
+    for (const resolve of pendingNotifications.values()) {
+      resolve({ kind: "failed", message: "Plugin is stopping" });
+    }
+    pendingNotifications.clear();
     for (const pending of pendingProviderConnections.values()) pending.tombstoned = true;
     const currentCleanup = cleanup;
     cleanup = null;
@@ -389,7 +440,9 @@ export function createPluginWorker(options: {
       message.type === "provider.status" ||
       message.type === "provider.catalog_key" ||
       message.type === "usage.fetch" ||
-      message.type === "usage.discover"
+      message.type === "usage.discover" ||
+      message.type === "notify.deliver" ||
+      message.type === "notify.devices"
     ) {
       send({ type: "error", requestId: message.requestId, error: "Plugin is stopping" });
     } else if (message.type === "provider.connect") {
@@ -408,6 +461,22 @@ export function createPluginWorker(options: {
     } else if (message.type === "provider.close") {
       send({ type: "provider.closed", connectionId: message.connectionId });
     }
+  }
+
+  /** The notifier's answer to `notify`, and requests to the plugin's notify transport. */
+  function handleNotifyMessage(
+    message: PluginProcessRequest,
+  ): message is Extract<PluginProcessRequest, { type: `notify.${string}` }> {
+    if (message.type === "notify.result") {
+      const resolve = pendingNotifications.get(message.requestId);
+      pendingNotifications.delete(message.requestId);
+      resolve?.(message.outcome);
+      return true;
+    }
+    if (message.type !== "notify.deliver" && message.type !== "notify.devices") return false;
+    if (stopping) rejectWhileStopping(message);
+    else deliverNotification(message);
+    return true;
   }
 
   function handleMessage(rawMessage: unknown): void {
@@ -447,6 +516,7 @@ export function createPluginWorker(options: {
       void shutdown();
       return;
     }
+    if (handleNotifyMessage(message)) return;
     if (stopping) {
       rejectWhileStopping(message);
       return;

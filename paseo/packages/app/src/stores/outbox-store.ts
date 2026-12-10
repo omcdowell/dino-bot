@@ -1,4 +1,3 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { create } from "zustand";
 import { z } from "zod";
 import type {
@@ -8,6 +7,7 @@ import type {
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata, ComposerAttachment } from "@/attachments/types";
 import { retainAttachmentForGarbageCollection } from "@/attachments/gc-retention";
+import { createDeviceBlobStorage } from "@/runtime/phone-store";
 
 /**
  * Saved outbox: every message the user sends to an agent is written here first, before the
@@ -160,11 +160,13 @@ interface OutboxBackingStorage {
   setItem: (key: string, value: string) => Promise<void>;
 }
 
-let backingStorage: OutboxBackingStorage = AsyncStorage;
+// R10: phone.sqlite (or AsyncStorage when the phone store is rolled back; runtime/phone-store).
+let backingStorage: OutboxBackingStorage = createDeviceBlobStorage(OUTBOX_STORAGE_KEY);
 let writeChain: Promise<void> = Promise.resolve();
 let hydration: Promise<void> | null = null;
 const attachmentReleases = new Map<string, Array<() => void>>();
 const listeners = new Set<() => void>();
+const unsaved = new Set<string>();
 
 /** Tests only. */
 export function setOutboxBackingStorageForTests(storage: OutboxBackingStorage): void {
@@ -173,6 +175,7 @@ export function setOutboxBackingStorageForTests(storage: OutboxBackingStorage): 
   hydration = null;
   for (const releases of attachmentReleases.values()) for (const release of releases) release();
   attachmentReleases.clear();
+  unsaved.clear();
   useOutboxStore.setState({ hydrated: false, records: [], editRequest: null });
 }
 
@@ -275,7 +278,27 @@ export function addOutboxRecord(
     state: "outbox",
   };
   retainImages(record);
-  return commit([...useOutboxStore.getState().records, record]).then(() => record);
+  // PL1: shown at once, but the sender skips it until it is on disk. If the save fails the record
+  // is taken back out and this rejects: the message was not sent, so the composer keeps the text
+  // (a message both sent and left in the composer is glued onto the next one).
+  unsaved.add(record.clientMessageId);
+  return commit([...useOutboxStore.getState().records, record]).then(
+    () => {
+      unsaved.delete(record.clientMessageId);
+      for (const listener of listeners) listener();
+      return record;
+    },
+    async (error: unknown) => {
+      unsaved.delete(record.clientMessageId);
+      await removeOutboxRecord(record.clientMessageId).catch(() => undefined);
+      throw error;
+    },
+  );
+}
+
+/** A new message whose first save has not finished: the sender must not send it yet. */
+export function isOutboxRecordUnsaved(clientMessageId: string): boolean {
+  return unsaved.has(clientMessageId);
 }
 
 export function updateOutboxRecord(

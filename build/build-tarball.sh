@@ -370,6 +370,16 @@ done
 if [ "${PRUNE:-1}" = 1 ]; then
   say "$(node "$HERE/build/prune-stage.mjs" "$STAGE")"
 fi
+# The bots plugin compiled here, once (R2): the daemon then starts it without TypeScript or
+# esbuild, which move to the compiler pack below. PREBUILD_PLUGINS=0 skips (the daemon compiles).
+if [ "${PREBUILD_PLUGINS:-1}" = 1 ]; then
+  say "$(node "$HERE/build/prebuild-plugin.mjs" "$DAEMON_DIR" "$STAGE/bots")"
+fi
+# The web UI once, as .br (R2; the daemon decompresses for a client without brotli).
+WEB_UI_DIR="$STAGE/daemon/node_modules/@getpaseo/server/dist/server/web-ui"
+if [ "${WEB_UI_BR_ONLY:-1}" = 1 ] && [ -d "$WEB_UI_DIR" ]; then
+  say "$(node "$HERE/build/web-ui-br-only.mjs" "$WEB_UI_DIR")"
+fi
 # Default: the official Node binary ships byte-identical to nodejs.org's (it carries its symbol
 # table, ~18 MB, ~4 MB compressed). STRIP_NODE=1 strips it on Linux when this host can (native
 # builds; a Mac binary would lose its code signature, so never there).
@@ -383,6 +393,8 @@ fi
 say "installer $HERE"
 mkdir -p "$STAGE/installer"
 cp -a "$HERE/lib" "$STAGE/installer/"
+# The vendored signature checker must be what its pins make; its bundled packages' licences go beside it.
+"$HERE/build/vendor-sigstore.sh" --check --licences "$STAGE/installer/lib/vendor/sigstore-LICENCES.txt"
 cp "$HERE/LICENSE" "$HERE/NOTICE" "$STAGE/"
 cp "$HERE/LICENSE" "$HERE/NOTICE" "$STAGE/installer/"
 mkdir -p "$STAGE/licences"
@@ -427,6 +439,13 @@ cat >"$STAGE/MANIFEST.json" <<EOF
 }
 EOF
 
+# Packs (R2/R4, lib/packs.json): pi, the plugin compiler, voice and HEIC leave the core tarball as
+# their own files, fetched when first needed; MANIFEST.json gets their checksums.
+# CORE_PACKS / build/sources.json corePacks keep packs in core (CORE_PACKS=all: the earlier layout).
+rm -f "${OUT:?}/${NAME:?}"-pack-*.tar.zst "${OUT:?}/${NAME:?}"-pack-*.tar.zst.sha256
+node "$HERE/build/split-packs.mjs" "$STAGE" "$OUT" | while read -r l; do say "$l"; done
+[ -f "$STAGE/MANIFEST.json" ] && grep -q '"corePacks"' "$STAGE/MANIFEST.json" || { echo "splitting packs failed" >&2; exit 1; }
+
 # Two archives of the same tree: .tar.zst (zstd -19 --long=27, ~40% smaller than gzip and faster to
 # unpack; install.sh uses it when the computer has zstd, `dinobot update` always can, through the
 # bundled Node's zlib) and .tar.gz (every computer). The 128 MB window (--long=27) is the largest a
@@ -451,3 +470,4 @@ if [ "${ZSTD:-1}" = 1 ]; then
 fi
 rm -rf "$STAGE"
 say "done: $(du -h "$TAR" | cut -f1) $TAR$([ -f "$ZTAR" ] && echo ", $(du -h "$ZTAR" | cut -f1) $ZTAR")"
+for p in "$OUT/$NAME"-pack-*.tar.zst; do [ -f "$p" ] && say "pack: $(du -h "$p" | cut -f1) $p"; done; true

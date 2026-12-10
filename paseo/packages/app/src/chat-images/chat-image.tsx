@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Image, Platform, Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 import { useTranslation } from "react-i18next";
-import { ArrowDown } from "lucide-react-native";
+import ArrowDown from "lucide-react-native/icons/arrow-down";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { ChatImageReference } from "@/types/stream";
 import type { AttachmentMetadata } from "@/attachments/types";

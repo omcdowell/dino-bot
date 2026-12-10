@@ -1,5 +1,5 @@
 import { View } from "react-native";
-import { Settings } from "lucide-react-native";
+import Settings from "lucide-react-native/icons/settings";
 import { withUnistyles } from "react-native-unistyles";
 import { DropdownMenu, DropdownMenuContent } from "@/components/ui/dropdown-menu";
 import { extraMutedIconColorMapping } from "@/components/ui/icon-button-chrome";

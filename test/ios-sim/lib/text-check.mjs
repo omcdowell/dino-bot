@@ -1,0 +1,118 @@
+// "Text wider than its box": finds text that is clipped, cut off, or wider than its container on a
+// simulator screen. Two sources, both from the same moment:
+//   - the accessibility hierarchy (`maestro hierarchy`): every element's frame and its full text;
+//   - Apple Vision OCR of the screenshot (ocr.swift): the text actually drawn, and where.
+// Kinds:
+//   wider      a text element's frame sticks out of its parent's frame, or the drawn text sticks
+//              out past the element's trailing edge (margin WIDER)
+//   offscreen  a text element is cut by the left or right screen edge
+//   clipped    the drawn text stops before the element's text ends, at the element's edge, with no
+//              ellipsis (glyphs cut by a box)
+//   truncated  the drawn text ends in an ellipsis before the element's text ends (numberOfLines)
+// Coordinates are normalised to fractions of the screen so points and pixels never mix.
+// `allow` entries ({ kind?, id?, text?, reason }) waive a finding: id and text are regex sources.
+
+const EDGE = 0.006; // ~2.5 pt on a 390 pt wide screen
+// "wider" margin. Vision's line boxes take in an icon drawn just before the text (copy, spinner)
+// and pad a few points, and row frames overhang their parents by a little padding: first-run noise.
+// Text that overflows sticks out at its trailing (right) edge, by more than this.
+const WIDER = 0.02; // ~8 pt
+
+export function parseBounds(b) {
+  if (!b) return null;
+  if (typeof b === "object" && "x" in b) return { x1: b.x, y1: b.y, x2: b.x + (b.width ?? b.w), y2: b.y + (b.height ?? b.h) };
+  const m = String(b).match(/\[(-?[\d.]+),(-?[\d.]+)\]\[(-?[\d.]+),(-?[\d.]+)\]/);
+  return m ? { x1: +m[1], y1: +m[2], x2: +m[3], y2: +m[4] } : null;
+}
+
+const textOf = (a) => String(a?.text || a?.accessibilityText || a?.value || "").trim();
+const norm = (s) => s.toLowerCase().replace(/[…]|\.\.\.$/g, "").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+
+/** Flattens a maestro hierarchy into [{ text, id, box (fractions), parentBox, depth }] */
+export function flatten(root) {
+  const all = [];
+  // The screen is the outermost frame (an element off the edge must not stretch it); a tree without
+  // one falls back to the widest frame inside.
+  let W = 0, H = 0;
+  (function size(n) {
+    const b = parseBounds(n?.attributes?.bounds);
+    if (b && b.x2 > 0 && b.y2 > 0) { W = Math.max(W, b.x2); H = Math.max(H, b.y2); return; }
+    for (const c of n?.children ?? []) size(c);
+  })(root);
+  if (!W || !H) return { nodes: [], W, H };
+  const f = (b) => b && { x1: b.x1 / W, y1: b.y1 / H, x2: b.x2 / W, y2: b.y2 / H };
+  (function walk(n, parentBox, depth) {
+    const a = n?.attributes ?? {};
+    const b = f(parseBounds(a.bounds));
+    const has = b && b.x2 > b.x1 && b.y2 > b.y1;
+    const text = textOf(a);
+    if (has && text) all.push({ text, id: a["resource-id"] || "", box: b, parentBox, depth });
+    // A parent that is the whole screen tells nothing; keep the nearest smaller one.
+    const next = has && (b.x2 - b.x1 < 0.999 || b.y2 - b.y1 < 0.999) ? b : parentBox;
+    for (const c of n?.children ?? []) walk(c, next, depth + 1);
+  })(root, null, 0);
+  return { nodes: all, W, H };
+}
+
+function allowed(allow, issue) {
+  return (allow ?? []).find(
+    (r) => (!r.kind || r.kind === issue.kind) && (!r.id || new RegExp(r.id).test(issue.id)) && (!r.text || new RegExp(r.text).test(issue.text)),
+  );
+}
+
+/**
+ * @param {{ hierarchy: object, ocr?: { lines: { text: string, confidence: number, box: {x:number,y:number,w:number,h:number} }[] }, allow?: object[] }} input
+ * @returns {{ issues: object[], waived: object[], nodes: number, ocrLines: number }}
+ */
+export function checkText({ hierarchy, ocr, allow }) {
+  const { nodes } = flatten(hierarchy);
+  const found = [];
+  const add = (kind, node, detail) => found.push({ kind, id: node.id, text: node.text.slice(0, 120), detail });
+  const visible = (b) => b.y2 > 0 && b.y1 < 1 && b.x2 > 0 && b.x1 < 1;
+
+  for (const n of nodes) {
+    if (!visible(n.box)) continue;
+    if ((n.box.x1 < -EDGE && n.box.x2 > 0) || (n.box.x2 > 1 + EDGE && n.box.x1 < 1)) add("offscreen", n, "cut by the screen edge");
+    const p = n.parentBox;
+    if (p && (n.box.x1 < p.x1 - WIDER || n.box.x2 > p.x2 + WIDER)) add("wider", n, `frame ${fmt(n.box)} outside its parent ${fmt(p)}`);
+  }
+
+  for (const line of ocr?.lines ?? []) {
+    if (line.confidence < 0.5) continue;
+    const raw = line.text.trim();
+    const t = norm(raw);
+    if (t.length < 4) continue;
+    const lb = { x1: line.box.x, y1: line.box.y, x2: line.box.x + line.box.w, y2: line.box.y + line.box.h };
+    const cy = (lb.y1 + lb.y2) / 2;
+    // The element that drew this line: overlaps vertically and its text contains the drawn text.
+    const owners = nodes
+      .filter((n) => cy >= n.box.y1 - EDGE && cy <= n.box.y2 + EDGE && lb.x2 > n.box.x1 && lb.x1 < n.box.x2 && norm(n.text).includes(t))
+      .sort((a, b) => b.depth - a.depth);
+    const n = owners[0];
+    if (!n) continue;
+    if (lb.x2 > n.box.x2 + WIDER) add("wider", n, `drawn text ${fmt(lb)} outside its frame ${fmt(n.box)}`);
+    const full = norm(n.text);
+    const ellipsis = /(…|\.\.\.)$/.test(raw);
+    // Text continues after what is drawn on the element's last drawn line (a line that ends where the box ends).
+    const atBottom = lb.y2 >= n.box.y2 - (lb.y2 - lb.y1) * 1.2;
+    const continues = full.length > t.length && full.endsWith(t) === false && full.indexOf(t) >= 0 && atBottom;
+    if (ellipsis && full.length > t.length && atBottom) add("truncated", n, `shows "${raw.slice(-40)}" of ${n.text.length} characters`);
+    else if (!ellipsis && continues && lb.x2 >= n.box.x2 - EDGE * 2) add("clipped", n, `drawn text stops at the frame edge: "${raw.slice(-40)}"`);
+  }
+
+  const seen = new Set();
+  const issues = [];
+  const waived = [];
+  for (const i of found) {
+    const key = `${i.kind}|${i.id}|${i.text}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const w = allowed(allow, i);
+    (w ? waived : issues).push(w ? { ...i, reason: w.reason } : i);
+  }
+  return { issues, waived, nodes: nodes.length, ocrLines: ocr?.lines?.length ?? 0 };
+}
+
+function fmt(b) {
+  return `[${b.x1.toFixed(3)},${b.y1.toFixed(3)}..${b.x2.toFixed(3)},${b.y2.toFixed(3)}]`;
+}

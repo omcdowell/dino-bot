@@ -3,6 +3,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { once } from "node:events";
+import { brotliCompressSync } from "node:zlib";
 import express from "express";
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import pino from "pino";
@@ -230,6 +231,39 @@ describe("daemon web UI route module", () => {
     expect(res.status).toBe(200);
     expect(res.headers["content-encoding"]).toBeUndefined();
     expect(res.body).toBe("console.log('uncompressed');");
+  });
+
+  test("serves a brotli-only release asset as brotli when accepted", async () => {
+    await writeFile(
+      path.join(distDir, "_expo", "static", "js", "web", "only-0123456789abcdef0.js.br"),
+      brotliCompressSync(Buffer.from("console.log('only br');")),
+    );
+    const app = createApp({ enabled: true, distDir, publicDir });
+
+    const res = await request(app, "GET", "/_expo/static/js/web/only-0123456789abcdef0.js", {
+      "accept-encoding": "gzip, br",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-type"]).toBe("application/javascript; charset=utf-8");
+    expect(res.headers["content-encoding"]).toBe("br");
+  });
+
+  test("decompresses a brotli-only release asset for a client without brotli", async () => {
+    await writeFile(
+      path.join(distDir, "_expo", "static", "js", "web", "only-0123456789abcdef0.js.br"),
+      brotliCompressSync(Buffer.from("console.log('only br');")),
+    );
+    const app = createApp({ enabled: true, distDir, publicDir });
+
+    const res = await request(app, "GET", "/_expo/static/js/web/only-0123456789abcdef0.js", {
+      "accept-encoding": "gzip",
+    });
+
+    expect(res.status).toBe(200);
+    expect(res.headers["content-encoding"]).toBeUndefined();
+    expect(res.headers["vary"]).toBe("Accept-Encoding");
+    expect(res.body).toBe("console.log('only br');");
   });
 
   test("does not catch /api/* paths", async () => {

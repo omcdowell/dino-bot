@@ -5,11 +5,13 @@ const withAndroidAsyncStorageSize = require("./plugins/with-android-async-storag
 const withAndroidProfileable = require("./plugins/with-android-profileable");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
 const withPasteInput = require("./plugins/with-paste-input");
+const withIosSceneLifecycle = require("./plugins/with-ios-scene-lifecycle");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
 const withIosDevSigning = require("./plugins/with-ios-dev-signing");
 const withFlavourSources = require("./plugins/with-flavour-sources");
 const { getNativeReleaseVersion } = require("./native-release-version");
 const { resolveFlavour, resolveEas, resolveShownVersion } = require("./release-flavour");
+const { resolveOta } = require("./ota-config");
 // Build flavour (release-flavour.js): "own" (the owner's build, default) or "public" (TestFlight).
 const flavour = resolveFlavour();
 const appVariant = process.env.APP_VARIANT ?? "production";
@@ -158,6 +160,7 @@ const pushConfig = {
     process.env.PASEO_APNS_ENVIRONMENT === "production" ? "production" : "development",
 };
 const nativeReleaseVersion = getNativeReleaseVersion(pkg.version);
+const ota = resolveOta(process.env, flavour.id);
 // Expo slug / owner / project id (release-flavour.js resolveEas): own = upstream's, as today;
 // public = @dino-bot/dino-bot with the id only from PASEO_EAS_PROJECT_ID (a TestFlight build with
 // Expo push and no id stops with an error rather than mint tokens under upstream's project).
@@ -181,6 +184,9 @@ export default {
     scheme: flavour.linkScheme,
     userInterfaceStyle: "automatic",
     newArchEnabled: true,
+    // Over-the-air JS updates from the user's daemon (ota-config.js); off without PASEO_OTA_CERT.
+    runtimeVersion: ota.runtimeVersion,
+    updates: ota.updates,
     ios: {
       // Dino app icon (2026-10-11): colour in light mode, mono line art in dark mode.
       icon: {
@@ -294,6 +300,8 @@ export default {
     plugins: [
       "expo-router",
       withPasteInput,
+      // UIScene lifecycle: required to launch when built with the iOS 27 SDK (Xcode 27).
+      withIosSceneLifecycle,
       withAndroidScroll,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,

@@ -22,6 +22,7 @@ type OptionalAgentSessionMethodName = {
 
 const OPTIONAL_AGENT_SESSION_METHOD_NAMES = [
   "steerActiveTurn",
+  "takesPromptRow",
   "listCommands",
   "setModel",
   "setThinkingOption",
@@ -86,6 +87,11 @@ class FakeSession implements AgentSession {
     this.recordedCalls.push("steerActiveTurn");
     this.steers.push({ prompt, options });
     return { status: "accepted" };
+  }
+
+  takesPromptRow(_clientMessageId: string): boolean {
+    this.recordedCalls.push("takesPromptRow");
+    return true;
   }
 
   subscribe(_callback: (event: AgentStreamEvent) => void) {
@@ -190,6 +196,7 @@ describe("wrapSessionProvider", () => {
     const wrapped = wrapSessionProvider("custom-claude", session);
 
     await wrapped.steerActiveTurn?.("follow-up", { expectedTurnId: "turn-1" });
+    expect(wrapped.takesPromptRow?.("follow-up-client")).toBe(true);
     await wrapped.listCommands?.();
     await wrapped.setModel?.("sonnet");
     await wrapped.setThinkingOption?.("high");
@@ -205,6 +212,7 @@ describe("wrapSessionProvider", () => {
     ]);
     expect(session.recordedCalls).toEqual([
       "steerActiveTurn",
+      "takesPromptRow",
       "listCommands",
       "setModel",
       "setThinkingOption",

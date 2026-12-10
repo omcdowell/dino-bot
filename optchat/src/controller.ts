@@ -16,10 +16,11 @@ import { liveCompactor, loadConfig, profilePath, rememberProfile, type ProfileCo
 import { allowedSkills, skillPolicy } from './skills.ts';
 import { TurnPrefix } from './cache.ts';
 import { parseFailure } from './provider-error.ts';
-import { asUser, boundedMessage, buildContext, previousExchange, RUN_BOUNDARY, textContent, typedText } from './transcript.ts';
+import { asUser, boundedMessage, buildContext, previousMessages, RUN_BOUNDARY, textContent, typedText } from './transcript.ts';
+import { turnView } from './turn-context.ts';
 import { Inbox } from './inbox.ts';
 import { pendingImport } from './import/job.ts';
-import { UsageLedger } from './usage.ts';
+import { UsageLedger, sharedLedger } from './usage.ts';
 import { mainTitle, TabTitle } from './title.ts';
 import { promptParts, Turns } from './turn.ts';
 
@@ -139,7 +140,7 @@ export class SessionController {
     const turns = await Turns.open(dir, `${name} · PID ${process.pid} · ${hostname()} · ${ctx.cwd}`, () => {
       config = loadConfig(dir);
       const sessionId = ctx.sessionManager.getSessionId();
-      usage = new UsageLedger(dir);
+      usage = new UsageLedger(dir, sharedLedger(ctx.cwd));
       usage.backfill(ctx.sessionManager.getEntries(), sessionId);
       liveChoice = liveCompactor(dir, config);
       const compress = createCompressor(
@@ -227,7 +228,9 @@ export class SessionController {
     this.view = undefined;
     this.runStarted = true;
     const config = this.active?.config;
-    this.previous = config?.previousExchange ? previousExchange(ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
+    // From the memory's log, as every engine takes it (previous-exchange.ts): right after a switch from Claude Code or
+    // Antigravity too, whose turns this session never saw.
+    this.previous = config?.previousExchange && this.active ? previousMessages(this.active.memory.root, ctx.sessionManager.getBranch(), config.previousExchangeKB * 1000) : [];
     this.pi.appendEntry(RUN_BOUNDARY, { state: 'start' });
   }
 
@@ -302,11 +305,12 @@ export class SessionController {
         if (a.turns.between()) this.status(ctx);
         ctx.ui.setWorkingMessage('Waiting for OptChat summaries…');
         try {
-          await a.memory.settle(ctx.signal);
+          // The turn context's view (turn-context.ts), captured before the new input is logged. pi waits for every
+          // summary (no time limit): its turn is the only thing that runs them.
+          this.view = (await turnView(a.memory, { signal: ctx.signal })).view;
         } finally {
           ctx.ui.setWorkingMessage();
         }
-        this.view = a.memory.render(); // Capture old history before logging the new input.
         this.flush();
       }
       return { messages: buildContext(event.messages, this.run, this.view, this.prompt, this.previous) };

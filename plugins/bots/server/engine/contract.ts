@@ -1,5 +1,5 @@
 /**
- * The engine contract under OptChat, version 0 (design: OE1; units U1-U3).
+ * The engine contract under OptChat, version 1 (design: OE1; units U1-U3). 1: caps.turnContext, the turn context.
  *
  * OptChat is the memory: the log, the view, compaction, the inbox journal and its receipts, the system prompt's text,
  * where cache marks go. An engine runs the model loop: it takes a message, runs a turn, reports what happened. This
@@ -8,15 +8,28 @@
  * Shapes follow the Agent Client Protocol where it has one (prompt, updates, cancel, permission, stop reasons), so an
  * ACP agent adapts thinly; what ACP has no word for (the view, cache marks, one-shot completions) is a capability.
  * No pi, Claude Code or Paseo type is imported here.
+ *
+ * Every new provider implements this contract (an EngineSession, its caps stated in shared/engines.ts) and joins the
+ * conformance suite, test/engine-contract.test.ts. pi is the one exception: OptChat runs inside pi's process, so pi
+ * stays on Paseo's own pi provider; the suite still checks that provider through test/pi-bench.ts against PI_CAPS.
  */
 
-export const ENGINE_CONTRACT_VERSION = 0;
+export const ENGINE_CONTRACT_VERSION = 1;
 
 /** What an engine can do: in shared/ beside the engine table (shared/engines.ts), which the app reads too. */
 import type { EngineCaps } from "../../shared/engine-caps";
 export type { EngineCaps };
 
-export type EnginePart = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string } | { type: "file"; path: string; name?: string };
+/**
+ * What every turn is given besides the tools: the memory's view, the standing instructions, the previous exchange, the
+ * message (engine/turn-context.ts, built in pi-optchat's API for pi and the daemon's engines alike). The memory side
+ * builds it from the memory, never from an engine's transcript; an engine only delivers it, in the form its
+ * caps.turnContext names. test/turn-context.test.ts checks that every engine's first turn after a completed exchange
+ * carries it, after a restart and an engine switch too.
+ */
+export type { TurnContext, TurnContextSource, PreviousExchange } from "./turn-context";
+
+export type EnginePart ={ type: "text"; text: string } | { type: "image"; data: string; mimeType: string } | { type: "file"; path: string; name?: string };
 
 /** A message for the engine. `id` is the inbox journal's: the ack and the turn name it, the log's receipt is it. */
 export interface EngineMessage {
@@ -62,7 +75,9 @@ export class EngineError extends Error implements EngineFailure {
 export interface EngineUsage {
   /** What it was spent on: a turn's model requests, or a compaction's. */
   kind: "turn" | "compaction";
+  /** Uncached input tokens: the cache reads are not in it (they are `cacheRead`). */
   input?: number;
+  /** Output tokens, thinking included. */
   output?: number;
   cacheRead?: number;
   cacheWrite?: number;
@@ -72,6 +87,16 @@ export interface EngineUsage {
   rateLimits?: Array<{ kind: string; percentUsed: number; resetsAt?: string }>;
   /** The engine's own figures, kept for its usage page. */
   raw?: unknown;
+}
+
+/**
+ * An engine's usage as the chat's ledger counts it (Claude Code's field names): the one mapping for turns and
+ * summaries. `input` is already uncached, so nothing is taken off it. (Until AU1 the cache reads were taken off,
+ * and agy showed 5.8K uncached for a real 293K.)
+ */
+export function ledgerTokens(u: EngineUsage): { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number } {
+  const n = (x: number | undefined) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0);
+  return { input_tokens: n(u.input), output_tokens: n(u.output), cache_read_input_tokens: n(u.cacheRead), cache_creation_input_tokens: n(u.cacheWrite) };
 }
 
 /**
@@ -140,6 +165,13 @@ export interface EngineSession {
   configure?(run: { model?: string; effort?: string }): Promise<void>;
   /** A one-shot completion on the engine's login, outside any turn (caps.complete): compaction summaries. */
   complete?(request: { system: string; prompt: string; model?: string; effort?: string; signal?: AbortSignal }): Promise<{ text: string; usage?: EngineUsage }>;
+  /**
+   * Idle-stop (engine/idle.ts): stops the engine's process while nothing is unfinished (no turn, no queued or
+   * undelivered message, no permission or background task waiting) and keeps the session open; the next `send` starts
+   * the process again on the same memory, with no event either way. -> true when no process of this session runs
+   * now; false when it is busy (asked again later). Absent: the engine is never stopped for idleness.
+   */
+  park?(): Promise<boolean>;
   on(listener: (event: EngineEvent) => void): () => void;
   close(): Promise<void>;
 }
@@ -147,6 +179,7 @@ export interface EngineSession {
 /** The weakest engine: what an unknown capability counts as. */
 export const NO_CAPS: EngineCaps = {
   context: "none",
+  turnContext: "none",
   systemPrompt: "engine",
   ack: "text",
   steer: "next-turn",
@@ -180,6 +213,7 @@ export function capsMismatch(session: EngineSession): string[] {
 export function blockers(caps: EngineCaps): string[] {
   const out: string[] = [];
   if (caps.context === "none") out.push("the engine keeps its own history: the memory's view cannot replace it");
+  if (caps.turnContext === "none") out.push("the engine cannot be given the turn context (the view, the previous exchange)");
   if (caps.hostTools === "none") out.push("the memory's tools (zoom, search_memory, date) cannot reach the model");
   return out;
 }

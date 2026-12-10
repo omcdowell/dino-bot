@@ -85,13 +85,14 @@ describe("cc provider: rewind", () => {
     // A message sent in this chat carries the token Paseo hands back on rewind.
     await conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: "t3", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "third" }] } } } as any);
     await tick();
-    const sent = events.find((e) => e.type === "timeline.item" && (e.item as any).id === "u-t3") as any;
-    assert.deepEqual(sent.item.revertToken, { turn: "t3" });
 
     // While that turn waits, rewinding is refused, as on pi.
     const busy = await request({ type: "session.revert", requestId: "rv0", sessionId: "s1", token: { turn: "t2" }, scope: "conversation" });
     assert.equal(busy.type, "request.failed");
     await request({ type: "session.interrupt", requestId: "int", sessionId: "s1" });
+    // Never taken, it is shown when stopped (its row goes in when the bot takes it, or gives it up).
+    const sent = events.find((e) => e.type === "timeline.item" && (e.item as any).id === "u-t3") as any;
+    assert.deepEqual(sent.item.revertToken, { turn: "t3" });
 
     const done = await request({ type: "session.revert", requestId: "rv1", sessionId: "s1", token: { turn: "t2" }, scope: "conversation" });
     assert.equal(done.type, "request.completed", JSON.stringify(done));

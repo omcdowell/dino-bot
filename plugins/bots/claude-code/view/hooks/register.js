@@ -1,5 +1,8 @@
 // OptChat for a DinoBot bot on Claude Code (UniiChat shape): every turn is
-//   [tools][OptChat system prompt][<chat>view</chat>][new message]; nothing else is carried over.
+//   [tools][OptChat system prompt][<chat>view</chat>][previous exchange][new message]; nothing else is carried over.
+// The turn context (view, previous exchange) is the daemon's (/view: the bots plugin's engine/turn-context.ts, built
+// from the memory's log as for every engine), never this session's transcript: a new session (a restart, a switch from
+// another engine) has it on its first prompt too.
 // After each turn the trigger mod (../trigger) calls $.session.compact(). This mod's session.compact hook
 // logs the turn's messages into the bot's OptChat memory (the bots plugin's engine, pi-optchat's Memory), waits until
 // they are summarised (the inbox mod runs the compactions on this session), and answers the compaction with the view.
@@ -56,7 +59,17 @@ async function systemPrompt($) {
 }
 
 const stripReminders = (s) => s.replace(/<system-reminder>[\s\S]*?<\/system-reminder>\s*/g, '').trim()
-const afterView = (t) => (t.startsWith('<chat>') ? t.slice(t.indexOf('</chat>') + 7).trim() : t)
+// The turn context put in front of a new session's first prompt (prompt.submit): exactly what was put there when this
+// mod did it, else the view and a <previous_exchange> block after it (a mod reloaded since).
+let shownPrefix = ''
+const afterView = (t) => {
+  if (shownPrefix && t.startsWith(shownPrefix)) return t.slice(shownPrefix.length).trim()
+  if (!t.startsWith('<chat>')) return t
+  let rest = t.slice(t.indexOf('</chat>') + 7).trimStart()
+  const end = rest.startsWith('<previous_exchange>') ? rest.indexOf('</previous_exchange>') : -1
+  if (end >= 0) rest = rest.slice(end + '</previous_exchange>'.length)
+  return rest.trim()
+}
 // Claude Code's own record of a slash command run in the session (the SDK runtime's `/compact` after each turn, see
 // server/cc/sdk-runtime.ts): its <command-name> row and the command's output. Bookkeeping, never the person's words:
 // not logged, not a previous exchange. Claude Code writes these rows itself, in this form, at the row's start.
@@ -83,11 +96,22 @@ function notificationEcho(text) {
 // SessionMessage[] -> OptChat log entries (kinds as pi-optchat: user, talk, tool, echo). Skipped: the messages the
 // last compaction handed back (view + previous exchange) and any an `auto` compaction mid-turn logged already. A call
 // and its result carry the call's id, name, input and result, for the engine's tool digest (the profile's setting).
-let carried = 0
+// `carried` is null until this process's first compaction. A session the SDK runtime resumed (DINOBOT_CC_RESUMED)
+// starts from another process's last compaction: its hand-back is told by its shape (the view, with the previous
+// exchange's requests after </chat>, then that exchange's answer), so the first compaction here does not log it again.
+let carried = null
+let resumed = false
 const loggedHandles = new Set()
+function carriedOf(all) {
+  if (!/^<chat>/.test(all[0]?.text || '')) return 0
+  if (carried !== null) return carried
+  if (!resumed) return 0
+  const answer = all[1]
+  return afterView(all[0].text) && answer?.role === 'assistant' && !answer.toolUses?.length && answer.text?.trim() ? 2 : 1
+}
 function toEntries(all) {
   const out = []
-  const messages = all.slice(carried && /^<chat>/.test(all[0]?.text || '') ? carried : 0).filter((m) => !(m.handle && loggedHandles.has(m.handle)))
+  const messages = all.slice(carriedOf(all)).filter((m) => !(m.handle && loggedHandles.has(m.handle)))
   const toolOf = new Map()
   for (const m of all) for (const u of m.toolUses ?? []) toolOf.set(u.tool_use_id, u.tool)
   for (const m of messages) {
@@ -109,23 +133,6 @@ function toEntries(all) {
     }
   }
   return out
-}
-
-// pi-optchat's previous exchange: the turn's requests and its final answer, in full, when the answer is plain text
-// after the last tool call and the whole exchange is within the limit.
-function previousExchange(all, limit) {
-  const messages = all.slice(carried && /^<chat>/.test(all[0]?.text || '') ? carried : 0)
-  const last = messages.findLastIndex((m) => m.role === 'assistant')
-  const answer = messages[last]
-  if (!answer || answer.toolUses?.length || !answer.text?.trim()) return null
-  const requests = messages
-    .slice(0, last)
-    .filter((m) => m.role === 'user' && !(m.toolResults || []).length)
-    .map((m) => afterView(stripReminders(m.text || '')))
-    .filter((t) => t && !notificationEcho(t) && !localCommand(t))
-  if (!requests.length) return null
-  const size = new TextEncoder().encode(requests.join('') + answer.text).length
-  return size <= limit ? { requests, answer: answer.text.trim() } : null
 }
 
 // Short descriptions for Claude Code's tools (its own run to about 11.7K characters); schemas unchanged.
@@ -342,9 +349,12 @@ export function register(on) {
     return /queued|command|mention|file|edited|selection/i.test(e.type || '') ? r : { text: null }
   })
 
-  // A new session's first prompt has no compaction before it: the view goes in front of it.
+  // A new session's first prompt has no compaction before it: the turn context (the view, then the previous exchange
+  // from the memory's log) goes in front of it, as text. An older daemon sends the view alone. A session the SDK
+  // runtime resumed (DINOBOT_CC_RESUMED) goes on from its last compaction, which holds the turn context already.
   on('prompt.submit', async ($, e, next) => {
     if (e.command) return next(e)
+    if (!viewShown && (await Promise.resolve($.env.get('DINOBOT_CC_RESUMED')).catch(() => '')) === '1') viewShown = true
     const inbox = e.origin && e.origin.kind === 'plugin' && e.origin.name === 'optchat-inbox'
     // 'sdk': a message the daemon's SDK runtime sent (server/cc/sdk-runtime.ts), as typed text is on the TUI.
     if (viewShown || (e.origin && e.origin.kind !== 'composer' && e.origin.kind !== 'sdk' && !inbox)) return next(e)
@@ -352,8 +362,10 @@ export function register(on) {
     try {
       const v = await engine($, 'GET', '/view?settle=20000')
       if (v.status === 200 && v.json.total > 0) {
-        await log($, { ev: 'first-prompt-view', bytes: v.json.bytes })
-        return next({ ...e, text: v.json.view + '\n\n' + e.text })
+        const context = typeof v.json.context === 'string' ? v.json.context : v.json.view
+        await log($, { ev: 'first-prompt-view', bytes: v.json.bytes, previousExchange: !!v.json.previous })
+        shownPrefix = context + '\n\n'
+        return next({ ...e, text: shownPrefix + e.text })
       }
     } catch (err) {
       await log($, { ev: 'first-prompt-view.error', err: String(err) })
@@ -434,6 +446,7 @@ export function register(on) {
     if (e.agentId) return next(e)
     if (e.trigger === 'precompute') return { skip: 'OptChat owns compaction' }
     viewShown = true
+    if (carried === null) resumed = (await Promise.resolve($.env.get('DINOBOT_CC_RESUMED')).catch(() => '')) === '1'
     try {
       // `auto` fires mid-turn (context full): log what the turn did so far, then hand back the fresh view and the
       // turn's own prompt, so the turn goes on from its summaries. The turn-end compaction skips what is logged here.
@@ -454,8 +467,9 @@ export function register(on) {
         $.ui.log('optchat: waiting for summaries (' + v.json.pending + ' pending)')
       }
       if (v.status !== 200) return { skip: 'OptChat summaries are not ready' }
-      const limit = v.json.previousExchange ? v.json.previousExchangeBytes : 0
-      const ex = limit && !midTurn ? previousExchange(e.messages, limit) : null
+      // The previous exchange from the memory's log, the turn just logged (the daemon's turn context; pi-optchat
+      // previous-exchange.ts): the same one every engine's next turn gets.
+      const ex = midTurn ? null : v.json.previous || null
       await log($, { ev: 'view', bytes: v.json.bytes, total: v.json.total, midTurn, previousExchange: !!ex })
       // The previous exchange goes after </chat>, so the view comes first.
       const messages =

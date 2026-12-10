@@ -1,10 +1,11 @@
 #!/bin/sh
 # Start a herdr worker (pi, or Claude Code) on a brief: one workspace per project, one tab per task.
 #
-#   sh launch.sh [--engine pi|cc] <name> <brief-file> <minutes> [cwd]
+#   sh launch.sh [--engine pi|cc|agy] <name> <brief-file> <minutes> [cwd]
 #
 # --engine (or WORKER_ENGINE): pi or cc, the interactive Claude Code TUI (`claude`, run by
-# herdr's claude kind). Everything else is the same for both: the brief, the first prompt, the
+# herdr's claude kind), or agy, the interactive Antigravity TUI (opt-in; see launch-agy.sh for its
+# AGY_WORKER_MODEL / AGY_WORKER_EFFORT; it shares the owner's Google AI quota with the Antigravity bots). Everything else is the same for both: the brief, the first prompt, the
 # bot-dm report, bot-worker add, the skill shortlist. cc only (see SKILL.md, "Claude Code workers"):
 #   CC_WORKER_CONFIG_DIR  CLAUDE_CONFIG_DIR for the worker (its own login and settings); empty: the
 #                 user's own Claude Code login. DINOBOT_CLAUDE_CONFIG_DIR, when set, comes first
@@ -48,7 +49,7 @@
 set -eu
 
 usage() {
-  echo "usage: launch.sh <name> <brief-file> <minutes> [cwd]   (first, optional: --engine pi|cc)" >&2
+  echo "usage: launch.sh <name> <brief-file> <minutes> [cwd]   (first, optional: --engine pi|cc|agy)" >&2
   exit 2
 }
 fail() {
@@ -62,7 +63,7 @@ if [ "${1:-}" = --engine ]; then
   ENGINE=$2
   shift 2
 fi
-case $ENGINE in '' | pi | cc) ;; *) echo "launch: engine must be pi or cc" >&2; exit 2 ;; esac
+case $ENGINE in '' | pi | cc | agy) ;; *) echo "launch: engine must be pi, cc or agy" >&2; exit 2 ;; esac
 [ $# -ge 3 ] && [ $# -le 4 ] || usage
 NAME=$1
 BRIEF=$2
@@ -78,7 +79,8 @@ BRIEF="$(cd "$(dirname "$BRIEF")" && pwd)/$(basename "$BRIEF")"
 CWD=$(cd "$CWD" && pwd)
 
 BOT=${BOT:-}
-if [ -z "$BOT" ] && [ -n "${PASEO_BOTS_ROOT:-}" ] && [ "$(dirname "$PWD")" = "${PASEO_BOTS_ROOT%/}" ]; then
+# Real paths (pwd -P): the old ~/bots is a symlink to DINOBOT_HOME/data/bots for one release.
+if [ -z "$BOT" ] && [ -n "${PASEO_BOTS_ROOT:-}" ] && [ -d "$PASEO_BOTS_ROOT" ] && [ "$(dirname "$(pwd -P)")" = "$(cd "$PASEO_BOTS_ROOT" && pwd -P)" ]; then
   BOT=$(basename "$PWD")
 fi
 # A bot's own folder holds its .optchat-profile marker (Claude Code bots have no PASEO_BOTS_ROOT in their shell).
@@ -97,6 +99,8 @@ MODEL=$(printf '%s\n' "$DEFAULTS" | sed -n 2p)
 SESSION_ID="$NAME-$(date +%Y%m%d-%H%M%S)"
 # Claude Code wants a UUID session id.
 [ "$ENGINE" != cc ] || SESSION_ID=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
+# agy picks its own conversation id; launch-agy.sh reads it from agy's log after the first prompt.
+[ "$ENGINE" != agy ] || SESSION_ID=
 
 # get <path.to.value>: reads herdr's JSON on stdin (node is always there; jq may not be).
 get() {
@@ -135,6 +139,8 @@ PANE=$(printf '%s' "$OUT" | get result.root_pane.pane_id)
 
 if [ "$ENGINE" = cc ]; then
   . "$(cd "$(dirname "$0")" && pwd)/launch-cc.sh"
+elif [ "$ENGINE" = agy ]; then
+  . "$(cd "$(dirname "$0")" && pwd)/launch-agy.sh"
 else
 # Same pi sign-ins as the bots (see PI_CODING_AGENT_DIR above): set in the pane's shell, which herdr
 # then types `pi ...` into (after the shell's own start-up files, so they cannot undo it).
@@ -181,7 +187,14 @@ SESSION_FILE=$(printf '%s' "$OUT" | get result.agent.agent_session.value)
 fi
 
 PROMPT="Read and carry out $BRIEF (about $MINUTES min). When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
-arrived() { [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ] && grep -qF "$BRIEF" "$SESSION_FILE"; }
+arrived() {
+  if [ "$ENGINE" = agy ]; then
+    # No session file to read: agy at work (herdr's status) means the prompt went in.
+    herdr agent get "$NAME" 2>/dev/null | grep -qE '"agent_status": *"(working|blocked)"'
+    return
+  fi
+  [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ] && grep -qF "$BRIEF" "$SESSION_FILE"
+}
 if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked --timeout 60000 >/dev/null; then
   # agent_prompt_stalled / timeout: the prompt may still have arrived (the session file is the
   # record). If not, the text can be sitting unsent in pi's input box (pi was still drawing its
@@ -195,15 +208,22 @@ if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked
   arrived || fail "first prompt not confirmed; check with: herdr agent read $NAME --source recent-unwrapped --lines 40"
 fi
 
+# agy: its conversation id (agy --conversation <id> resumes it); empty when its log did not name one.
+[ "$ENGINE" != agy ] || SESSION_ID=$(agy_conversation)
+[ "$ENGINE" != agy ] || [ -n "$SESSION_ID" ] || echo "launch: agy's conversation id not found in $AGY_LOG; this worker cannot be resumed by id" >&2
+
 # --session: the session file, so `bot-worker list` can tell a stall from it (herdr reports none for Claude Code).
-# --launch-id/--since: this launch (see above); --engine/--session-id: what a resume needs.
+# --launch-id/--since: this launch (see above); --engine/--session-id: what a resume needs;
+# --minutes: how long a Claude Code worker may wait on a background job before it counts as stalled.
 # An older bot-worker refuses the newer flags: the record still goes in with fewer of them.
 bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} \
-  --launch-id "$LAUNCH_ID" --since "$LAUNCH_SINCE" --engine "$ENGINE" --session-id "$SESSION_ID" >/dev/null 2>&1 ||
+  --launch-id "$LAUNCH_ID" --since "$LAUNCH_SINCE" --engine "$ENGINE" ${SESSION_ID:+--session-id "$SESSION_ID"} --minutes "$MINUTES" >/dev/null 2>&1 ||
+  bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} \
+  --launch-id "$LAUNCH_ID" --since "$LAUNCH_SINCE" --engine "$ENGINE" ${SESSION_ID:+--session-id "$SESSION_ID"} >/dev/null 2>&1 ||
   bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} >/dev/null 2>&1 ||
   bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" >/dev/null || echo "launch: bot-worker add failed; run it yourself: bot-worker add $NAME" >&2
 
-INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc,launch_id,since]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,launch_id,since,...(engine==="cc"?{engine,cc_dir:cc}:{})}))' \
-  "$NAME" "$BOT" "$PROJECT" "$WS" "$TAB" "$PANE" "$CWD" "$BRIEF" "$MINUTES" "$MODEL" "$SESSION_ID" "$SESSION_FILE" "$ENGINE" "${CCDIR:-}" "$LAUNCH_ID" "$LAUNCH_SINCE")
+INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc,launch_id,since,agy,effort]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,launch_id,since,...(engine==="cc"?{engine,cc_dir:cc}:engine==="agy"?{engine,agy_dir:agy,effort}:{})}))' \
+  "$NAME" "$BOT" "$PROJECT" "$WS" "$TAB" "$PANE" "$CWD" "$BRIEF" "$MINUTES" "$MODEL" "$SESSION_ID" "$SESSION_FILE" "$ENGINE" "${CCDIR:-}" "$LAUNCH_ID" "$LAUNCH_SINCE" "${AGYDIR:-}" "${EFFORT:-}")
 printf '%s\n' "$INFO" >"${BRIEF%.md}.launch.json"
 printf '%s\n' "$INFO"

@@ -4,6 +4,7 @@ import {
   refresh,
   type NetInfoState,
 } from "@react-native-community/netinfo";
+import { onlineManager } from "@tanstack/react-query";
 import { AppState } from "react-native";
 import { create } from "zustand";
 
@@ -132,6 +133,14 @@ export function startNetworkMonitor(hooks: NetworkMonitorHooks): () => void {
     if (change === "regained" || change === "path_changed") hooks.onReconnectNeeded(change);
   };
   const unsubscribe = addEventListener(handle);
+  // G12 (R10): TanStack's online state is the phone's network. Offline, fetches pause instead of
+  // failing and resume when the network is back. Unknown (no NetInfo answer yet) counts as online,
+  // as TanStack assumes.
+  onlineManager.setEventListener((setOnline) => {
+    const apply = (isConnected: boolean | null | undefined) => setOnline(isConnected !== false);
+    apply(useNetworkMonitorStore.getState().phone?.isConnected);
+    return useNetworkMonitorStore.subscribe((state) => apply(state.phone?.isConnected));
+  });
   // The NetInfo README: on iOS, re-fetch when the app returns to the foreground.
   const appState = AppState.addEventListener("change", (next) => {
     if (next === "active") void refresh().then(handle, () => undefined);

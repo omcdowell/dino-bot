@@ -265,6 +265,15 @@ Client session RPC waits default to 60s so slow relay or mobile networks do not 
 
 New session RPCs use dotted names with `.request` and `.response` suffixes, such as `checkout.forge.set_auto_merge.request` and `checkout.forge.set_auto_merge.response`. See [rpc-namespacing.md](rpc-namespacing.md) for the convention and migration rules for older flat RPC names.
 
+Every session message type has one row in `packages/server/src/server/protocol-registry.ts`: its handler group (inbound) or priority lane (outbound), the protocol version it arrived in, and the client capability it needs. The tables are typed over the wire unions, so a new type does not compile until it has a row. `Session` dispatches inbound messages through the table, and `lane-policy.ts` reads the declared lane. `protocol-registry.test.ts` (contract C1) checks that each group really handles its types and that captured floor-build messages still decode.
+
+**Resume cursors (`sync_cursors`).** A client that advertises `sync_cursors` (and sees `features.syncCursors`) keeps a cursor `{e, s}` per collection and sends them as hello `rs`. The daemon answers on the same socket with what changed since each cursor, not a fresh snapshot of everything:
+
+- `"heads"` (one row per agent) → `sync.heads`: a `delta` (upsert `heads`, delete `removed`) or, when it cannot (new daemon run, cursor older than the kept log, no cursor), a paged `snapshot` with a `reason`. Later pages come from `sync.pull.request` with `after: next`. Afterwards the socket gets live `sync.heads` deltas with `requestId: null`.
+- `"chat:<agentId>"` → a `fetch_agent_timeline_response` with `requestId: "sync:<agentId>"`: the rows after the cursor, or the tail with `reset: true`. Upsert rows by `seqStart`; a projected row can grow after it was sent.
+
+Store a cursor only after applying its answer. Each socket's sync state is a delivery operation of that socket, so it ends with the socket. The cursor maths is `packages/protocol/src/sync-cursor.ts`. `PASEO_SYNC_CURSORS=0` on the daemon turns the feature off for every client.
+
 **Notable session message types:**
 
 - `agent_update` — Agent state changed (status, title, labels)

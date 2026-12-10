@@ -1,15 +1,28 @@
 // QR2: the pairing code carries a one-use ticket (10 minutes, one device) and, during the
 // transition, the password too; `dinobot devices` lists and unpairs devices.
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { devices } from "../lib/cli.mjs";
 import { offerUrl, pairingCodeNote, pairingOffer, pairingQrMode } from "../lib/offer.mjs";
-// The daemon's own ticket code (TypeScript, type-stripped by Node): what `pair` mints with.
-import { mintPairingTicket, PairingTicketVerifier } from "../paseo/packages/server/src/server/pairing-tickets.ts";
+// The daemon's own ticket code (TypeScript, type-stripped by Node): what `pair` mints with. Its
+// relative imports name the built `.js` files; from the source they are the `.ts` beside them.
+const serverSrc = new URL("../paseo/packages/server/src/", import.meta.url).href;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier.startsWith(".") && specifier.endsWith(".js") && context.parentURL?.startsWith(serverSrc)) {
+      const ts = new URL(specifier.replace(/\.js$/, ".ts"), context.parentURL);
+      if (existsSync(fileURLToPath(ts))) return next(ts.href, context);
+    }
+    return next(specifier, context);
+  },
+});
+const { mintPairingTicket, PairingTicketVerifier } = await import("../paseo/packages/server/src/server/pairing-tickets.ts");
 
 const dirs = [];
 const tmp = () => {
@@ -30,7 +43,8 @@ describe("pairing code contents (QR2)", () => {
     assert.equal(pairingQrMode({}), "ticket");
     assert.equal(pairingQrMode({ DINOBOT_PAIRING_QR: "ticket+password" }), "ticket+password");
     assert.equal(pairingQrMode({ DINOBOT_PAIRING_QR: "ticket" }), "ticket");
-    assert.equal(pairingQrMode({ DINOBOT_PAIRING_QR: "nonsense" }), "ticket+password");
+    // R15: typed like every setting; a wrong value is ignored with a line, not read as the old mode.
+    assert.equal(pairingQrMode({ DINOBOT_PAIRING_QR: "nonsense" }), "ticket");
   });
 
   it("ticket+password override: a fresh ticket plus the password (apps without tickets still pair)", async () => {

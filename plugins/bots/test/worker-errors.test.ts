@@ -22,13 +22,14 @@ import {
   type LaunchRecord,
 } from "../server/workers";
 import { outstandingCount, stalledCount } from "../shared/workers-rpc";
-import type { StallError } from "../server/worker-errors";
+import type { SessionAnswer, StallError } from "../server/worker-errors";
 
 const T0 = Date.parse("2026-10-10T03:04:03.839Z");
 /** A reader's answer as an error (or null); "working" fails the test. */
-const asStop = async (answer: Promise<StallError | "working" | null>) => {
+const asStop = async (answer: Promise<SessionAnswer>) => {
   const value = await answer;
   assert.notEqual(value, "working");
+  assert.ok(value === null || !("background" in (value as object)));
   return value as StallError | null;
 };
 const iso = (ms: number) => new Date(ms).toISOString();

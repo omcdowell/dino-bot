@@ -1,4 +1,4 @@
-import { Gift } from "lucide-react-native";
+import Gift from "lucide-react-native/icons/gift";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { withUnistyles } from "react-native-unistyles";

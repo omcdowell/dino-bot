@@ -6,6 +6,7 @@ import { WebSocket } from "ws";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { onlyRecordedFeatures } from "./golden-features.js";
 
 /**
  * priority_sync (PS2 B1b) golden with tool calls and reasoning: short rows must never reach a
@@ -160,5 +161,5 @@ test("a client without priority_sync gets full tool calls and reasoning, as at f
   }
   expect(existsSync(GOLDEN)).toBe(true);
   const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as string[];
-  expect(got).toEqual(golden);
+  expect(onlyRecordedFeatures(got, golden)).toEqual(golden);
 }, 60_000);

@@ -1,0 +1,137 @@
+/**
+ * Is a Claude Code worker waiting on its own background task? (2026-12-04: stall-watch flagged busy
+ * workers.) While Claude Code waits for a background Bash (`run_in_background`, or a command moved to
+ * the background) to finish, herdr shows the agent `idle`/`done` and Claude Code's session record
+ * (`<config>/sessions/<pid>.json`) is not "busy" (measured on 2.1.334: status "shell"). The transcript
+ * is the source of truth:
+ *   - start: a main-thread `user` entry whose tool result carries `toolUseResult.backgroundTaskId`
+ *     (the Bash result "Command running in background with ID: <id>. Output is being written to: …");
+ *     the command is the `input.command` of the matching assistant `tool_use`;
+ *   - end: a `<task-notification>` naming the id (Claude Code writes one for completed, failed and
+ *     killed tasks: a `queue-operation` enqueue, a `queued_command` attachment, or a user prompt), or a
+ *     TaskStop/KillShell call for it.
+ * A background shell dies with the Claude Code process that started it, so a task counts only while
+ * that process lives: the session record must name a live pid that started at or before the task.
+ *
+ * Imports carry `.ts` extensions so bin/bot-worker.mjs can run this file with Node type stripping.
+ */
+import { readdir, readFile } from "node:fs/promises";
+import { basename, dirname, join } from "node:path";
+import { tailLines } from "./tail.ts";
+
+export type BackgroundTask = {
+  /** Claude Code's task id (`bfbw9518l`). */
+  id: string;
+  /** The command that started it, as given to Bash (may be empty when not found). */
+  command: string;
+  /** When the start was written (the tool result), ISO. */
+  startedAt: string;
+};
+
+/** Cap on how long a live background task keeps a worker "running", without launch minutes. */
+export const BG_CAP_DEFAULT_MIN = 30;
+const SESSION_TAIL_BYTES = 512 * 1024;
+const TASK_ID_RE = /<task-id>\s*([^<\s]+)\s*<\/task-id>/;
+const NOTIFY_RE = /^\s*(?:\[SYSTEM NOTIFICATION[^\n]*\n[\s\S]*?)?<task-notification>/;
+
+const notificationId = (text: unknown): string | null =>
+  typeof text === "string" && text.includes("<task-notification>") && NOTIFY_RE.test(text) ? (TASK_ID_RE.exec(text)?.[1] ?? null) : null;
+
+const textParts = (content: unknown): string[] =>
+  typeof content === "string" ? [content] : Array.isArray(content) ? content.map((p) => (p?.type === "text" && typeof p.text === "string" ? p.text : "")) : [];
+
+/** The last background task the transcript lines (oldest first) started and that has not ended, or null. */
+export function liveBackgroundTask(lines: readonly string[]): BackgroundTask | null {
+  const commands = new Map<string, string>();
+  const live = new Map<string, BackgroundTask>();
+  for (const line of lines) {
+    let entry: any;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (!entry || typeof entry !== "object") continue;
+    // ends
+    const ended =
+      (entry.type === "queue-operation" && notificationId(entry.content)) ||
+      (entry.type === "attachment" && notificationId(entry.attachment?.prompt)) ||
+      (entry.type === "user" && entry.isSidechain !== true && textParts(entry.message?.content).map(notificationId).find(Boolean)) ||
+      null;
+    if (ended) live.delete(ended);
+    if (entry.isSidechain === true || !entry.message) continue;
+    const content = Array.isArray(entry.message.content) ? entry.message.content : [];
+    if (entry.type === "assistant") {
+      for (const part of content) {
+        if (part?.type !== "tool_use") continue;
+        const input = part.input ?? {};
+        if ((part.name === "TaskStop" || part.name === "KillShell" || part.name === "KillBash") && typeof (input.task_id ?? input.shell_id) === "string") {
+          live.delete(input.task_id ?? input.shell_id);
+        } else if (typeof part.id === "string" && typeof input.command === "string") {
+          commands.set(part.id, input.command);
+        }
+      }
+    } else if (entry.type === "user") {
+      const id = entry.toolUseResult?.backgroundTaskId;
+      if (typeof id !== "string" || !id || typeof entry.timestamp !== "string" || Number.isNaN(Date.parse(entry.timestamp))) continue;
+      const toolId = content.find((p: any) => p?.type === "tool_result")?.tool_use_id;
+      live.delete(id);
+      live.set(id, { id, command: (typeof toolId === "string" && commands.get(toolId)) || "", startedAt: entry.timestamp });
+    }
+  }
+  return [...live.values()].at(-1) ?? null;
+}
+
+/**
+ * The running Claude Code process of this transcript (`<config>/projects/<slug>/<session id>.jsonl`):
+ * its `<config>/sessions/<pid>.json` record, when its pid is alive. Null otherwise.
+ */
+async function liveProcess(transcript: string): Promise<{ startedAt: number | null } | null> {
+  if (!transcript.endsWith(".jsonl") || basename(dirname(dirname(transcript))) !== "projects") return null;
+  const sessionId = basename(transcript, ".jsonl");
+  const dir = join(dirname(dirname(dirname(transcript))), "sessions");
+  const names = await readdir(dir).catch(() => [] as string[]);
+  for (const name of names) {
+    if (!/^\d+\.json$/.test(name)) continue;
+    let record: any;
+    try {
+      record = JSON.parse(await readFile(join(dir, name), "utf8"));
+    } catch {
+      continue;
+    }
+    if (record?.sessionId !== sessionId || !alive(record.pid)) continue;
+    return { startedAt: typeof record.startedAt === "number" ? record.startedAt : null };
+  }
+  return null;
+}
+
+function alive(pid: unknown): boolean {
+  if (typeof pid !== "number" || !Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/** The live background task of a Claude Code transcript, if its process still runs; else null. */
+export async function readLiveBackgroundTask(transcript: string): Promise<BackgroundTask | null> {
+  const task = liveBackgroundTask(await tailLines(transcript, SESSION_TAIL_BYTES));
+  if (!task) return null;
+  const proc = await liveProcess(transcript);
+  if (!proc) return null;
+  // A later process (claude --resume) did not inherit the earlier one's background shells.
+  if (proc.startedAt !== null && proc.startedAt > Date.parse(task.startedAt)) return null;
+  return task;
+}
+
+/** One line for the bot: the command with whitespace collapsed, clipped. */
+export function shortCommand(command: string, max = 120): string {
+  const one = command.replace(/\s+/g, " ").trim() || "(command unknown)";
+  return one.length > max ? `${one.slice(0, max - 1)}…` : one;
+}
+
+/** The stall-watch line for a background task past its cap. */
+export const backgroundStallText = (task: BackgroundTask, now: number) =>
+  `background job running ${Math.floor((now - Date.parse(task.startedAt)) / 60_000)} min: ${shortCommand(task.command)}`;

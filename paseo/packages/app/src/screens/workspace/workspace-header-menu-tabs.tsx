@@ -1,7 +1,8 @@
 import { useMemo, type ReactElement, type ReactNode } from "react";
 import { Image, Text, View } from "react-native";
 import { useTranslation } from "react-i18next";
-import { Check, GitBranch } from "lucide-react-native";
+import Check from "lucide-react-native/icons/check";
+import GitBranch from "lucide-react-native/icons/git-branch";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { DropdownMenuHint, DropdownMenuItem } from "@/components/ui/dropdown-menu";
 import { HostBadge } from "@/hosts/host-badge";

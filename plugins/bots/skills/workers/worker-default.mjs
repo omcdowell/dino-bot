@@ -1,12 +1,13 @@
 #!/usr/bin/env node
 // The engine and model a worker starts on when launch.sh is given none (no --engine, no WORKER_ENGINE/WORKER_MODEL).
-// Prints two lines: the engine (pi or cc) and the model (provider/model:thinking, or empty). Read at every launch,
+// Prints two lines: the engine (pi, cc or agy) and the model (provider/model:thinking, or empty). Read at every launch,
 // so a change applies to the next worker without restarting the bot.
 //
 // Engine, first that is set:
 //   1. WORKER_ENGINE                       this launch only (the bot's shell)
-//   2. <bot folder>/.bot.json workers.engine   this bot's default ("pi" or "cc"; the bot sets it when the user asks)
-//   3. <bots root>/.settings.json workerEngine  everyone's default (the app: Settings › Host › Agents › Workers)
+//   2. <bot folder>/.bot.json workers.engine   this bot's default ("pi", "cc" or "agy"; the bot sets it when the user asks)
+//   3. <bots root>/.settings.json workerEngine  everyone's default (the app: Settings › Host › Agents › Workers: pi, cc or agy)
+// agy (Antigravity) is opt-in: chosen in 1, 2 or 3, never the automatic choice (it shares the owner's Google AI quota).
 //   4. automatic: Claude Code when it is signed in (`claude auth status`, or a proxy in CC_WORKER_BASE_URL), else pi
 // Model: WORKER_MODEL, else .bot.json workers.model, else the host's worker model (settings models.workers, as
 // BOTS_WORKER_MODEL), else empty (the engine's own default).
@@ -26,9 +27,16 @@ const json = (path) => {
   }
 };
 const engineOf = (v) => (v === "pi" || v === "cc" ? v : "");
+/** Any set default may pick agy (opt-in); the automatic choice never does. */
+const ownEngineOf = (v) => (v === "agy" ? v : engineOf(v));
 const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : "");
 
-const root = env.PASEO_BOTS_ROOT || join(home, "bots");
+// The bots root from the plugin's resolver (server/data-root.mjs: DINOBOT_HOME/data/bots, or ~/bots before the
+// data migration). A copy of this skill outside the plugin has no resolver: then ~/bots, a symlink after the migration.
+const root = await import("../../server/data-root.mjs").then(
+  (m) => m.botsRoot(env),
+  () => env.PASEO_BOTS_ROOT || join(home, "bots"),
+);
 const settings = json(env.PASEO_BOTS_SETTINGS || join(root, ".settings.json"));
 const bot = env.BOT && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(env.BOT) ? json(join(root, env.BOT, ".bot.json")) : {};
 const own = bot.workers && typeof bot.workers === "object" ? bot.workers : {};
@@ -50,7 +58,7 @@ function claudeSignedIn() {
   }
 }
 
-const engine = engineOf(env.WORKER_ENGINE) || engineOf(own.engine) || engineOf(settings.workerEngine) || (claudeSignedIn() ? "cc" : "pi");
+const engine = ownEngineOf(env.WORKER_ENGINE) || ownEngineOf(own.engine) || ownEngineOf(settings.workerEngine) || (claudeSignedIn() ? "cc" : "pi");
 
 const pick = settings.models?.workers;
 const hostModel =
@@ -58,5 +66,7 @@ const hostModel =
 let model = str(env.WORKER_MODEL) || str(own.model) || hostModel;
 // A Claude Code model from setup (claude-code/<model>) means nothing to pi: a pi worker then runs on pi's own default.
 if (engine === "pi" && model.startsWith("claude-code/")) model = "";
+// agy takes only its own models (agy/<model>[:effort] or gemini-…); anything else: launch-agy.sh's default.
+if (engine === "agy" && !/^(agy\/|antigravity\/|gemini-)/.test(model)) model = "";
 
 process.stdout.write(`${engine}\n${model}\n`);

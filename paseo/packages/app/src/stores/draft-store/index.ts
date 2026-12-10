@@ -1,6 +1,5 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import type { AttachmentMetadata, WorkspaceFileComposerAttachment } from "@/attachments/types";
 import { appendWorkspaceFileAttachment } from "@/attachments/workspace-file";
 import {
@@ -43,6 +42,7 @@ import {
 } from "./migration";
 import { createDraftPersistStorage } from "./persistence";
 import { createValidatedPersistStorage } from "@/storage/validated-persist-storage";
+import { createDeviceBlobStorage } from "@/runtime/phone-store";
 
 export type { DraftInput, DraftLifecycleState } from "./state";
 
@@ -80,7 +80,8 @@ type DraftStore = DraftStoreState & DraftStoreRuntimeState & DraftStoreActions;
 
 let gcScheduled = false;
 const draftPersistStorage = createDraftPersistStorage(
-  createValidatedPersistStorage(AsyncStorage, PersistedDraftStoreSchema),
+  // R10: phone.sqlite (or AsyncStorage when the phone store is rolled back; runtime/phone-store).
+  createValidatedPersistStorage(createDeviceBlobStorage("paseo-drafts"), PersistedDraftStoreSchema),
 );
 
 export function flushDraftPersistStorage(): Promise<void> {

@@ -33,6 +33,8 @@ const tryPut = (p, text) => {
 function fakeInstall(extraEnv = {}) {
   const home = extraEnv.HOME ?? join(TMP, `h${++n}`);
   const env = { HOME: home, ...extraEnv };
+  // An install from before the data migration: bots in ~/bots (data-migrate's own test covers data/bots).
+  if (!extraEnv.PASEO_BOTS_ROOT) tryPut(join(home, "bots", "luna", "MEMORY.md"), "memories");
   const L = layout(env);
   put(join(L.app, "daemon", "bin", "paseo"), "#!/bin/sh\n");
   put(join(L.bin, PRODUCT_ID), "#!/bin/sh\n");

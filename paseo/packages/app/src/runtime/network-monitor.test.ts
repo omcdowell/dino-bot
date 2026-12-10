@@ -13,6 +13,7 @@ vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => undefined }) },
 }));
 
+import { onlineManager } from "@tanstack/react-query";
 import {
   detectNetworkChange,
   startNetworkMonitor,
@@ -79,6 +80,17 @@ describe("network monitor", () => {
       "path_changed",
     ]);
     expect(useNetworkMonitorStore.getState().lastOfflineAt).not.toBeNull();
+    stop();
+  });
+
+  it("pauses TanStack queries while the phone is offline (G12)", () => {
+    const stop = startNetworkMonitor({ onReconnectNeeded: () => undefined });
+    for (const listener of listeners) listener(wifi("192.168.1.2"));
+    expect(onlineManager.isOnline()).toBe(true);
+    for (const listener of listeners) listener(none);
+    expect(onlineManager.isOnline()).toBe(false);
+    for (const listener of listeners) listener(cellular);
+    expect(onlineManager.isOnline()).toBe(true);
     stop();
   });
 });

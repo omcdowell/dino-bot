@@ -5,6 +5,11 @@ import type { PluginCleanup } from "../contracts.js";
 import type { ProviderRegistration } from "./provider.js";
 import type { UsageSourceRegistration } from "./usage.js";
 import type { PluginLifecycleRegistration } from "./lifecycle.js";
+import type {
+  NotifyTransportRegistration,
+  PluginNotification,
+  PluginNotifyOutcome,
+} from "./notify.js";
 
 export interface PluginHandlerContext {
   paseo: PaseoApi;
@@ -46,6 +51,10 @@ export interface PluginServerContext extends PluginLifecycleRegistration {
    * Name: lowercase, `[a-z][a-z0-9._-]*`.
    */
   emit?(name: string, data: unknown): void;
+  /** Ask the daemon's one notifier to buzz the phone. Missing on hosts older than the notifier. */
+  notify?(notification: PluginNotification): Promise<PluginNotifyOutcome>;
+  /** Deliver the notifier's notifications to devices only this plugin holds (one per plugin). */
+  registerNotifyTransport?(transport: NotifyTransportRegistration): void;
 }
 
 export type PluginServerContribution = (server: PluginServerContext) => PluginCleanup;

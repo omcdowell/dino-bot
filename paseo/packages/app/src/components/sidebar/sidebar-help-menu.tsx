@@ -1,6 +1,8 @@
 import { useCallback, useState } from "react";
 import { Text, View } from "react-native";
-import { Activity, CircleHelp, Keyboard } from "lucide-react-native";
+import Activity from "lucide-react-native/icons/activity";
+import CircleHelp from "lucide-react-native/icons/circle-question-mark";
+import Keyboard from "lucide-react-native/icons/keyboard";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { DiscordIcon } from "@/components/icons/discord-icon";

@@ -34,20 +34,18 @@ import type { ComponentType, ReactNode } from "react";
 import type MarkdownIt from "markdown-it";
 import { type ASTNode, type RenderRules } from "react-native-markdown-display";
 import MaskedView from "@react-native-masked-view/masked-view";
-import {
-  Info,
-  XCircle,
-  ChevronRight,
-  Check,
-  CheckSquare,
-  CircleDot,
-  Copy,
-  Plus,
-  TriangleAlertIcon,
-  Scissors,
-  MicVocal,
-  FileSymlink,
-} from "lucide-react-native";
+import Info from "lucide-react-native/icons/info";
+import XCircle from "lucide-react-native/icons/circle-x";
+import ChevronRight from "lucide-react-native/icons/chevron-right";
+import Check from "lucide-react-native/icons/check";
+import CheckSquare from "lucide-react-native/icons/square-check-big";
+import CircleDot from "lucide-react-native/icons/circle-dot";
+import Copy from "lucide-react-native/icons/copy";
+import Plus from "lucide-react-native/icons/plus";
+import TriangleAlertIcon from "lucide-react-native/icons/triangle-alert";
+import Scissors from "lucide-react-native/icons/scissors";
+import MicVocal from "lucide-react-native/icons/mic-vocal";
+import FileSymlink from "lucide-react-native/icons/file-symlink";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { DeliveryTick, type DeliveryState } from "@/components/delivery-tick";
 import { ICON_SIZE, type Theme } from "@/styles/theme";

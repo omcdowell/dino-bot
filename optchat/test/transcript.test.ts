@@ -279,11 +279,12 @@ test('real Pi lifecycle retains one exchange across tool calls and resume, witho
     const afterSteering = captured.at(-1)!.messages;
     assert.deepEqual(
       afterSteering.map(m => m.role),
-      ['user', 'user', 'assistant', 'user'],
+      ['user', 'assistant', 'user'],
     );
-    assert.ok(textContent(afterSteering[0].content).endsWith('Task with constraints.'));
-    assert.equal(textContent(afterSteering[1].content), 'Also include tests.');
-    assert.equal(textContent(afterSteering[2].content), 'Answer to: Also include tests.');
+    // The exchange comes from the memory's log, the same for every engine: a steer that came after a reply in the
+    // log starts the exchange (the log keeps no run boundaries; the earlier request and its reply are in the view).
+    assert.ok(textContent(afterSteering[0].content).endsWith('Also include tests.'));
+    assert.equal(textContent(afterSteering[1].content), 'Answer to: Also include tests.');
     await active.prompt('Fail now.');
     assert.equal(active.messages.findLast(m => m.role === 'assistant')?.stopReason, 'error');
     await close();
@@ -292,16 +293,21 @@ test('real Pi lifecycle retains one exchange across tool calls and resume, witho
     const afterFailure = captured.at(-1)!.messages;
     assert.deepEqual(
       afterFailure.map(m => m.role),
-      ['user', 'assistant', 'user'],
+      ['user'],
+      'the immediately preceding exchange failed: none, never an older one',
     );
-    assert.ok(textContent(afterFailure[0].content).endsWith('Check constraints.'));
-    assert.equal(textContent(afterFailure[1].content), 'Answer to: Check constraints.');
     await close();
     const fresh = SessionManager.inMemory(dir);
     fresh.appendCustomEntry('optchat.profile', { name: 'fixture' });
     active = await open(fresh);
     await active.prompt('Fresh session.');
-    assert.equal(captured.at(-1)!.messages.length, 1, "a new session must not replay another session's exchange");
+    // The exchange is the memory's, not the session's: a new session (a restart, a switch from another engine) has it.
+    const afterNew = captured.at(-1)!.messages;
+    // Its requests are all those since the last answer: the failed one too, which never had one.
+    assert.deepEqual(afterNew.map(m => m.role), ['user', 'user', 'assistant', 'user'], 'a new session carries the logged exchange');
+    assert.ok(textContent(afterNew[0].content).endsWith('Fail now.'));
+    assert.equal(textContent(afterNew[1].content), 'Retry follow-up.');
+    assert.equal(textContent(afterNew[2].content), 'Answer to: Retry follow-up.');
     const main = join(dir, 'profiles', 'fixture', 'main');
     const log = readdirSync(main).flatMap(file => readFileSync(join(main, file), 'utf8').trim().split('\n'));
     assert.equal(log.length, 23, 'only actual requests, replies, one failure, one tool call and its result should be logged');

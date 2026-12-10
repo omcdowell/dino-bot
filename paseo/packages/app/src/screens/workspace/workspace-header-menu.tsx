@@ -1,6 +1,7 @@
 import React, { type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Copy, Ellipsis } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
 import { withUnistyles } from "react-native-unistyles";
 import {
   DropdownMenu,

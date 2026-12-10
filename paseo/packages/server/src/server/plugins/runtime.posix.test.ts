@@ -9,7 +9,10 @@ import type { ProviderEvent, ProviderRegistration } from "@getpaseo/plugin/serve
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AgentStreamEvent } from "../agent/agent-sdk-types.js";
 import { PluginAgentClientRegistry } from "../agent/plugin-provider.js";
-import { PluginRuntime } from "./runtime.js";
+import { PluginRuntime, resolvePluginHostMode } from "./runtime.js";
+import { createIsolatedPluginCompiler } from "./isolated-compiler.js";
+import { prebuildPlugin } from "./prebuild-cli.js";
+import { Notifier } from "../notifier/notifier.js";
 import type { PluginSessionSocket } from "./session-socket.js";
 
 const temporaryDirectories: string[] = [];
@@ -1939,4 +1942,142 @@ export default function contribute(server) {
   } finally {
     await runtime.stopAll();
   }
+});
+
+describe("PluginRuntime in-process host and notifier", () => {
+  const notifyingPlugin = `import { defineRpc } from "@getpaseo/plugin";
+import { z } from "zod";
+const ping = defineRpc({ name: "ping", input: z.string(), output: z.unknown() });
+const seen = defineRpc({ name: "seen", input: z.null(), output: z.unknown() });
+const delivered: unknown[] = [];
+export default function contribute(server) {
+  server.registerNotifyTransport({
+    devices: () => 1,
+    deliver: async (notification) => {
+      delivered.push(notification);
+      return 1;
+    },
+  });
+  server.handle(ping, (sender) =>
+    server.notify({ sender, urgency: "message", title: "From " + sender, body: "hello" }),
+  );
+  server.handle(seen, () => ({ delivered, pid: process.pid }));
+  return () => {};
+}`;
+
+  function countingCompiler() {
+    const compiler = createIsolatedPluginCompiler();
+    let calls = 0;
+    return {
+      calls: () => calls,
+      compiler: {
+        compile(entries: Parameters<typeof compiler.compile>[0]) {
+          calls += 1;
+          return compiler.compile(entries);
+        },
+        close: () => compiler.close(),
+      },
+    };
+  }
+
+  function forkPluginProcess() {
+    const loaderUrl = new URL("../../terminal/terminal-ts-loader.mjs", import.meta.url).href;
+    const setup = `import { register } from "node:module"; register(${JSON.stringify(loaderUrl)});`;
+    return fork(new URL("./plugin-process.ts", import.meta.url), [], {
+      execArgv: [
+        "--experimental-strip-types",
+        "--import",
+        `data:text/javascript,${encodeURIComponent(setup)}`,
+      ],
+      serialization: "advanced",
+      stdio: ["ignore", "pipe", "pipe", "ipc"],
+    });
+  }
+
+  it("runs a prebuilt plugin in the daemon's process without compiling, and relays notify", async () => {
+    const directory = await createPlugin("notifying", notifyingPlugin);
+    await prebuildPlugin(directory);
+    const counting = countingCompiler();
+    const runtime = createTestRuntime({
+      hostMode: "inprocess",
+      compiler: counting.compiler,
+      spawnChild: () => {
+        throw new Error("a prebuilt plugin must not spawn a child");
+      },
+    });
+    const notifier = new Notifier({ logger: pino({ level: "silent" }) });
+    runtime.bindNotifier(notifier);
+    try {
+      await runtime.startPlugin("notifying", directory);
+      expect(counting.calls()).toBe(0);
+      expect(notifier.transportIds()).toEqual(["plugin:notifying"]);
+      await expect(runtime.invoke("notifying", "ping", "rex")).resolves.toMatchObject({
+        kind: "sent",
+        sent: 1,
+      });
+      await expect(runtime.invoke("notifying", "ping", "rex")).resolves.toMatchObject({
+        kind: "rate_limited",
+      });
+      const seen = (await runtime.invoke("notifying", "seen", null)) as {
+        delivered: Array<{ source: string; sender: string }>;
+        pid: number;
+      };
+      expect(seen.pid).toBe(process.pid);
+      expect(seen.delivered).toEqual([
+        expect.objectContaining({ source: "notifying", sender: "rex", urgency: "message" }),
+      ]);
+    } finally {
+      await runtime.stopAll();
+    }
+    expect(notifier.transportIds()).toEqual([]);
+  });
+
+  it("compiles from source when a prebuilt build is stale", async () => {
+    const directory = await createPlugin("stale-build", notifyingPlugin);
+    await prebuildPlugin(directory);
+    await writeFile(path.join(directory, "index.server.ts"), `${notifyingPlugin}\n// edited\n`);
+    const counting = countingCompiler();
+    const runtime = createTestRuntime({
+      hostMode: "inprocess",
+      compiler: counting.compiler,
+      spawnChild: forkPluginProcess,
+    });
+    runtime.bindNotifier(new Notifier({ logger: pino({ level: "silent" }) }));
+    try {
+      await runtime.startPlugin("stale-build", directory);
+      expect(counting.calls()).toBe(1);
+      expect(pluginMessages(runtime, "stale-build")).toContain(
+        "[paseo] Prebuilt build ignored: index.server.ts changed since the build",
+      );
+    } finally {
+      await runtime.stopAll();
+    }
+  });
+
+  it("rollback PASEO_PLUGIN_HOST=child: ignores the prebuilt build and runs a child process", async () => {
+    expect(resolvePluginHostMode({ PASEO_PLUGIN_HOST: "child" })).toBe("child");
+    expect(resolvePluginHostMode({})).toBe("inprocess");
+    const directory = await createPlugin("rollback", notifyingPlugin);
+    await prebuildPlugin(directory);
+    const counting = countingCompiler();
+    const runtime = createTestRuntime({
+      hostMode: resolvePluginHostMode({ PASEO_PLUGIN_HOST: "child" }),
+      compiler: counting.compiler,
+      spawnChild: forkPluginProcess,
+    });
+    const notifier = new Notifier({ logger: pino({ level: "silent" }) });
+    runtime.bindNotifier(notifier);
+    try {
+      await runtime.startPlugin("rollback", directory);
+      expect(counting.calls()).toBe(1);
+      await expect(runtime.invoke("rollback", "ping", "rex")).resolves.toMatchObject({
+        kind: "sent",
+        sent: 1,
+      });
+      const seen = (await runtime.invoke("rollback", "seen", null)) as { pid: number };
+      expect(seen.pid).not.toBe(process.pid);
+    } finally {
+      await runtime.stopAll();
+    }
+  });
 });

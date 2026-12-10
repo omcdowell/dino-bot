@@ -1,0 +1,7 @@
+# Wait until a text (a regex) is no longer on screen. Run with -e TEXT=<regex> -e TIMEOUT=<ms>.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    notVisible:
+      text: ${TEXT}
+    timeout: ${TIMEOUT}

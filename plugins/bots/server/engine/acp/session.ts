@@ -6,9 +6,10 @@
  * instructions go in each session's `_meta` when the agent says it takes them (rules.systemPromptMeta), else first in
  * the prompt. The memory's tools reach the model as an MCP server named in each session (memory-mcp.ts).
  *
- * One agent process per engine session, started when first needed and again after it died or was stopped. Messages
- * queue: one turn at a time (steer "next-turn"). The model catalogue is read only when asked (models()), never at
- * start.
+ * One agent process per engine session, started when first needed and again after it died or was stopped. One turn
+ * at a time. A message sent while a turn runs joins it when the agent takes a prompt mid-turn (rules.steersIntoTurn:
+ * a second session/prompt to the turn's session; caps.steer "into-turn"), else it waits for the next turn. The model
+ * catalogue is read only when asked (models()), never at start.
  *
  * The turn and stop logic follows Paseo's ACP connection (packages/server/src/server/agent/providers/acp, commit
  * 8d87e400b, Apache-2.0): a turn the agent ends while background tools run stays open until they finish; a stop
@@ -21,6 +22,7 @@ import { EngineError, type EngineAccepted, type EngineEvent, type EngineFailureK
 import type { AcpMcpServer } from "./memory-mcp";
 import { RpcClosed, RpcError, startAgent, type AgentProcess } from "./rpc";
 import { acpCaps } from "../../../shared/engines";
+import { partsText, turnBlocks, type TurnContextSource } from "../turn-context";
 
 export const ACP_PROTOCOL_VERSION = 1;
 
@@ -50,6 +52,11 @@ export interface AcpRules {
   commandKind?(name: string): "command" | "skill";
   /** The `_meta` that gives a new session the bot's standing instructions; null: the agent takes none that way. */
   systemPromptMeta?(agentMeta: unknown, systemPrompt: string): Record<string, unknown> | null;
+  /**
+   * True: a session/prompt sent while the session's prompt runs steers that turn. The agent answers the earlier prompt
+   * at once (end_turn) and goes on under the new one, which ends when the turn does (agy). Else messages wait.
+   */
+  steersIntoTurn?: boolean;
 }
 
 export interface AcpModel {
@@ -96,11 +103,12 @@ export interface AcpOptions {
   cwd: string;
   env?: NodeJS.ProcessEnv;
   rules?: AcpRules;
-  /** The bot's standing instructions for each new session. */
-  systemPrompt?: () => string | Promise<string>;
-  /** The memory's view, first in each turn's prompt; framed by `frame` (default `<chat>…</chat>`). Empty: none. */
-  view?: () => string | Promise<string>;
-  frame?: (view: string) => string;
+  /**
+   * The turn context for each turn (engine/turn-context.ts): the standing instructions (in `_meta` when the agent takes
+   * them, else first in the prompt), then the view and the previous exchange, then the message. Asked once per turn,
+   * after the MCP servers and before session/new. None: the message alone.
+   */
+  context?: () => TurnContextSource | Promise<TurnContextSource>;
   /**
    * MCP servers for each session (the memory's tools): `http` says whether the agent takes HTTP ones. Asked at each
    * session/new, before the view: a server that starts lazily is started here (async), not by the view.
@@ -139,6 +147,13 @@ export interface AcpEngineSession extends EngineSession {
   commands(): AcpCommand[];
   /** The running agent's pid (tests), or null. */
   pid(): number | null;
+  /**
+   * The message into the running turn now (caps.steer "into-turn"), as `send` does when no message waits before it;
+   * null when no turn can take it (none runs, it is stopping or ending, or the message has an image): send it later.
+   */
+  steer(message: EngineMessage): Promise<EngineAccepted> | null;
+  /** Idle-stop (engine/idle.ts): stops the agent's process when no turn, message or permission is under way; the next send starts it again. */
+  park(): Promise<boolean>;
 }
 
 type ConfigOption = {
@@ -173,6 +188,8 @@ type Turn = {
   sessionId: string;
   agent: Agent;
   promptPending: boolean;
+  /** Prompts sent in this turn (the first, then each steer): only the latest one's answer ends the turn. */
+  prompts: number;
   /** The agent ended the prompt while tools still ran: the turn waits for them. */
   held: boolean;
   stopping: boolean;
@@ -236,7 +253,7 @@ export function modelPick(id: string, models: string[], levels: string[]): { mod
 export function acpSession(options: AcpOptions): AcpEngineSession {
   const t: AcpTimeouts = { ...ACP_TIMEOUTS, ...options.timeouts };
   const rules = options.rules ?? {};
-  const caps = acpCaps({ imageBlocks: options.imageBlocks, complete: !!options.complete });
+  const caps = acpCaps({ imageBlocks: options.imageBlocks, complete: !!options.complete, steer: rules.steersIntoTurn ? "into-turn" : "next-turn" });
   const listeners = new Set<(e: EngineEvent) => void>();
   const emit = (e: EngineEvent) => {
     for (const l of [...listeners]) l(e);
@@ -531,6 +548,7 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     sessionId,
     agent: ag,
     promptPending: false,
+    prompts: 0,
     held: false,
     stopping: false,
     replySettled: false,
@@ -648,22 +666,14 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     }
   };
 
-  const promptBlocks = async (ag: Agent, message: EngineMessage, systemPrompt: string, metaTaken: boolean) => {
-    const blocks: Array<Record<string, unknown>> = [];
-    if (systemPrompt && !metaTaken) blocks.push({ type: "text", text: `<instructions>\n${systemPrompt}\n</instructions>` });
-    const view = (await options.view?.()) ?? "";
-    if (view) blocks.push({ type: "text", text: (options.frame ?? ((v: string) => `<chat>\n${v}\n</chat>`))(view) });
-    const text = message.parts
-      .map((p) => (p.type === "text" ? p.text : p.type === "file" ? `[file: ${p.path}]` : ""))
-      .filter(Boolean)
-      .join("\n");
-    if (text) blocks.push({ type: "text", text });
-    // Agents may join the text blocks as they are (agy does): each block but the last ends in a blank line, so the
-    // instructions, the view and the message never run together.
-    const texts = blocks.filter((b) => b.type === "text");
-    for (const b of texts.slice(0, -1)) b.text = `${b.text as string}\n\n`;
+  const promptBlocks = (message: EngineMessage, ctx: TurnContextSource | null, metaTaken: boolean) => {
+    // The shared turn context (engine/turn-context.ts) as text blocks. Agents may join the blocks as they are (agy
+    // does): each but the last ends in a blank line, so the instructions, the view and the message never run together.
+    const texts = ctx
+      ? turnBlocks({ ...ctx, message: partsText(message.parts) }, { instructions: !metaTaken })
+      : [partsText(message.parts)].filter(Boolean);
+    const blocks: Array<Record<string, unknown>> = texts.map((text) => ({ type: "text", text }));
     for (const p of message.parts) if (p.type === "image") blocks.push({ type: "image", data: p.data, mimeType: p.mimeType });
-    void ag;
     return blocks;
   };
 
@@ -674,10 +684,10 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     if (!message.parts.some((p) => (p.type === "text" && p.text.trim()) || p.type === "file" || p.type === "image")) throw new EngineError("undelivered", "the message has nothing to send");
     const ag = await ensureAgent();
     if (hasImage && !ag.image) throw new EngineError("protocol", `${options.command} takes no images in a prompt`);
-    const systemPrompt = (await options.systemPrompt?.()) ?? "";
-    const meta = systemPrompt ? (rules.systemPromptMeta?.(ag.meta, systemPrompt) ?? null) : null;
     const mcp = (await options.mcpServers?.({ http: ag.http })) ?? [];
     mcpServerNames = mcp.map((s) => s.name);
+    const ctx = (await options.context?.()) ?? null;
+    const meta = ctx?.instructions ? (rules.systemPromptMeta?.(ag.meta, ctx.instructions) ?? null) : null;
     const dirs = ag.dirs ? [...new Set((options.directories?.(message) ?? []).filter((d) => isAbsolute(d)))] : [];
     let created: { sessionId: string; configOptions?: ConfigOption[] };
     try {
@@ -688,21 +698,35 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       const kind = failureKind(error);
       throw new EngineError(kind === "engine" ? "undelivered" : kind, `${options.command} did not open a session: ${(error as Error).message}`);
     }
-    const blocks = await promptBlocks(ag, message, systemPrompt, !!meta);
+    const blocks = promptBlocks(message, ctx, !!meta);
     if (closed || ag !== agent) throw new EngineError(closed ? "unavailable" : "undelivered", "the agent stopped before the message went");
     const tu = newTurn(ag, created.sessionId, message.id);
     turn = tu;
     tu.promptPending = true;
     const text = message.parts.flatMap((p) => (p.type === "text" ? [p.text] : [])).join("\n");
+    // The prompt is written before turn.start goes out: a message steered from a turn.start listener follows it.
+    const first = prompt(tu, blocks);
     emit({ type: "turn.start", turn: tu.id, message: message.id, text });
     q.resolve({ accepted: "turn", turn: tu.id });
+    await first;
+  };
+
+  /**
+   * One session/prompt of a turn: the first, or a steer. A prompt a later one superseded (the agent answers it at once
+   * when it is steered) ends nothing; the latest one's answer ends the turn.
+   */
+  const prompt = async (tu: Turn, blocks: Array<Record<string, unknown>>) => {
+    const seq = ++tu.prompts;
+    tu.promptPending = true;
     let response: { stopReason?: string; usage?: Record<string, unknown> } | null = null;
     let failed: unknown = null;
     try {
-      response = await ag.proc.rpc.request("session/prompt", { sessionId: tu.sessionId, prompt: blocks });
+      response = await tu.agent.proc.rpc.request("session/prompt", { sessionId: tu.sessionId, prompt: blocks });
     } catch (error) {
       failed = error;
     }
+    // Steered: the turn goes on under the later prompt (its usage, if any, is counted with that one's).
+    if (seq !== tu.prompts) return;
     tu.promptPending = false;
     if (tu.ended) return;
     if (response?.usage) {
@@ -734,6 +758,32 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     endTurn(tu, "done", undefined, stop === "end_turn" ? undefined : stop);
   };
 
+  /**
+   * A message into the running turn (caps.steer "into-turn"): a second session/prompt to its session, the message
+   * alone (the session has the view and the instructions already). Only while the turn's prompt is pending: a turn
+   * held for background tools, stopping or ended takes the message as the next turn.
+   */
+  const steerNow = (message: EngineMessage): Promise<EngineAccepted> | null => {
+    const tu = turn;
+    if (caps.steer !== "into-turn" || closed || !tu || tu.ended || tu.stopping || tu.held || !tu.promptPending) return null;
+    if (tu.agent !== agent || tu.agent.proc.rpc.closed) return null;
+    if (message.parts.some((p) => p.type === "image")) return null;
+    const text = message.parts
+      .map((p) => (p.type === "text" ? p.text : p.type === "file" ? `[file: ${p.path}]` : ""))
+      .filter(Boolean)
+      .join("\n");
+    if (!text.trim()) return null;
+    // What the model says after the message is a reply to it: a block of its own.
+    closeThinking(tu);
+    closeText(tu);
+    tu.lastMessage = "";
+    emit({ type: "turn.input", turn: tu.id, message: message.id, text });
+    const accepted = Promise.resolve<EngineAccepted>({ accepted: "into-turn", turn: tu.id });
+    sent.set(message.id, accepted);
+    void prompt(tu, [{ type: "text", text }]);
+    return accepted;
+  };
+
   const pump = async () => {
     if (pumping) return;
     pumping = true;
@@ -761,6 +811,12 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
 
   const session: AcpEngineSession = {
     caps,
+    steer(message) {
+      const again = sent.get(message.id);
+      if (again) return again;
+      if (options.known?.(message.id)) return null;
+      return steerNow(message);
+    },
     send(message) {
       const again = sent.get(message.id);
       if (again) return again;
@@ -770,6 +826,9 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
         sent.set(message.id, before);
         return before;
       }
+      // Into the running turn, unless messages wait before it (they go first, in order).
+      const steered = queue.length ? null : steerNow(message);
+      if (steered) return steered;
       const accepted = new Promise<EngineAccepted>((resolve, reject) => queue.push({ message, resolve, reject }));
       sent.set(message.id, accepted);
       void pump();
@@ -824,6 +883,14 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       agent = null;
       if (ag) await ag.proc.stop(t.killGraceMs);
       listeners.clear();
+    },
+    async park() {
+      if (closed || starting || turn || queue.length || pumping || permissions.size) return false;
+      const ag = agent;
+      if (!ag) return true;
+      // Each turn is a fresh agent session on the memory's view: nothing of the agent's own is lost.
+      await retire(ag);
+      return true;
     },
     async start() {
       await ensureAgent();

@@ -27,7 +27,7 @@ import type {
 } from "./rpc-types.js";
 
 const DEFAULT_PI_COMMAND: [string, ...string[]] = [
-  process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi",
+  process.env.PI_COMMAND ?? "pi",
 ];
 const DEFAULT_COMMANDS_RPC_NAME = "get_commands";
 

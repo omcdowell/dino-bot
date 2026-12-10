@@ -1,0 +1,9 @@
+# Open a deep link in the app and confirm iOS's "Open in “<app>”?" prompt when it shows (it does
+# for a link opened from outside the app: simctl openurl, a cold start). Run with -e URL=<link>.
+appId: ${APP_ID}
+---
+- openLink: ${URL}
+- tapOn:
+    text: "^Open$"
+    optional: true
+- waitForAnimationToEnd

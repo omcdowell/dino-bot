@@ -1,10 +1,6 @@
 import { describe, it, expect } from "vitest";
-import {
-  isLanguageSupported,
-  getSupportedExtensions,
-  getParserForFile,
-  getLanguageForFile,
-} from "../parsers.js";
+import { isLanguageSupported, getSupportedExtensions, getGrammarForFile } from "../parsers.js";
+import { getLanguageForFile } from "../codemirror.js";
 
 describe("isLanguageSupported", () => {
   it("returns true for supported file extensions", () => {
@@ -72,29 +68,34 @@ describe("getSupportedExtensions", () => {
   });
 });
 
-describe("getParserForFile", () => {
-  it("projects the parser retained by the editor language registry", () => {
+describe("getLanguageForFile", () => {
+  it("gives the editor a language for every highlighted extension, the same one each time", () => {
     for (const extension of getSupportedExtensions()) {
       const filename = `source.${extension}`;
-      expect(getParserForFile(filename)).toBe(getLanguageForFile(filename)?.parser);
+      const language = getLanguageForFile(filename);
+      expect(language, extension).not.toBeNull();
+      expect(getLanguageForFile(filename)).toBe(language);
     }
+    expect(getLanguageForFile("test.xyz")).toBeNull();
   });
+});
 
+describe("getGrammarForFile", () => {
   it("returns a parser for supported files", () => {
-    expect(getParserForFile("test.js")).not.toBeNull();
-    expect(getParserForFile("test.py")).not.toBeNull();
+    expect(getGrammarForFile("test.js")).not.toBeNull();
+    expect(getGrammarForFile("test.py")).not.toBeNull();
   });
 
   it("returns null for unsupported files", () => {
-    expect(getParserForFile("test.xyz")).toBeNull();
+    expect(getGrammarForFile("test.xyz")).toBeNull();
   });
 
   it("returns null for files without extension", () => {
-    expect(getParserForFile("noext")).toBeNull();
+    expect(getGrammarForFile("noext")).toBeNull();
   });
 
   it("is case-insensitive for extensions", () => {
-    expect(getParserForFile("test.JS")).not.toBeNull();
-    expect(getParserForFile("test.Py")).not.toBeNull();
+    expect(getGrammarForFile("test.JS")).not.toBeNull();
+    expect(getGrammarForFile("test.Py")).not.toBeNull();
   });
 });

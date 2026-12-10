@@ -1,5 +1,4 @@
 import { existsSync, readFileSync } from "node:fs";
-import path from "node:path";
 import { z } from "zod";
 import type pino from "pino";
 
@@ -12,6 +11,7 @@ import {
   type KeyPair,
 } from "@getpaseo/relay/e2ee";
 import { ensurePrivateFile, writePrivateFileAtomicSync } from "./private-files.js";
+import { secretFilePath } from "./secret-files.js";
 
 const KeyPairSchema = z.object({
   v: z.literal(2),
@@ -20,8 +20,6 @@ const KeyPairSchema = z.object({
 });
 
 type StoredKeyPair = z.infer<typeof KeyPairSchema>;
-
-const KEYPAIR_FILENAME = "daemon-keypair.json";
 
 export interface DaemonKeyPairBundle {
   keyPair: KeyPair;
@@ -33,7 +31,7 @@ export async function loadOrCreateDaemonKeyPair(
   logger?: pino.Logger,
 ): Promise<DaemonKeyPairBundle> {
   const log = logger?.child({ module: "daemon-keypair" });
-  const filePath = path.join(paseoHome, KEYPAIR_FILENAME);
+  const filePath = secretFilePath(paseoHome, "daemon-keypair.json");
 
   if (existsSync(filePath)) {
     try {

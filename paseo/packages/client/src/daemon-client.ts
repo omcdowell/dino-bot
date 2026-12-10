@@ -40,6 +40,7 @@ import {
 } from "@getpaseo/protocol/messages";
 import { validateWSOutboundMessage } from "@getpaseo/protocol/validation/ws-outbound";
 import { AgentPatchExpander } from "./agent-patches.js";
+import { UPLOAD_CHUNK_BYTES, UploadWindow, uploadStallTimeoutMs } from "./upload-window.js";
 import {
   CheckedJsonFrameDecoder,
   CompressionResetAckOpcode,
@@ -505,6 +506,12 @@ export interface DaemonClientConfig {
   suppressSendErrors?: boolean;
   /** checkedUplink: compress JSON frames to the daemon when it reads them (default true). */
   compressUplink?: boolean;
+  /** R11: false keeps the unacknowledged upload path even when the daemon offers `uploadAcks`. */
+  uploadAcks?: boolean;
+  /** R11: pins the verify ping deadline (3000 = before R11); default max(2 × sRTT, 1.5 s). */
+  verifyPingTimeoutMs?: number;
+  /** R11: false lets any frame end a verification race again (before R11, the 3.3 s stall). */
+  verifyByPong?: boolean;
   transportFactory?: DaemonTransportFactory;
   webSocketFactory?: WebSocketFactory;
   logger?: Logger;
@@ -565,6 +572,12 @@ export interface DaemonClientConfig {
    * Read it with priorityChatPage(). cursor = the last seq already cached: only the page after it.
    */
   priorityChat?: { agentId: string; cursor?: { epoch: string; seq: number } };
+  /**
+   * sync_cursors (R9): the stored cursor per collection ("heads", "chat:<agentId>"; null = none
+   * yet), read on every hello and sent as hello `rs`. Needs capabilities.sync_cursors = true. The
+   * daemon answers with sync.heads and fetch_agent_timeline_response (requestId "sync:<agentId>").
+   */
+  resumeCursors?: () => Record<string, { e: string; s: number } | null> | null;
 }
 
 export interface DaemonClientTrace {
@@ -721,6 +734,15 @@ export interface FileReadResult {
   modifiedAt: string;
   revision?: string;
 }
+export interface ClientHeartbeatParams {
+  deviceType: "web" | "mobile";
+  focusedAgentId: string | null;
+  focusedTerminalId?: string | null;
+  lastActivityAt: string;
+  appVisible: boolean;
+  appVisibilityChangedAt?: string;
+}
+
 export interface FileUploadInput {
   fileName: string;
   mimeType: string;
@@ -728,7 +750,12 @@ export interface FileUploadInput {
   modifiedAt?: string;
   requestId?: string;
   chunkSize?: number;
-  /** Bytes handed to the socket so far, after each chunk. */
+  /**
+   * R11: names this file across attempts (the outbox uses message id + photo id). With a daemon
+   * that has `uploadAcks`, a retry after a drop continues from the bytes the daemon already holds.
+   */
+  resumeKey?: string;
+  /** Bytes the daemon holds so far (acked), or handed to the socket with an older daemon. */
   onProgress?: (sentBytes: number, totalBytes: number) => void;
 }
 export type FileUploadResult = FileUploadResponse["payload"];
@@ -1348,6 +1375,16 @@ function imagePayloadBytes(options: SendMessageOptions | undefined): number {
   return bytes;
 }
 
+/** R11 adaptive verify deadline: max(2 × smoothed RTT, 1.5 s); 3 s before any RTT sample. */
+export const VERIFY_PING_MIN_MS = 1_500;
+export const VERIFY_PING_RTT_FACTOR = 2;
+const VERIFY_PING_DEFAULT_MS = 3_000;
+
+export function verifyPingTimeoutMs(smoothedRttMs: number | null): number {
+  if (smoothedRttMs === null) return VERIFY_PING_DEFAULT_MS;
+  return Math.max(VERIFY_PING_MIN_MS, Math.round(VERIFY_PING_RTT_FACTOR * smoothedRttMs));
+}
+
 /** Extra time a frame of this size may need to get through a slow uplink. */
 export function uplinkDrainAllowanceMs(bytes: number): number {
   if (bytes < LARGE_UPLINK_FRAME_BYTES) return 0;
@@ -1655,6 +1692,8 @@ export class DaemonClient {
   private runtimeMetrics: DaemonClientRuntimeMetrics | null = null;
   private pingProbe: PingProbe | null = null;
   private connectionVerification: DaemonTransport | null = null;
+  private lastHeartbeat: ClientHeartbeatParams | null = null;
+  private linkConstrained = false;
   private livenessHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private lastLivenessRttMs: number | null = null;
   private smoothedRttMs: number | null = null;
@@ -1904,7 +1943,11 @@ export class DaemonClient {
         transport.onMessage((data) => {
           if (this.transport !== transport) return;
           // Any frame on the current socket: it is alive, a second socket racing it is not needed.
-          this.raceOldAnswered();
+          // Not while a verification runs (R11, the 3.3 s stall): the downlink can stream while the
+          // uplink sits in retransmit backoff, so only the verify pong proves this socket then.
+          if (this.connectionVerification !== transport || this.config.verifyByPong === false) {
+            this.raceOldAnswered();
+          }
           this.handleTransportMessage(data);
         }),
       ];
@@ -2093,7 +2136,9 @@ export class DaemonClient {
     this.scheduleConnectionRace();
     // A session probe has its own deadline, independent of a heartbeat that the OS
     // may have suspended. A successful response also proves the session can serve RPCs.
-    void this.ping({ timeoutMs: 3_000 })
+    void this.ping({
+      timeoutMs: this.config.verifyPingTimeoutMs ?? verifyPingTimeoutMs(this.smoothedRttMs),
+    })
       .then(() => {
         // Answered both ways: a second socket racing this one is not needed.
         if (this.transport === transport) this.raceOldAnswered();
@@ -2641,14 +2686,8 @@ export class DaemonClient {
     }
   }
 
-  sendHeartbeat(params: {
-    deviceType: "web" | "mobile";
-    focusedAgentId: string | null;
-    focusedTerminalId?: string | null;
-    lastActivityAt: string;
-    appVisible: boolean;
-    appVisibilityChangedAt?: string;
-  }): void {
+  sendHeartbeat(params: ClientHeartbeatParams): void {
+    this.lastHeartbeat = params;
     this.sendSessionMessage({
       type: "client_heartbeat",
       deviceType: params.deviceType,
@@ -2657,7 +2696,24 @@ export class DaemonClient {
       lastActivityAt: params.lastActivityAt,
       appVisible: params.appVisible,
       appVisibilityChangedAt: params.appVisibilityChangedAt,
+      ...(this.linkConstrained ? { linkConstrained: true } : {}),
     });
+  }
+
+  /**
+   * R11 (G9): tells the daemon the link is constrained, so it serves the foreground lanes
+   * (P0–P3: control, the open chat, the directory) first and the rest only in idle time.
+   * Rides on the activity heartbeat; a change resends the last one at once.
+   */
+  setLinkConstrained(constrained: boolean): void {
+    if (this.linkConstrained === constrained) return;
+    this.linkConstrained = constrained;
+    if (!this.lastHeartbeat || this.connectionState.status !== "connected") return;
+    try {
+      this.sendHeartbeat(this.lastHeartbeat);
+    } catch {
+      // Disconnected: the next heartbeat carries it.
+    }
   }
 
   registerPushToken(token: string): void {
@@ -5812,6 +5868,13 @@ export class DaemonClient {
     }
     // The file frames bypass the send queue, so start only on an open connection.
     await this.whenConnected();
+    if (
+      this.lastServerInfoMessage?.features?.uploadAcks === true &&
+      this.config.uploadAcks !== false
+    ) {
+      return this.uploadFileWindowed(input, bytes);
+    }
+    // COMPAT(uploadAcks): added in v0.12, remove the unacknowledged path after 2027-06-04.
     const uploadTransport = this.transport;
     const resolvedRequestId = this.createRequestId(input.requestId);
     const modifiedAt = input.modifiedAt ?? new Date().toISOString();
@@ -5893,6 +5956,127 @@ export class DaemonClient {
     }
 
     return responsePromise;
+  }
+
+  /**
+   * R11 (L14): 16 KB chunks inside an acknowledged window, resuming from the offset the daemon
+   * holds. JSON frames sent meanwhile wait behind at most one window of photo bytes.
+   */
+  private async uploadFileWindowed(
+    input: FileUploadInput,
+    bytes: Uint8Array,
+  ): Promise<FileUploadResult> {
+    const uploadTransport = this.transport;
+    const requestId = this.createRequestId(input.requestId);
+    const modifiedAt = input.modifiedAt ?? new Date().toISOString();
+    const chunkSize = Math.min(input.chunkSize ?? UPLOAD_CHUNK_BYTES, UPLOAD_CHUNK_BYTES);
+    // Written from the ack and response callbacks, so kept in one object (no stale narrowing).
+    const state: {
+      flow: UploadWindow | null;
+      wake: (() => void) | null;
+      settled: boolean;
+    } = { flow: null, wake: null, settled: false };
+    const offAck = this.on("file.upload.ack", (message) => {
+      if (message.payload.requestId !== requestId) return;
+      if (!state.flow) state.flow = new UploadWindow(message.payload.offset);
+      else state.flow.onAck(message.payload.offset);
+      input.onProgress?.(state.flow.acked, bytes.byteLength);
+      state.wake?.();
+    });
+    const responsePromise = this.sendCorrelatedRequest({
+      requestId,
+      message: {
+        type: "file.upload.request",
+        fileName: input.fileName,
+        mimeType: input.mimeType,
+        size: bytes.byteLength,
+        modifiedAt,
+        requestId,
+        ack: true,
+        ...(input.resumeKey ? { resumeKey: input.resumeKey } : {}),
+      },
+      responseType: "file.upload.response",
+      // Progress is watched per ack below; this only bounds the whole upload.
+      timeout: DEFAULT_SESSION_RPC_TIMEOUT_MS + uplinkDrainAllowanceMs(bytes.byteLength),
+      options: { skipQueue: true },
+    });
+    const settle = (): undefined => {
+      state.settled = true;
+      state.wake?.();
+      return undefined;
+    };
+    void responsePromise.then(settle, settle);
+    const stallMs = uploadStallTimeoutMs(this.smoothedRttMs);
+    const waitForAck = async (): Promise<void> => {
+      let timer: ReturnType<typeof setTimeout> | null = null;
+      await new Promise<void>((resolve) => {
+        state.wake = resolve;
+        timer = setTimeout(resolve, Math.max(0, stallMs - (state.flow?.sinceLastAck() ?? 0)));
+      });
+      state.wake = null;
+      if (timer) clearTimeout(timer);
+      if (this.transport !== uploadTransport || this.connectionState.status !== "connected") {
+        throw new DaemonConnectionError("Connection changed during file upload");
+      }
+      if (!state.settled && (state.flow?.sinceLastAck() ?? 0) >= stallMs) {
+        throw new DaemonConnectionError(`File upload made no progress for ${stallMs} ms`);
+      }
+    };
+    const startedAt = performance.now();
+    try {
+      this.sendBinaryFrame(
+        encodeFileTransferFrame({
+          opcode: FileTransferOpcode.FileBegin,
+          requestId,
+          metadata: {
+            mime: input.mimeType,
+            size: bytes.byteLength,
+            encoding: "binary",
+            modifiedAt,
+            fileName: input.fileName,
+          },
+        }),
+      );
+      // The begin ack carries the offset to resume from.
+      while (!state.flow && !state.settled) {
+        await waitForAck();
+        if (!state.flow && performance.now() - startedAt >= stallMs) {
+          throw new DaemonConnectionError(`File upload was not acknowledged in ${stallMs} ms`);
+        }
+      }
+      const flow = state.flow;
+      if (state.settled || !flow) return await responsePromise;
+      let offset = flow.acked;
+      while (offset < bytes.byteLength) {
+        const end = Math.min(offset + chunkSize, bytes.byteLength);
+        while (!flow.canSend(end) && !state.settled) await waitForAck();
+        if (state.settled) return await responsePromise;
+        if (this.transport !== uploadTransport || this.connectionState.status !== "connected") {
+          throw new DaemonConnectionError("Connection changed during file upload");
+        }
+        this.sendBinaryFrame(
+          encodeFileTransferFrame({
+            opcode: FileTransferOpcode.FileChunk,
+            requestId,
+            payload: bytes.subarray(offset, end),
+          }),
+        );
+        flow.onSent(end);
+        offset = end;
+      }
+      this.sendBinaryFrame(
+        encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId }),
+      );
+      return await responsePromise;
+    } catch (error) {
+      this.rejectWaitersForRequestId(
+        requestId,
+        error instanceof Error ? error : new Error(String(error)),
+      );
+      throw error;
+    } finally {
+      offAck();
+    }
   }
 
   async requestDownloadToken(
@@ -6178,6 +6362,20 @@ export class DaemonClient {
       },
       responseType: "set_daemon_config_response",
     });
+  }
+
+  /**
+   * sync_cursors (R9/R10): ask for the collections since these cursors on the open socket (an
+   * app foreground, or the next page of a heads snapshot with `after`). The answers are the
+   * same sync.heads / fetch_agent_timeline_response("sync:<agentId>") messages the hello gets,
+   * carrying this requestId; read them with subscribeRawMessages.
+   */
+  sendSyncPull(request: {
+    requestId: string;
+    cursors: Record<string, { e: string; s: number } | null>;
+    after?: string;
+  }): void {
+    this.sendSessionMessage({ type: "sync.pull.request", ...request });
   }
 
   sendBrowserAutomationExecuteResponse(response: BrowserAutomationExecuteResponse): void {
@@ -7288,6 +7486,7 @@ export class DaemonClient {
         ...this.helloCapabilities(),
         ...(this.config.appVersion ? { appVersion: this.config.appVersion } : {}),
         ...(f ? { f } : {}),
+        ...this.helloResume(),
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to send hello message";
@@ -7915,6 +8114,13 @@ export class DaemonClient {
     this.handleParsedJson(parsedJson, bytes, startMs);
   }
 
+  /** sync_cursors (R9): hello `rs` from the caller's stored cursors. */
+  private helloResume(): { rs?: Record<string, { e: string; s: number } | null> } {
+    if (this.helloCapabilityMap()[CLIENT_CAPS.syncCursors] !== true) return {};
+    const rs = this.config.resumeCursors?.();
+    return rs && Object.keys(rs).length > 0 ? { rs } : {};
+  }
+
   /** Hello capabilities; compact_v2 also presents the hash of the feature map it holds (A1). */
   /** The full capability map (old daemons read only this; carrier daemons get it as cb + rest). */
   private helloCapabilityMap(): Record<string, unknown> {
@@ -7931,7 +8137,7 @@ export class DaemonClient {
   private handleParsedJson(rawJson: unknown, bytes: number, startMs: number): void {
     // compact_v2: back to the full shape before validation (inert unless the daemon marked it).
     const parsedJson = this.compactV2.decode(rawJson);
-    const parsed = validateWSOutboundMessage(parsedJson);
+    const parsed = validateWSOutboundMessage(parsedJson, bytes);
     if (!parsed.success) {
       const responseIdentity = extractCorrelatedResponseIdentity(parsedJson);
       const envelopeType =

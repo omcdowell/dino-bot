@@ -1,6 +1,11 @@
-// Release signatures: install.sh and `dinobot update` refuse anything without a valid keyless
-// Sigstore bundle from our release workflow (lib/signing.json), on top of the checksum.
-//   node --test test/signing.test.mjs                (fake cosign; no network)
+// Release signatures: install.sh and `dinobot update` refuse anything without a valid signature, on
+// top of the checksum (lib/signing.json). Default (mode sigstore, R3b): the keyless Sigstore bundle
+// from our release workflow, checked with Sigstore's JavaScript library (lib/sigstore-verify.mjs):
+// for real against real bundles in test/fixtures/sigstore (our v0.1.21 SHA256SUMS; another
+// project's GitHub Actions bundle), with the trust root from the fixture (no network); install.sh's
+// plumbing with a stand-in verifier (test/release-sigstore.mjs). --verify=cosign (one more
+// release): the same bundle checked with cosign (faked here).
+//   node --test test/signing.test.mjs                (fake cosign, fixture trust root; no network)
 //   COSIGN_REAL_DIR=<dir> node --test test/signing.test.mjs
 //     also runs the real cosign against a real GitHub Actions keyless bundle. <dir> holds
 //     cosign-linux-amd64 (v3.1.4) and gitsign_0.18.0_linux_amd64 + .bundle from
@@ -14,7 +19,9 @@ import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSyn
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
 import { stampSigning } from "../build/stamp-signing.mjs";
-import { cosignAsset, cosignMajor, ensureCosign, identityRegexp, SIGNING, signingRequired, verifyArgs, verifySignature } from "../lib/signature.mjs";
+import { cosignAsset, cosignMajor, ensureCosign, identityRegexp, SIGNING, signingRequired, tufCachePath, verifyArgs, verifyMode, verifySignature, verifySigstore } from "../lib/signature.mjs";
+import { verifyRelease } from "../lib/sigstore-verify.mjs";
+import { GOOD_IDENTITY, testSigner } from "./release-sigstore.mjs";
 import { layout, PRODUCT, PRODUCT_ID } from "../lib/util.mjs";
 
 const HERE = join(import.meta.dirname, "..");
@@ -64,7 +71,7 @@ function runInstall({ script = INSTALL_SH, tarball, env = {}, home }) {
   const file = join(home, "install.sh");
   writeFileSync(file, script);
   const r = spawnSync("sh", [file, "--yes"], {
-    env: { PATH: "/usr/bin:/bin", HOME: home, DINOBOT_HOME: join(home, ".dinobot"), DINOBOT_NAME: "Tester", DINOBOT_TARBALL: tarball, ...env },
+    env: { PATH: "/usr/bin:/bin", HOME: home, DINOBOT_HOME: join(home, ".dinobot"), DINOBOT_NAME: "Tester", DINOBOT_TARBALL: tarball, DINOBOT_VERIFY: "cosign", ...env },
     encoding: "utf8",
     timeout: 60_000,
   });
@@ -80,8 +87,15 @@ describe("signing config (one place)", () => {
     if (product.releaseRepo) assert.equal(SIGNING.repo, product.releaseRepo);
     assert.match(product.downloadBaseUrl, new RegExp(`github\\.com/${SIGNING.repo}/`));
   });
-  it("signing is on in the checked-in config", () => {
-    assert.equal(SIGNING.mode, "cosign");
+  it("signing is on in the checked-in config: sigstore-js by default, cosign on request; no key anywhere", () => {
+    assert.equal(SIGNING.mode, "sigstore");
+    assert.equal(SIGNING.key, undefined);
+    assert.doesNotMatch(INSTALL_SH, /ssh-keygen|minisign|sshsig|RELEASE_SIGNING_KEY/);
+    assert.equal(verifyMode({}), "sigstore");
+    assert.equal(verifyMode({ DINOBOT_VERIFY: "sigstore" }), "sigstore");
+    assert.equal(verifyMode({ DINOBOT_VERIFY: "cosign" }), "cosign");
+    assert.equal(verifyMode({}, "cosign"), "cosign");
+    assert.throws(() => verifyMode({}, "gpg"), /unknown --verify=gpg/);
     assert.equal(signingRequired({}), true);
     assert.equal(signingRequired({ DINOBOT_ALLOW_UNSIGNED: "1" }), false);
     assert.equal(signingRequired({}, { ...SIGNING, mode: "off" }), false);
@@ -101,6 +115,16 @@ describe("signing config (one place)", () => {
       "evil/dinobot/.github/workflows/release.yml@refs/tags/v0.1.0",
     ]) assert.doesNotMatch(id(bad), re, bad);
     assert.doesNotMatch("https://github.com.evil/omcdowell/dino-bot/.github/workflows/release.yml@refs/tags/v1", re);
+  });
+  it("the verifier's Node pin is build/sources.json's Node, for every platform we ship", () => {
+    const sources = JSON.parse(readFileSync(join(HERE, "build", "sources.json"), "utf8"));
+    assert.equal(SIGNING.verifier.nodeVersion, sources.node, "bumping Node: re-pin verifier.nodeSha256 (bin/node of nodejs.org's tarballs) in lib/signing.json");
+    for (const k of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) assert.match(SIGNING.verifier.nodeSha256[k], /^[0-9a-f]{64}$/, k);
+    assert.deepEqual(SIGNING.verifier.files, ["installer/lib/sigstore-verify.mjs", "installer/lib/vendor/sigstore.mjs"]);
+    // The verifier is self-contained: install.sh runs it from the tarball with only these two files checked.
+    const src = readFileSync(join(HERE, "lib", "sigstore-verify.mjs"), "utf8");
+    assert.deepEqual([...src.matchAll(/^import .* from "([^"]+)";$/gm)].map((m) => m[1]), ["node:fs"]);
+    assert.match(src, /await import\("\.\/vendor\/sigstore\.mjs"\)/);
   });
   it("cosign pins for every platform we ship", () => {
     for (const k of ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"]) assert.match(SIGNING.cosign.sha256[k], /^[0-9a-f]{64}$/, k);
@@ -286,9 +310,9 @@ describe("dinobot update: signature fails closed", () => {
     return L;
   }
   // update() prints with process.stdout.write; run it in a child so the test reporter's output is untouched.
-  const quiet = async (L, opts) => {
+  const quiet = async (L, opts, deps = {}) => {
     const code = `import { update } from ${JSON.stringify(join(HERE, "lib", "update.mjs"))};
-      const r = await update(${JSON.stringify(L)}, ${JSON.stringify(opts)}); console.log("RESULT" + JSON.stringify(r));`;
+      const r = await update(${JSON.stringify(L)}, ${JSON.stringify(opts)}, ${JSON.stringify(deps)}); console.log("RESULT" + JSON.stringify(r));`;
     const c = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: { ...process.env, ...opts.env } });
     const m = /RESULT(.*)/.exec(c.stdout);
     return { r: m ? JSON.parse(m[1]) : { crashed: c.stderr }, out: c.stdout + c.stderr };
@@ -296,17 +320,55 @@ describe("dinobot update: signature fails closed", () => {
   it("no signature beside the tarball: nothing changed", async () => {
     const d = tmp();
     const L = installed(d);
-    const { r, out } = await quiet(L, { tarball: fakeRelease(d, { bundle: false }), env: { DINOBOT_COSIGN: fakeCosign(d) } });
+    const { r, out } = await quiet(L, { tarball: fakeRelease(d, { bundle: false }), verify: "cosign", env: { DINOBOT_COSIGN: fakeCosign(d) } });
     assert.equal(r.ok, false);
     assert.equal(r.unsigned, true);
     assert.match(out, /signature could not be verified \(the release has no signature\); nothing changed/);
     assert.equal(JSON.parse(readFileSync(join(L.app, "MANIFEST.json"), "utf8")).built, "old");
     assert.ok(!existsSync(join(L.root, "app.new")));
   });
+  // The default check (sigstore-js) on a real signed file standing in for the tarball (our
+  // release's SHA256SUMS and its bundle): the signature passes, then unpacking it fails as it is no tar.
+  const FX = join(HERE, "test", "fixtures", "sigstore");
+  const trustedRoot = JSON.parse(readFileSync(join(FX, "trusted_root.json"), "utf8"));
+  const realSigned = (d, { tamper = false } = {}) => {
+    const t = join(d, `${PRODUCT_ID}-${OS}-${ARCH}.tar.gz`);
+    writeFileSync(t, tamper ? readFileSync(join(FX, "release-SHA256SUMS"), "utf8").replace(/^./, "0") : readFileSync(join(FX, "release-SHA256SUMS")));
+    copyFileSync(join(FX, "release-SHA256SUMS.sigstore.json"), `${t}.sigstore.json`);
+    writeFileSync(`${t}.sha256`, `${sha(t)}  x\n`);
+    return t;
+  };
+  it("sigstore (default): a real bundle from our release workflow passes the check", async () => {
+    const d = tmp();
+    const L = installed(d);
+    const { out } = await quiet(L, { tarball: realSigned(d), env: { DINOBOT_VERIFY: "" } }, { trustedRoot });
+    assert.match(out, /Signature OK \(built and signed by .*'s release workflow; checked with Sigstore\)/);
+    assert.ok(!existsSync(join(L.root, "tools", "cosign")));
+  });
+  it("sigstore (default) C4: a tampered tarball is refused, nothing changed", async () => {
+    const d = tmp();
+    const L = installed(d);
+    const { r, out } = await quiet(L, { tarball: realSigned(d, { tamper: true }), env: { DINOBOT_VERIFY: "" } }, { trustedRoot });
+    assert.equal(r.ok, false);
+    assert.equal(r.unsigned, true);
+    assert.match(out, /signature could not be verified \(signature verification failed\); nothing changed/);
+    assert.equal(JSON.parse(readFileSync(join(L.app, "MANIFEST.json"), "utf8")).built, "old");
+  });
+  it("sigstore (default) offline: fails closed with a clear message, never skips the check", async () => {
+    const d = tmp();
+    const L = installed(d);
+    const dead = { NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9", DINOBOT_VERIFY: "" };
+    const { r, out } = await quiet(L, { tarball: realSigned(d), env: dead });
+    assert.equal(r.ok, false);
+    assert.match(out, /signature could not be verified \(could not get Sigstore's trust data from tuf-repo-cdn\.sigstore\.dev .*check the internet connection and try again\); nothing changed/);
+    assert.doesNotMatch(out, /Signature OK/);
+    assert.equal(JSON.parse(readFileSync(join(L.app, "MANIFEST.json"), "utf8")).built, "old");
+    assert.ok(existsSync(join(L.root, "tools", "sigstore-js")), "trust cache under the data root");
+  });
   it("signature rejected by cosign: nothing changed", async () => {
     const d = tmp();
     const L = installed(d);
-    const { r, out } = await quiet(L, { tarball: fakeRelease(d), env: { DINOBOT_COSIGN: fakeCosign(d), FAKE_COSIGN_RC: "1" } });
+    const { r, out } = await quiet(L, { tarball: fakeRelease(d), verify: "cosign", env: { DINOBOT_COSIGN: fakeCosign(d), FAKE_COSIGN_RC: "1" } });
     assert.equal(r.ok, false);
     assert.match(out, /none of the expected identities/);
     assert.equal(JSON.parse(readFileSync(join(L.app, "MANIFEST.json"), "utf8")).built, "old");
@@ -344,6 +406,178 @@ describe("dinobot update: signature fails closed", () => {
     const wrong = await ensureCosign(layout({ HOME: join(d, "h2") }), { p: P, env, cfg: { ...cfg, cosign: { ...cfg.cosign, sha256: { [`${OS}-${ARCH}`]: "0".repeat(64) } } }, deps: noCosignOnPath });
     assert.match(wrong.why, /does not match its pinned checksum/);
     assert.ok(!existsSync(join(d, "h2", ".dinobot", "tools", "cosign")));
+  });
+});
+
+describe("sigstore-js (default): the real library against real keyless bundles", () => {
+  const FX = join(HERE, "test", "fixtures", "sigstore");
+  const trustedRoot = JSON.parse(readFileSync(join(FX, "trusted_root.json"), "utf8"));
+  const ours = { identityRe: identityRegexp(), issuer: SIGNING.issuer, repo: SIGNING.repo, trustedRoot };
+  const file = join(FX, "release-SHA256SUMS");
+  const bundle = `${file}.sigstore.json`;
+  it("our release's SHA256SUMS + bundle (v0.1.21): accepted, signed by release.yml at the tag", async () => {
+    const r = await verifyRelease({ file, bundle, ...ours });
+    assert.deepEqual(r, { ok: true, identity: `https://github.com/${SIGNING.repo}/.github/workflows/release.yml@refs/tags/v0.1.21` });
+  });
+  it("C4: the same bundle over a tampered file is refused", async () => {
+    const d = tmp();
+    const bad = join(d, "SHA256SUMS");
+    writeFileSync(bad, readFileSync(file, "utf8").replace(/^./, "0"));
+    const r = await verifyRelease({ file: bad, bundle, ...ours });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "invalid");
+    assert.match(r.why, /signature verification failed/);
+  });
+  it("a valid bundle from another identity (another project's GitHub Actions release) is refused", async () => {
+    const other = join(FX, "other-checksums.txt");
+    const r = await verifyRelease({ file: other, bundle: `${other}.sigstore.json`, ...ours });
+    assert.equal(r.ok, false);
+    assert.equal(r.code, "untrusted");
+    assert.match(r.why, /signed by someone else/);
+    // …while it is a good bundle for its own identity (so the refusal is about who signed).
+    const own = await verifyRelease({ file: other, bundle: `${other}.sigstore.json`, identityRe: "^https://github\\.com/anchore/syft/", issuer: SIGNING.issuer, repo: "anchore/syft", trustedRoot });
+    assert.equal(own.ok, true, own.why);
+  });
+  it("our workflow but not at a release tag, another workflow, or another repo pin: refused", async () => {
+    for (const cfg of [{ ...SIGNING, tagPattern: "v9" }, { ...SIGNING, workflow: ".github/workflows/ci.yml" }]) {
+      const r = await verifyRelease({ file, bundle, ...ours, identityRe: identityRegexp(cfg) });
+      assert.equal(r.code, "untrusted", JSON.stringify(cfg));
+    }
+    const repo = await verifyRelease({ file, bundle, ...ours, repo: `${SIGNING.repo}-fork` });
+    assert.equal(repo.code, "untrusted");
+    const iss = await verifyRelease({ file, bundle, ...ours, issuer: "https://accounts.google.com" });
+    assert.equal(iss.code, "untrusted");
+  });
+  it("no bundle, or not a bundle: refused", async () => {
+    const d = tmp();
+    assert.equal((await verifyRelease({ file, bundle: join(d, "none"), ...ours })).code, "missing");
+    writeFileSync(join(d, "b.json"), "{}");
+    assert.equal((await verifyRelease({ file, bundle: join(d, "b.json"), ...ours })).code, "invalid");
+  });
+  it("offline (Sigstore's trust data unreachable): refused, never skipped; the CLI exits 3", () => {
+    const d = tmp();
+    const r = spawnSync(process.execPath, [join(HERE, "lib", "sigstore-verify.mjs"), "--file", file, "--bundle", bundle, "--identity-re", identityRegexp(), "--issuer", SIGNING.issuer, "--repo", SIGNING.repo, "--tuf-cache", join(d, "tuf")], {
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: d, NODE_USE_ENV_PROXY: "1", HTTPS_PROXY: "http://127.0.0.1:9", HTTP_PROXY: "http://127.0.0.1:9" },
+      timeout: 60_000,
+    });
+    assert.equal(r.status, 3, r.stdout + r.stderr);
+    assert.match(r.stderr, /could not get Sigstore's trust data from tuf-repo-cdn\.sigstore\.dev .*check the internet connection/);
+    assert.ok(existsSync(join(d, "tuf")), "the trust cache lives where we said (under the data root)");
+  });
+  it("verifySigstore (update's check) pins lib/signing.json's identity and caches under ~/.dinobot/tools", async () => {
+    const d = tmp();
+    const L = layout({ HOME: join(d, "h") });
+    assert.equal(tufCachePath(L), join(L.root, "tools", "sigstore-js"));
+    assert.equal((await verifySigstore({ file, bundle, L, deps: { trustedRoot } })).ok, true);
+    const other = join(FX, "other-checksums.txt");
+    assert.equal((await verifySigstore({ file: other, bundle: `${other}.sigstore.json`, L, deps: { trustedRoot } })).code, "untrusted");
+  });
+  it("lib/vendor/sigstore.mjs is the pinned sigstore-js (build/sigstore), not edited by hand", () => {
+    const v = readFileSync(join(HERE, "lib", "vendor", "sigstore.mjs"), "utf8");
+    assert.match(v.split("\n")[0], /GENERATED by build\/vendor-sigstore\.sh/);
+    const lock = JSON.parse(readFileSync(join(HERE, "build", "sigstore", "package-lock.json"), "utf8"));
+    for (const pkg of ["@sigstore/verify", "@sigstore/tuf", "@sigstore/bundle", "@sigstore/core", "tuf-js"]) {
+      assert.ok(lock.packages[`node_modules/${pkg}`], pkg);
+      assert.ok(v.includes(`build/sigstore/node_modules/${pkg}/`), `${pkg} bundled`);
+    }
+  });
+});
+
+describe("install.sh: sigstore (default) with the download's own Node and verifier", () => {
+  const name = `${PRODUCT_ID}-${OS}-${ARCH}`;
+  function signedRelease(d, signer, { stage = {}, sign = {} } = {}) {
+    const root = join(d, "stage", name);
+    signer.stage(root, stage);
+    writeFileSync(join(root, "MANIFEST.json"), JSON.stringify({ built: "test" }));
+    const tar = join(d, `${name}.tar.gz`);
+    spawnSync("tar", ["-czf", tar, "-C", join(d, "stage"), name]);
+    writeFileSync(`${tar}.sha256`, `${sha(tar)}  ${name}.tar.gz\n`);
+    signer.sign(tar, sign);
+    return tar;
+  }
+  const env = (d) => ({ DINOBOT_VERIFY: "", FAKE_VERIFIER_LOG: join(d, "verifier.log") });
+  it("good: the pinned Node runs the pinned verifier with our identity; installs; no cosign", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: signedRelease(d, S), home: join(d, "h"), env: env(d) });
+    assert.equal(r.status, 0, r.out);
+    assert.match(r.out, /Signature OK \(built and signed by .*'s release workflow; checked with Sigstore\)/);
+    assert.ok(existsSync(join(r.root, "wizard-ran")));
+    const log = Object.fromEntries(readFileSync(join(d, "verifier.log"), "utf8").trim().split("\n").map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
+    assert.equal(log["identity-re"], identityRegexp());
+    assert.equal(log.issuer, SIGNING.issuer);
+    assert.equal(log.repo, SIGNING.repo);
+    assert.equal(log["tuf-cache"], join(r.root, "tools", "sigstore-js"));
+    assert.ok(!existsSync(join(r.root, "tools", "cosign")) && !existsSync(join(r.root, "download", "verifier")));
+  });
+  it("C4: a tampered tarball (checksum updated to match) is refused, nothing installed", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const tar = signedRelease(d, S);
+    writeFileSync(tar, Buffer.concat([readFileSync(tar), Buffer.from("x")]));
+    writeFileSync(`${tar}.sha256`, `${sha(tar)}  x\n`);
+    const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: tar, home: join(d, "h"), env: env(d) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /signature is not from DinoBot's release workflow \(signature verification failed\)/);
+    assert.ok(!existsSync(join(r.root, "app")) && !existsSync(join(r.root, "wizard-ran")));
+  });
+  it("signed by another identity: refused", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const tar = signedRelease(d, S, { sign: { identity: "https://github.com/evil/dinobot/.github/workflows/release.yml@refs/tags/v1.0.0" } });
+    const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: tar, home: join(d, "h"), env: env(d) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /not from DinoBot's release workflow \(signed by someone else/);
+    assert.ok(!existsSync(join(r.root, "app")));
+  });
+  it("no bundle: refused", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const tar = signedRelease(d, S);
+    rmSync(`${tar}.sigstore.json`);
+    const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: tar, home: join(d, "h"), env: env(d) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /has no signature \(.*\.sigstore\.json\)/);
+    assert.ok(!existsSync(join(d, "verifier.log")), "verifier not run");
+  });
+  it("offline: the trust data cannot be fetched: refused with a clear reason", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: signedRelease(d, S, { sign: { offline: true } }), home: join(d, "h"), env: env(d) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /could not check the download's signature: could not get Sigstore's trust data .*check the internet connection/);
+    assert.ok(!existsSync(join(r.root, "app")));
+  });
+  it("a verifier or Node in the tarball that is not the pinned one never runs: refused", () => {
+    for (const stage of [{ verifier: { "lib/sigstore-verify.mjs": "// changed\n", "lib/vendor/sigstore.mjs": "// test stand-in\n" } }, { node: "#!/bin/sh\nexit 0\n" }]) {
+      const d = tmp();
+      const S = testSigner(d);
+      const r = runInstall({ script: S.stamp(INSTALL_SH), tarball: signedRelease(d, S, { stage }), home: join(d, "h"), env: env(d) });
+      assert.notEqual(r.status, 0, r.out);
+      assert.match(r.out, /signature checker \((node\/bin\/node|lib\/sigstore-verify\.mjs)\) is not the one this install script expects/);
+      assert.ok(!existsSync(join(d, "verifier.log")), "the unpinned verifier did not run");
+      assert.ok(!existsSync(join(r.root, "app")) && !existsSync(join(r.root, "download", "verifier")));
+    }
+  });
+  it("the real install.sh with a test release: refused (its pins are the real Node and verifier)", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    const r = runInstall({ script: INSTALL_SH, tarball: signedRelease(d, S), home: join(d, "h"), env: env(d) });
+    assert.notEqual(r.status, 0);
+    assert.match(r.out, /is not the one this install script expects/);
+  });
+  it("install.sh --verify=nonsense is refused", () => {
+    const d = tmp();
+    const S = testSigner(d);
+    mkdirSync(join(d, "h"), { recursive: true });
+    writeFileSync(join(d, "h", "i.sh"), S.stamp(INSTALL_SH));
+    const r = spawnSync("sh", [join(d, "h", "i.sh"), "--verify=gpg"], { env: { PATH: "/usr/bin:/bin", HOME: join(d, "h"), DINOBOT_TARBALL: signedRelease(d, S) }, encoding: "utf8" });
+    assert.notEqual(r.status, 0);
+    assert.match(r.stdout + r.stderr, /unknown --verify=gpg \(sigstore or cosign\)/);
+  });
+  it("GOOD_IDENTITY of the stand-in matches the real pin (the stand-in checks the same regexp)", () => {
+    assert.match(GOOD_IDENTITY, new RegExp(identityRegexp()));
   });
 });
 

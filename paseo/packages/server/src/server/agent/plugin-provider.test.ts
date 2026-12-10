@@ -605,6 +605,35 @@ describe("PluginAgentClientRegistry", () => {
     ).rejects.toBeInstanceOf(StaleProviderSessionError);
   });
 
+  test("a prompt result with row on-take: the session reports that the provider records the message's row", async () => {
+    const harness = createProviderHarness({
+      handleInput: async (input, emit) => {
+        if (input.type !== "session.prompt") return false;
+        const id = input.prompt.clientMessageId;
+        emit({
+          type: "session.prompt_result",
+          sessionId: input.sessionId,
+          clientMessageId: id,
+          result: id === "plain" ? { type: "turn", turnId: "t-plain" } : { type: "turn", turnId: "t-1", row: "on-take" },
+        });
+        return true;
+      },
+    });
+    const registry = new PluginAgentClientRegistry(createTestLogger());
+    registry.replace([harness.registration]);
+    const session = await registry.clients()[harness.registration.id]!.createSession({
+      provider: harness.registration.id,
+      cwd: "/workspace",
+    });
+    await session.startTurn("hello", { clientMessageId: "on-take" });
+    await session.startTurn("hello", { clientMessageId: "plain" });
+    expect(session.takesPromptRow?.("on-take")).toBe(true);
+    expect(session.takesPromptRow?.("on-take")).toBe(false);
+    expect(session.takesPromptRow?.("plain")).toBe(false);
+    registry.replace([]);
+    await harness.waitForClose();
+  });
+
   test("fails an accepted turn that has not started when its plugin provider is removed", async () => {
     const harness = createProviderHarness({
       handleInput: async (input, emit) => {

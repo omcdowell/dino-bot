@@ -1,5 +1,44 @@
 # Changelog
 
+## v0.1.22
+
+### Install and update
+
+- The core tarball is smaller: the pi engine, plugin compiler, voice and HEIC packs ship as separate release files
+  (`dinobot-<target>-pack-<name>.tar.zst`), fetched on first use and checked against the core's signed MANIFEST.
+  The bots plugin ships prebuilt; the web UI ships Brotli-compressed only.
+- `install.sh` and `dinobot update` verify the Sigstore bundle keyless with sigstore-js on DinoBot's own Node (no
+  cosign download); `--verify=cosign` / `DINOBOT_VERIFY=cosign` still checks the same bundle with cosign. Updates
+  keep `previous.tar.zst`; `dinobot rollback` restores it. Interrupted downloads resume.
+- One data root (`DINOBOT_HOME`): bots under `data/bots` (the old path stays as a symlink), chat logs, one usage
+  ledger and a search index; `dinobot data where|export|delete|reindex|migrate [--undo]`; Settings → Your data.
+- Typed config schema: `config.json` holds every setting (daemon tuning, engines, bot-dm caps, OptChat, local
+  speech, rollback flags); `daemon.env` is generated from it; daemon secrets move to `secrets/`. Reference in
+  docs/config.md.
+
+### Daemon and bots
+
+- In-service bot scheduler (calendar, catch-up, no overlap, per-run time limit) with `bot-schedule`; the systemd
+  timers migrate reversibly (`DINOBOT_SCHEDULER=systemd` rolls back). Agent schedules stop a hung run after 2 h.
+- Plugins run in-process prebuilt (`PASEO_PLUGIN_HOST=child` rolls back); one notifier for every push.
+- Engines stop when idle and rehydrate on the next message (Claude Code SDK and terminal, Antigravity, pi).
+- Rate-limit auto-resume for bots and workers (`DINOBOT_AUTO_RESUME`).
+- Link layer: acknowledged upload window, resume from offset, sync cursors on reconnect; an optional phone store
+  for collections, outbox and drafts (off by default).
+- Signed over-the-air app updates served by the daemon (off unless configured).
+- Antigravity: selectable as the worker engine; steering a running turn; runs without permission prompts by
+  default; summaries are a visible option.
+- One engine/model/thinking menu for bots. Chat media are kept forever by default (`retention.mediaDays`).
+- Smaller web bundle: Mermaid, icons, locales and the thinking tone load on demand.
+
+### Fixed
+
+- Steered and queued messages are shown where the agent took them.
+- Claude Code bots: Stop ends the turn even mid-tool, and the next message resumes the session; a worker waiting
+  on its own background job counts as running.
+- Antigravity usage counts its input as uncached; summaries run on the model's lowest level.
+- iOS: UIScene lifecycle for Xcode 27 / the iOS 27 SDK.
+
 ## v0.1.21
 
 ### Engines
@@ -577,6 +616,7 @@ The iPhone app is unchanged (build 11).
 - **`dinobot update` checks the pairing identity.** Before the restart it checks that the daemon
   key, server id, address, password and session-token key are unchanged. If one changed, it stops,
   puts the previous version back and does not restart. It checks again after the restart.
+- **`bot-dm user --dry-run` now counts Expo devices.** It said `no_device` when the phone had only an Expo push token, although real pushes went out.
 
 ## v0.1.4
 

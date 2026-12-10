@@ -43,8 +43,10 @@ import { execFile } from "node:child_process";
 import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
+import { realDir } from "./data-root.mjs";
 import { tailLines } from "./tail.ts";
 import { herdrErrorReader, sessionErrorReader, type ErrorReader, type StallError } from "./worker-errors.ts";
+import { BG_CAP_DEFAULT_MIN, backgroundStallText, type BackgroundTask } from "./worker-bg-task.ts";
 
 export { tailLines };
 
@@ -58,6 +60,9 @@ const OUTBOX_TAIL_BYTES = 64 * 1024;
 
 /** Herdr agent names: `[a-z][a-z0-9_-]{0,31}`. Worker names in bot-dm allow a little more. */
 export const WORKER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
+
+/** The engines launch.sh starts a worker on (agy: Antigravity, opt-in). */
+export type WorkerEngineKind = "pi" | "cc" | "agy";
 
 export type LaunchRecord = {
   v: 1;
@@ -74,10 +79,12 @@ export type LaunchRecord = {
   id?: string | null;
   /** When launch.sh started the worker (before `herdr agent start`); at or before `ts`. */
   since?: string | null;
-  /** Engine launch.sh started: "pi" or "cc". */
-  engine?: "pi" | "cc" | null;
-  /** The engine's session id (pi --session-id, claude --resume). */
+  /** Engine launch.sh started: "pi", "cc" or "agy" (Antigravity). */
+  engine?: WorkerEngineKind | null;
+  /** The engine's session id (pi --session-id, claude --resume, agy --conversation). */
   sessionId?: string | null;
+  /** The time estimate launch.sh was given, in minutes: the cap on waiting for a background task. */
+  minutes?: number | null;
 };
 export type DoneRecord = { v: 1; type: "done"; ts: string; worker: string };
 export type RegistryRecord = LaunchRecord | DoneRecord;
@@ -116,6 +123,13 @@ export type WorkerView = {
   waiting?: "report";
   /** The error a stalled worker stopped on. */
   error?: StallError;
+  /**
+   * Claude Code waiting on a background task it started (herdr shows it idle): running up to the cap
+   * (the launch's minutes, else BG_CAP_DEFAULT_MIN), stalled past it (`error` then says so).
+   */
+  background?: BackgroundTask;
+  /** A rate limit stopped it: when the daemon resumes it (server/limits.ts; set by the bots home's read). */
+  pausedUntil?: string;
 };
 
 export type BotWorkers = { botId: string; workers: WorkerView[] };
@@ -154,8 +168,9 @@ export function parseRegistryLine(line: string): RegistryRecord | null {
     ...(typeof value.session === "string" && value.session.startsWith("/") ? { session: value.session } : {}),
     ...(typeof value.id === "string" && LAUNCH_ID_RE.test(value.id) ? { id: value.id } : {}),
     ...(since ? { since } : {}),
-    ...(value.engine === "pi" || value.engine === "cc" ? { engine: value.engine } : {}),
+    ...(value.engine === "pi" || value.engine === "cc" || value.engine === "agy" ? { engine: value.engine } : {}),
     ...(typeof value.sessionId === "string" && SESSION_ID_RE.test(value.sessionId) ? { sessionId: value.sessionId } : {}),
+    ...(Number.isInteger(value.minutes) && value.minutes > 0 ? { minutes: value.minutes } : {}),
   };
 }
 
@@ -295,7 +310,9 @@ export function registryWorkerState(
  * registryWorkerState plus the error check: a worker that would count as finished because herdr
  * says idle/done is "stalled" instead when its session ends on an error written after its launch
  * and after its last report (a worker that reported mid-job, was prompted again and then died on
- * an API error is stalled, not finished). Only then is the session (or pane) read.
+ * an API error is stalled, not finished). Only then is the session (or pane) read. A Claude Code
+ * worker waiting on a background task it started after its launch (and after its last report) is
+ * "running" up to the cap (launch minutes, else 30), then "stalled" (server/worker-bg-task.ts).
  */
 export async function resolveWorker(
   launch: LaunchRecord,
@@ -323,6 +340,15 @@ export async function resolveWorker(
     source: view.source,
   };
   if (error === "working") return { ...live, state: "running" };
+  if (error && "background" in error) {
+    // pi workers are judged as before; a task from before the last report belongs to the reported job.
+    const started = Date.parse(error.background.startedAt);
+    if (launch.engine === "pi" || started < launchStart(launch) || (view.reason === "reported" && started <= ctx.reportAt!)) return view;
+    const capMs = (launch.minutes ?? BG_CAP_DEFAULT_MIN) * 60_000;
+    if (ctx.now - started < capMs) return { ...live, state: "running", background: error.background };
+    const message = backgroundStallText(error.background, ctx.now);
+    return { ...live, state: "stalled", background: error.background, error: { message, at: error.background.startedAt, source: "session" } };
+  }
   if (!error) return view;
   // An error from before this launch belongs to an earlier task in the same pane. "This launch"
   // starts at launch.sh's start time when recorded: a first turn can fail before the record is written.
@@ -333,7 +359,10 @@ export async function resolveWorker(
 }
 
 function inside(path: string | null | undefined, dir: string): boolean {
-  return !!path && (path === dir || path.startsWith(dir.endsWith(sep) ? dir : dir + sep));
+  if (!path) return false;
+  // Real paths: the old ~/bots is a symlink to DINOBOT_HOME/data/bots for one release.
+  const [p, d] = [realDir(path), realDir(dir)];
+  return p === d || p.startsWith(d.endsWith(sep) ? d : d + sep);
 }
 
 /** Bot a herdr agent belongs to without a registry entry: cwd inside the bot folder, or name `<bot>-…`. */

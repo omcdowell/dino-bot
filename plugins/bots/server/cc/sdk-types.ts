@@ -19,6 +19,8 @@ export interface SdkOptions {
   model?: string;
   effort?: SdkEffort;
   sessionId?: string;
+  /** Resume this Claude Code session (its transcript in the config folder) instead of starting a new one. */
+  resume?: string;
   settings?: string;
   settingSources?: SdkSettingSource[];
   plugins?: Array<{ type: "local"; path: string }>;
@@ -47,6 +49,7 @@ export interface SdkMessage {
   subtype?: string;
   state?: unknown;
   command_uuid?: unknown;
+  session_id?: unknown;
   rate_limit_info?: { rateLimitType?: string; utilization?: number; resetsAt?: number; status?: string };
 }
 

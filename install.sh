@@ -14,10 +14,17 @@
 #   DINOBOT_TARBALL   a local .tar.gz/.tar.zst or URL to use instead (tests, offline installs)
 #   DINOBOT_FORMAT=gz the .tar.gz even when zstd is here (default: .tar.zst when zstd is installed)
 #   DINOBOT_HOME      install root (default ~/.dinobot)
-#   DINOBOT_NAME      your name (skips the question)
-#   DINOBOT_COSIGN    a cosign (v3+) to check the signature with (default: on PATH, else downloaded)
+#   DINOBOT_NAME      your name (skips the question; deprecated: use an answers file)
+#   DINOBOT_VERIFY=cosign  or the argument --verify=cosign: check the keyless Sigstore signature
+#                     with cosign (downloaded once, ~50 MB) instead of the built-in check (one more release)
+#   DINOBOT_COSIGN    a cosign (v3+) for --verify=cosign (default: on PATH, else downloaded)
+#   DINOBOT_KEEP_APP_OLD=1  a reinstall keeps the old app as a whole folder (app.old) instead of
+#                     previous.tar.zst (the pre-R5 layout, one more release)
 #   DINOBOT_ALLOW_UNSIGNED=1  local development builds only: skip the signature (checksum still needed)
 # Extra arguments go to the wizard, e.g. `sh install.sh --yes --service none`.
+# Non-interactive: `sh install.sh --answers-file answers.json` (the setup answers as config.json
+# keys, docs/config.md: user.name, network.port, service.manager, ...); nothing is asked.
+# Settings and the environment variables they replace: docs/config.md.
 set -eu
 
 PRODUCT_NAME="DinoBot" # stamped from lib/product.json (name)
@@ -27,22 +34,34 @@ DEFAULT_BASE_URL="https://github.com/omcdowell/dino-bot/releases/latest/download
 # Checksums pinned into this script (optional): "<tarball>=<sha256> …". Empty: the release's
 # .sha256 file is used (still required).
 PINNED_SHA256S=""
-# Release signature (lib/signing.json; stamped by build/stamp-signing.mjs): every tarball comes with
-# <tarball>.sigstore.json, a keyless Sigstore signature made by our release workflow in GitHub
-# Actions. It is checked with cosign (pinned below) BEFORE anything is unpacked; no signature or
-# a signature from anything but that workflow at a release tag = nothing installed.
+# Release signature (lib/signing.json; stamped by build/stamp-signing.mjs), checked BEFORE anything
+# is unpacked; no signature, a bad one or someone else's = nothing installed. <tarball>.sigstore.json
+# is the keyless Sigstore bundle made by our release workflow at a release tag (SIGNER_*), checked
+# with Sigstore's JavaScript library on the Node inside the download. That Node and the verifier
+# files are taken out of the (not yet trusted) tarball first and used only if their sha256s match
+# NODE_SHA256S (nodejs.org's binary) and VERIFIER_SHA256S, stamped into this script at the release:
+# nothing extra to download, and nothing from the download runs unchecked.
+# --verify=cosign (one more release): the same bundle checked with cosign (pinned below).
 # DINOBOT_ALLOW_UNSIGNED=1 skips it for local development builds (the checksum is still required).
-SIGNING_MODE="cosign" # stamped from lib/signing.json (mode): cosign = required, off = checksum only
+SIGNING_MODE="sigstore" # stamped from lib/signing.json (mode): sigstore | cosign = required, off = checksum only
 SIGNER_REPO="omcdowell/dino-bot" # stamped from lib/signing.json (repo)
 SIGNER_IDENTITY_RE='^https://github\.com/omcdowell/dino-bot/\.github/workflows/release\.yml@refs/tags/v[0-9]' # stamped (repo, workflow, tagPattern)
 SIGNER_ISSUER="https://token.actions.githubusercontent.com" # stamped from lib/signing.json (issuer)
 SIG_SUFFIX=".sigstore.json" # stamped from lib/signing.json (bundleSuffix)
+NODE_SHA256S="darwin-arm64=e4b5a3af0e05c75de2eae013904145f40fe7fc2a6e6f17510128bf45cca4e79b darwin-x64=7abcf39bd37ab251015337ff75304d7555f0d8e88c6e0fbf04bce8ce34636f49 linux-arm64=0f8949d1028f6d61506b2d5bc57e7e6fe893d7b1997509b7847294fc9c616584 linux-x64=7fde7b8afa198da66257f42ee2001d874c7355631e6d1579a5fb5ef1f246df4c" # stamped from lib/signing.json (verifier.nodeSha256): the Node that runs the check
+VERIFIER_SHA256S="installer/lib/sigstore-verify.mjs=77915d312b0ce75810b4ca6eca49681274fdd39841d4dcaf5f4b54f5d97d0967 installer/lib/vendor/sigstore.mjs=dcb178bc9cd1332714fab206dcb41a41835a9ef9a1bd024c324a1fe946e6964d" # stamped from lib/sigstore-verify.mjs + lib/vendor/sigstore.mjs (verifier.files)
 COSIGN_VERSION="v3.1.4" # stamped from lib/signing.json (cosign.version)
 COSIGN_SHA256S="darwin-arm64=9f9b8cd557cf2e5b3df3373a00baa005a86b02391e3e06dd0ce37b3a1533d3a4 darwin-x64=9d1e4abe2b6be279ed0d2ff706fde1ccd738747c834e3e6d44039c238867334f linux-arm64=ade83b7aac62e131cacfe96d958948b2150cc9efec46a570a2649b8e27dedad2 linux-x64=424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa" # stamped from lib/signing.json (cosign.sha256)
 
 # Everything runs inside main(), called on the last line: a download cut off half-way defines
 # a function and runs nothing.
 main() {
+  # --verify=cosign|sigstore (ours; the other arguments go to the wizard)
+  VERIFY=${DINOBOT_VERIFY:-}
+  for _a in "$@"; do
+    shift
+    case "$_a" in --verify=*) VERIFY=${_a#--verify=} ;; *) set -- "$@" "$_a" ;; esac
+  done
   # The very first thing, before any check or download: say what is happening (`curl | sh` is
   # otherwise silent until the name question). Every slow step below prints a line as it starts.
   #
@@ -120,6 +139,15 @@ main() {
     else printf '%s install stopped: %s\n' "$PRODUCT_NAME" "$*" >&2; fi
     exit 1
   }
+  # An answers file (docs/config.md) must be readable before anything is downloaded; setup checks
+  # its contents before it changes anything (`dinobot config check --answers-file F` checks it ahead).
+  _prev=""; ANSWERS_FILE=""
+  for _a in "$@"; do
+    case "$_prev" in --answers-file) ANSWERS_FILE=$_a ;; esac
+    case "$_a" in --answers-file=*) ANSWERS_FILE=${_a#--answers-file=} ;; esac
+    _prev=$_a
+  done
+  if [ -n "$ANSWERS_FILE" ] && [ ! -r "$ANSWERS_FILE" ]; then fail "cannot read the answers file $ANSWERS_FILE"; fi
   say "Checking this computer..."
   sha256_of() {
     if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1
@@ -329,6 +357,19 @@ main() {
     else echo "Downloading  $_s${PC:+ ($PC%)}"; fi
   }
 
+  # The signature check (see SIGNING_MODE), chosen before anything is downloaded.
+  SIGN=1
+  [ "$SIGNING_MODE" = off ] && SIGN=0
+  if [ "${DINOBOT_ALLOW_UNSIGNED:-0}" = 1 ] || [ "${DINOBOT_ALLOW_UNVERIFIED:-0}" = 1 ]; then SIGN=0; fi
+  case "${VERIFY:-}" in
+    ''|sigstore) [ "$SIGNING_MODE" = cosign ] && VERIFY=cosign || VERIFY=sigstore ;;
+    cosign) ;;
+    *) fail "unknown --verify=$VERIFY (sigstore or cosign). Nothing was installed." ;;
+  esac
+  SIGFILES=""
+  [ "$SIGN" = 1 ] && SIGFILES=$SIG_SUFFIX
+  log "signature check: $([ "$SIGN" = 1 ] && echo "$VERIFY" || echo off)"
+
   say "Downloading $PRODUCT_NAME ($OS/$ARCH) in the background into $ROOT"
   # 1. Download in the background (.tar.zst first when it can be unpacked here; the asset that
   # arrived is written to download/asset). A .tar.*.part left by a run that lost its network is
@@ -363,7 +404,7 @@ main() {
   # redirect too). Checked exactly as before (step 3); one that did not arrive is fetched again there.
   (
     for a in $([ "$MODE" != tarball ] && [ "$ZST" = 1 ] && echo "$NAME.tar.zst") "$ASSET"; do
-      for s in .sha256 "$SIG_SUFFIX"; do
+      for s in .sha256 $SIGFILES; do
         ( fetch "$a$s" "$ROOT/download/$a$s.part" && mv "$ROOT/download/$a$s.part" "$ROOT/download/$a$s" || rm -f "$ROOT/download/$a$s.part" ) &
       done
     done
@@ -371,17 +412,14 @@ main() {
   ) >"$ROOT/logs/sidecar.log" 2>&1 &
   SIDE=$!
 
-  # 1b. Also in the background: the signature checker. A cosign v3+ you already have (DINOBOT_COSIGN,
+  # 1b. --verify=cosign only, also in the background: the signature checker. A cosign v3+ you already have (DINOBOT_COSIGN,
   # or on PATH), else sigstore/cosign's release binary for this computer (100-146 MB, once; kept in
   # $ROOT/tools for updates), refused unless it matches the sha256 pinned above. Our release carries
   # that same binary compressed (cosign-<os>-<arch>.zst/.gz, 51-60 MB for Linux): fetched by the
   # tarball's route and unpacked first; the pin is checked on the unpacked binary, so where it came
   # from does not matter. Missing there: sigstore's own download.
-  SIGN=1
-  [ "$SIGNING_MODE" = off ] && SIGN=0
-  if [ "${DINOBOT_ALLOW_UNSIGNED:-0}" = 1 ] || [ "${DINOBOT_ALLOW_UNVERIFIED:-0}" = 1 ]; then SIGN=0; fi
   COSIGN=""; CS=""
-  if [ "$SIGN" = 1 ]; then
+  if [ "$SIGN" = 1 ] && [ "$VERIFY" = cosign ]; then
     COSIGN_PIN=""
     for p in $COSIGN_SHA256S; do [ "${p%%=*}" = "$OS-$ARCH" ] && COSIGN_PIN=${p#*=}; done
     [ "$ARCH" = x64 ] && CARCH=amd64 || CARCH=$ARCH
@@ -434,7 +472,10 @@ main() {
   # Asked on the first install only: running the install command again (an update) keeps the name
   # setup saved (no --name: setup reads it).
   USER_NAME=${DINOBOT_NAME:-}
-  if [ -z "$USER_NAME" ] && [ ! -f "$ROOT/state.json" ]; then
+  [ -z "$USER_NAME" ] || say "DINOBOT_NAME is deprecated: put \"user\": {\"name\": ...} in an answers file (--answers-file F); still read in this release."
+  # An answers file (--answers-file F, docs/config.md) holds the name, or setup asks; nothing here.
+  case " $* " in *" --answers-file"*) ANSWERS=1 ;; *) ANSWERS=0 ;; esac
+  if [ -z "$USER_NAME" ] && [ "$ANSWERS" = 0 ] && [ ! -f "$ROOT/state.json" ]; then
     NAME_DEFAULT=$(default_name)
     case " $* " in *" --yes "*) USER_NAME=$NAME_DEFAULT ;; esac
     if [ -z "$USER_NAME" ] && [ -r /dev/tty ] && (exec </dev/tty) 2>/dev/null; then
@@ -527,7 +568,47 @@ main() {
   done
   # Signature (see SIGNING_MODE above), fail closed, before anything is unpacked. Fetched by the
   # same route as the tarball (URL or file).
-  if [ "$SIGN" = 1 ]; then
+  if [ "$SIGN" = 1 ] && [ "$VERIFY" = sigstore ]; then
+    BUNDLE="$TARBALL$SIG_SUFFIX"
+    [ -s "$BUNDLE" ] || { fetch "$ASSET$SIG_SUFFIX" "$BUNDLE" >/dev/null 2>&1 || rm -f "$BUNDLE"; }
+    [ -s "$BUNDLE" ] || { rm -f "$TARBALL" "$BUNDLE"; fail "the release has no signature ($ASSET$SIG_SUFFIX), so it cannot be verified. Nothing was installed."; }
+    # The checker: the download's own Node and verifier (Sigstore's JavaScript library), taken out
+    # into download/verifier and run only if each matches the sha256 stamped into this script.
+    VDIR="$ROOT/download/verifier"
+    rm -rf "$VDIR"; mkdir -p "$VDIR"
+    VFILES="$NAME/node/bin/node"
+    for p in $VERIFIER_SHA256S; do VFILES="$VFILES $NAME/${p%%=*}"; done
+    case "$ASSET" in
+      *.zst) zstd -dcq "$TARBALL" | tar -xf - -C "$VDIR" --strip-components=1 $VFILES ;;
+      *) tar -xzf "$TARBALL" -C "$VDIR" --strip-components=1 $VFILES ;;
+    esac >"$ROOT/logs/signature.log" 2>&1 || true
+    NODE_PIN=""
+    for p in $NODE_SHA256S; do [ "${p%%=*}" = "$OS-$ARCH" ] && NODE_PIN=${p#*=}; done
+    _bad=""
+    [ -n "$NODE_PIN" ] && [ -f "$VDIR/node/bin/node" ] && [ "$(sha256_of "$VDIR/node/bin/node")" = "$NODE_PIN" ] || _bad="node/bin/node"
+    for p in $VERIFIER_SHA256S; do
+      _f=${p%%=*}
+      [ -f "$VDIR/$_f" ] && [ "$(sha256_of "$VDIR/$_f")" = "${p#*=}" ] || _bad="${_bad:+$_bad, }${_f#installer/}"
+    done
+    if [ -n "$_bad" ]; then
+      rm -rf "$VDIR"; rm -f "$TARBALL" "$BUNDLE"
+      fail "the download's signature checker ($_bad) is not the one this install script expects: the download is of another release than this script, or was tampered with. Get the install command again (an older release: use that release's own install.sh) and try once more. Nothing was installed."
+    fi
+    mkdir -p "$ROOT/tools/sigstore-js"
+    _rc=0
+    NODE_OPTIONS="" NODE_PATH="" "$VDIR/node/bin/node" --no-warnings "$VDIR/installer/lib/sigstore-verify.mjs" --file "$TARBALL" --bundle "$BUNDLE" \
+      --identity-re "$SIGNER_IDENTITY_RE" --issuer "$SIGNER_ISSUER" --repo "$SIGNER_REPO" \
+      --tuf-cache "$ROOT/tools/sigstore-js" >"$ROOT/logs/signature.log" 2>&1 || _rc=$?
+    rm -rf "$VDIR"
+    if [ "$_rc" != 0 ]; then
+      rm -f "$TARBALL" "$BUNDLE"
+      if [ "$_rc" = 3 ]; then fail "could not check the download's signature: $(grep -v '^$' "$ROOT/logs/signature.log" | tail -1). Nothing was installed."; fi
+      fail "the download's signature is not from $PRODUCT_NAME's release workflow ($(grep -v '^$' "$ROOT/logs/signature.log" | tail -1)). Nothing was installed."
+    fi
+    rm -f "$BUNDLE"
+    say "Signature OK (built and signed by $SIGNER_REPO's release workflow; checked with Sigstore)"
+    if [ "$RICH" = 1 ]; then say_ok "Checked: checksum and signature"; fi
+  elif [ "$SIGN" = 1 ]; then
     BUNDLE="$TARBALL$SIG_SUFFIX"
     [ -s "$BUNDLE" ] || { fetch "$ASSET$SIG_SUFFIX" "$BUNDLE" >/dev/null 2>&1 || rm -f "$BUNDLE"; }
     [ -s "$BUNDLE" ] || { rm -f "$TARBALL" "$BUNDLE"; fail "the release has no signature ($ASSET$SIG_SUFFIX), so it cannot be verified. Nothing was installed."; }
@@ -583,6 +664,14 @@ main() {
   [ -x "$ROOT/app.new/node/bin/node" ] || fail "the tarball has no Node"
   if [ -d "$ROOT/app" ]; then rm -rf "$ROOT/app.old"; mv "$ROOT/app" "$ROOT/app.old"; fi
   mv "$ROOT/app.new" "$ROOT/app"
+  # Installed over an earlier version: keep it as previous.tar.zst for `dinobot rollback` (the new
+  # version's Node packs it; about a fifth of the folder), unless DINOBOT_KEEP_APP_OLD=1 (one release).
+  if [ -d "$ROOT/app.old" ] && [ "${DINOBOT_KEEP_APP_OLD:-0}" != 1 ] && [ -f "$ROOT/app/installer/lib/rollback.mjs" ]; then
+    if [ "$RICH" = 1 ]; then status "Keeping the previous version..."; fi
+    if DINOBOT_HOME=$ROOT "$ROOT/app/node/bin/node" --no-warnings "$ROOT/app/installer/lib/cli.mjs" keep-previous "$ROOT/app.old" >>"$ROOT/logs/install-previous.log" 2>&1; then
+      rm -rf "$ROOT/app.old"; say "The previous version is kept in $ROOT/previous.tar.zst (dinobot rollback)"
+    else say "Could not pack the previous version; it stays in $ROOT/app.old"; fi
+  fi
   rm -f "$TARBALL" "$ROOT/download/$NAME".tar.*
   T1=$(now_ms)
   if [ "$RICH" = 1 ]; then say_ok "Unpacked"; fi

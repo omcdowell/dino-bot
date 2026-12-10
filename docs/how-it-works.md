@@ -67,6 +67,10 @@ Push notifications and Live Activities are off unless you turn them on with
   (`curl -fsSL https://claude.ai/install.sh | bash`, as you, no sudo; it lands in `~/.local/bin`),
   then prints the login step. The app's "Install Claude Code" button runs the same installer and
   then starts the Claude Code login by itself. DinoBot never ships the Claude Code binary.
+- Before each daemon start, `~/.dinobot/logs` drops dated daemon logs older than 14 days. Images and
+  files sent in chats are **kept forever**. To prune them, set `"retention": {"mediaDays": 90}` (any
+  positive number of days) in `~/.dinobot/config.json`: originals and uploads older than that then go
+  at the next start; thumbnails stay, so chats still show a preview. `logDays` sets the log age (0 = keep).
 
 Flags: `--yes` (defaults, no questions), `--answers '{"extras":"coordinator"}'`,
 `--service systemd|launchd|none`, `--port`, `--no-herdr`, `--verbose`. `DINOBOT_PORT` picks the port.
@@ -152,6 +156,23 @@ and rooms. Only the engine differs.
     are pi's. No rewind or session list.
   - A reopened chat's history shows messages and tool calls, not thinking.
   - Images typed into the TUI are not kept (those sent from the app are).
+
+## Idle engines
+
+A bot's engine process (Claude Code on the SDK or in its TUI, `agy acp`, pi) stops once the bot has been idle for
+15 minutes, and starts again with its next message. The chat stays open and shows nothing; the next answer takes a
+few seconds longer to start. Nothing is lost: the memory, the inbox and the chat history live in the daemon, Claude
+Code on the SDK and pi resume the same session, and every turn gets the memory's view.
+
+- **When.** Only with nothing under way: no turn, no message queued or being delivered, no permission or question
+  waiting, no compaction, and on the SDK no background task (a process under Claude Code). A busy engine is asked
+  again a minute later.
+- **Opening a chat** no longer starts a Claude Code bot's engine; its first message does (or a message left in its
+  inbox).
+- **Setting.** `engines.idleMinutes` in config.json (`dinobot config set engines.idleMinutes 30`; written to the
+  daemon's env as `DINOBOT_ENGINE_IDLE_MINUTES`): the minutes (default 15, past the prompt cache's life, so a stop
+  costs no cache). `0` (the variable also takes `never`) is the rollback: engines run until the daemon stops, as
+  before. A change applies at the next daemon restart.
 
 ## Odd corners
 

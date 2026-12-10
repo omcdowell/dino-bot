@@ -166,6 +166,7 @@ export interface AgyPrintResult {
   status?: string;
   response?: string;
   error?: string;
+  /** As agy counts it (its own store agrees): `input_tokens` without the cache reads, `output_tokens` with the thinking. */
   usage?: { input_tokens?: number; output_tokens?: number; thinking_tokens?: number; cache_read_tokens?: number; total_tokens?: number };
 }
 

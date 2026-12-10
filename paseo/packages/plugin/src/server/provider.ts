@@ -592,9 +592,14 @@ export type ProviderEvent =
       type: "session.prompt_result";
       sessionId: string;
       clientMessageId: string;
+      /**
+       * `row: "on-take"`: the provider records the message's user row itself (a `user_message` item with this
+       * clientMessageId) when the agent takes it, which can be well after the send (a steer folded into the turn at
+       * its next tool result, a message behind others). Without it the daemon records the row at once.
+       */
       result:
-        | { type: "turn"; turnId: string }
-        | { type: "steer"; turnId: string }
+        | { type: "turn"; turnId: string; row?: "on-take" }
+        | { type: "steer"; turnId: string; row?: "on-take" }
         | { type: "completed" }
         | { type: "failed"; error: ProviderError };
     }
@@ -1372,8 +1377,8 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       sessionId: idSchema,
       clientMessageId: idSchema,
       result: z.union([
-        z.object({ type: z.literal("turn"), turnId: idSchema }).strip(),
-        z.object({ type: z.literal("steer"), turnId: idSchema }).strip(),
+        z.object({ type: z.literal("turn"), turnId: idSchema, row: z.literal("on-take").optional() }).strip(),
+        z.object({ type: z.literal("steer"), turnId: idSchema, row: z.literal("on-take").optional() }).strip(),
         z.object({ type: z.literal("completed") }).strip(),
         z.object({ type: z.literal("failed"), error: providerErrorSchema }).strip(),
       ]),

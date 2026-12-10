@@ -1110,6 +1110,8 @@ class PluginAgentClient implements AgentClient {
 class PluginAgentSession implements AgentSession {
   readonly initialTimeline: ImportedProviderSession["timeline"];
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
+  /** Sent messages whose user row the provider records itself when its agent takes them. */
+  private readonly rowOnTake = new Set<string>();
   private readonly history: AgentStreamEvent[] = [];
   private readonly pendingPermissions = new Map<string, AgentPermissionRequest>();
   private readonly permissionResponses = new Map<string, AgentPermissionResponse>();
@@ -1183,7 +1185,10 @@ class PluginAgentSession implements AgentSession {
         : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
     });
     if (result.type === "failed") throw providerError(result.error);
-    if (result.type === "turn" || result.type === "steer") return { turnId: result.turnId };
+    if (result.type === "turn" || result.type === "steer") {
+      if (result.row === "on-take") this.rowOnTake.add(clientMessageId);
+      return { turnId: result.turnId };
+    }
 
     const turnId = `command-${clientMessageId}`;
     this.publish({ type: "turn_started", provider: this.provider, turnId });
@@ -1195,8 +1200,9 @@ class PluginAgentSession implements AgentSession {
     prompt: AgentPromptInput,
     options: SteerActiveTurnOptions,
   ): Promise<SteerResult> {
+    const clientMessageId = options.clientMessageId ?? randomUUID();
     const result = await this.bridge.prompt({
-      clientMessageId: options.clientMessageId ?? randomUUID(),
+      clientMessageId,
       delivery: "steer",
       input: { type: "message", content: mapPromptContent(prompt) },
       ...(options.outputSchema === undefined
@@ -1204,9 +1210,14 @@ class PluginAgentSession implements AgentSession {
         : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
       clearPendingPermissions: options.clearPendingPermissions,
     });
-    return result.type === "steer" && result.turnId === options.expectedTurnId
-      ? { status: "accepted" }
-      : { status: "unavailable" };
+    if (result.type !== "steer" || result.turnId !== options.expectedTurnId) return { status: "unavailable" };
+    if (result.row === "on-take") this.rowOnTake.add(clientMessageId);
+    return { status: "accepted" };
+  }
+
+  /** The provider records this message's user row when its agent takes it (prompt_result row "on-take"); asked once. */
+  takesPromptRow(clientMessageId: string): boolean {
+    return this.rowOnTake.delete(clientMessageId);
   }
 
   subscribe(callback: (event: AgentStreamEvent) => void): () => void {

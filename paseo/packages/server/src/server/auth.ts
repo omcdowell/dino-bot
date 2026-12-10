@@ -38,7 +38,7 @@ export function hashDaemonPassword(password: string): string {
 }
 
 /** Where the daemon keeps the bcrypt hash of PASEO_PASSWORD between starts (mode 600). */
-export const DAEMON_PASSWORD_HASH_FILE = "daemon-password-hash";
+export const DAEMON_PASSWORD_HASH_FILE = "daemon-password-hash" as const;
 
 /**
  * The bcrypt hash of a PASEO_PASSWORD from the environment, the same one at every start while

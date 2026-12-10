@@ -382,6 +382,10 @@ export interface PaseoAgentHandle {
    * not resumed.
    */
   setLabels(labels: Record<string, string>): Promise<void>;
+  /** Switches the running agent's model (null: the provider's default) without a new session. */
+  setModel(modelId: string | null): Promise<void>;
+  /** Sets the running agent's thinking option (null: the model's default). */
+  setThinkingOption(thinkingOptionId: string | null): Promise<void>;
   detach(): Promise<void>;
   subscribe(handler: (update: PaseoAgentUpdate) => void): () => void;
 }
@@ -984,6 +988,10 @@ function createAgentHandleFactory(
         return result;
       },
       setLabels: (labels) => daemonClient.updateAgent(id, { labels }),
+      setModel: (modelId) => daemonClient.setAgentModel(id, modelId),
+      setThinkingOption: async (thinkingOptionId) => {
+        await daemonClient.setAgentThinkingOption(id, thinkingOptionId);
+      },
       detach: async () => {
         await daemonClient.detachAgent(id);
       },

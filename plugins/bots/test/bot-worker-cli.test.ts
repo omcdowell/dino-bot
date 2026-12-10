@@ -51,6 +51,13 @@ test("add: launcher from PASEO_AGENT_ID, pane from herdr", async () => {
   assert.equal(JSON.parse(h.out[0]!).ok, true);
 });
 
+test("add: --minutes (launch.sh's estimate, the background-job cap) is recorded; bad values refused", async () => {
+  const h = harness({}, []);
+  assert.equal(await run(["add", "wp-m", "--bot", "emmet-brickowski", "--minutes", "45"], h.deps), 0);
+  assert.equal(h.registry()[0].minutes, 45);
+  for (const bad of ["0", "ten", "1.5"]) assert.equal(await run(["add", "wp-m", "--bot", "emmet-brickowski", "--minutes", bad], h.deps), 2);
+});
+
 test("add: outside Paseo needs --bot; explicit --pane; bad names refused", async () => {
   const h = harness({}, []);
   assert.equal(await run(["add", "wp-y"], h.deps), 2);
@@ -196,4 +203,17 @@ test("add --launch-id --since records launch.sh's id and start time; bad values 
   assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--since", "yesterday"], h.deps), 2);
   assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--since", "2026-10-08T07:30:00.000Z"], h.deps), 2, "a start after the record is refused");
   assert.equal(await run(["add", "wp-r", "--bot", "emmet-brickowski", "--launch-id", "bad id"], h.deps), 2);
+});
+
+test("add --engine agy --session-id records an Antigravity worker and its conversation id; other engines refused", async () => {
+  const h = harness({}, [{ name: "agy-w", pane_id: "w5:p4", agent_status: "working" }]);
+  assert.equal(await run(["add", "agy-w", "--bot", "emmet-brickowski", "--engine", "agy", "--session-id", "19643edd-7aff-4196-8121-def1ed298545"], h.deps), 0);
+  const record = h.registry()[0];
+  assert.equal(record.engine, "agy");
+  assert.equal(record.sessionId, "19643edd-7aff-4196-8121-def1ed298545");
+  assert.equal(await run(["add", "agy-w", "--bot", "emmet-brickowski", "--engine", "gemini"], h.deps), 2);
+  assert.match(h.err.join("\n"), /--engine must be pi, cc or agy/);
+  // A registry read keeps the engine (resume hints need it).
+  assert.equal(await run(["list", "--all"], h.deps), 0);
+  assert.ok(h.out.some((l) => l.includes("agy-w")), h.out.join("\n"));
 });

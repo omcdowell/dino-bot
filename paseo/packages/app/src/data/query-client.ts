@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { PersistedQueryClient } from "@/plugins/plugin-cache";
 import { createPersistedQueries } from "./persisted-queries";
+import { startQueryManagers } from "./query-managers";
 
 /**
  * The app's query client. Queries marked `meta: { persist: true }` are kept on the device (see
@@ -25,6 +26,7 @@ let started = false;
 export function startPersistedQueries(): void {
   if (started) return;
   started = true;
+  startQueryManagers();
   persistedQueries.track(queryClient);
   void persistedQueries.restore(queryClient);
 }

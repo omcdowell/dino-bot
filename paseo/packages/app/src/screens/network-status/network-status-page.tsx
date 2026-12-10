@@ -1,5 +1,6 @@
 import * as Clipboard from "expo-clipboard";
-import { Activity, Copy } from "lucide-react-native";
+import Activity from "lucide-react-native/icons/activity";
+import Copy from "lucide-react-native/icons/copy";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";

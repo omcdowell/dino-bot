@@ -10,20 +10,18 @@ import React, {
   type SetStateAction,
 } from "react";
 import { Pressable, Text, View, type LayoutChangeEvent } from "react-native";
-import {
-  CopyX,
-  ArrowLeftToLine,
-  ArrowRightToLine,
-  Copy,
-  Pencil,
-  RotateCw,
-  Columns2,
-  Rows2,
-  Ellipsis,
-  Maximize,
-  Minimize,
-  X,
-} from "lucide-react-native";
+import CopyX from "lucide-react-native/icons/copy-x";
+import ArrowLeftToLine from "lucide-react-native/icons/arrow-left-to-line";
+import ArrowRightToLine from "lucide-react-native/icons/arrow-right-to-line";
+import Copy from "lucide-react-native/icons/copy";
+import Pencil from "lucide-react-native/icons/pencil";
+import RotateCw from "lucide-react-native/icons/rotate-cw";
+import Columns2 from "lucide-react-native/icons/columns-2";
+import Rows2 from "lucide-react-native/icons/rows-2";
+import Ellipsis from "lucide-react-native/icons/ellipsis";
+import Maximize from "lucide-react-native/icons/maximize";
+import Minimize from "lucide-react-native/icons/minimize";
+import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Animated from "react-native-reanimated";
 import { useTranslation } from "react-i18next";

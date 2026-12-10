@@ -42,7 +42,7 @@ function world() {
   };
   const pushes: PushRequest[] = [];
   let next: PushOutcome = { kind: "sent", sent: 1, nextSlotAt: "2026-10-10T08:10:00.000Z" };
-  let status: PushStatus = { reachable: true, configured: true, devices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: false };
+  let status: PushStatus = { reachable: true, configured: true, devices: 1, expoDevices: 0, nextSlotAt: null, rateWindowSeconds: 600, perSender: false };
   const statusAsked: Array<string | undefined> = [];
   const push: PushPort = {
     status: async (sender?: string) => {
@@ -203,16 +203,41 @@ test("--dry-run: predicts from /status and writes nothing", async () => {
   let r = await w.as("bitzer", ["user", "--dry-run", "--text", "x"]);
   assert.equal(r.exit, 0);
   assert.equal(w.outs.at(-1).dryRun, true);
-  w.setStatus({ reachable: true, configured: true, devices: 1, nextSlotAt: "2026-10-10T08:09:00.000Z", rateWindowSeconds: 600, perSender: false });
+  w.setStatus({ reachable: true, configured: true, devices: 1, expoDevices: 0, nextSlotAt: "2026-10-10T08:09:00.000Z", rateWindowSeconds: 600, perSender: false });
   r = await w.as("bitzer", ["user", "--dry-run", "--text", "x"]);
   assert.equal(r.exit, 3);
   assert.equal(w.outs.at(-1).detail, "rate_limited");
   assert.deepEqual(w.statusAsked, ["bitzer", "bitzer"], "dry run asks for the bot's own slot");
   assert.equal(existsSync(w.slotsPath), false, "a dry-run refusal leaves no expiry notice");
-  w.setStatus({ reachable: true, configured: true, devices: 0, nextSlotAt: null, rateWindowSeconds: 600, perSender: false });
+  w.setStatus({ reachable: true, configured: true, devices: 0, expoDevices: 0, nextSlotAt: null, rateWindowSeconds: 600, perSender: false });
   assert.equal((await w.as("bitzer", ["user", "--dry-run", "--text", "x"])).exit, 3);
   assert.equal(w.outs.at(-1).detail, "no_device");
   w.setStatus({ reachable: false, message: "not running" });
+  assert.equal((await w.as("bitzer", ["user", "--dry-run", "--text", "x"])).exit, 3);
+  assert.equal(w.outs.at(-1).detail, "push_unavailable");
+  assert.equal(w.pushes.length, 0);
+  assert.equal(existsSync(join(w.bots, "bitzer", "dm", "outbox.jsonl")), false);
+});
+
+test("--dry-run counts Expo push tokens like the add-on's /notify does (APNs + Expo)", async () => {
+  const w = world();
+  const st = { reachable: true, configured: true, devices: 0, expoDevices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: true } as const;
+  // only an Expo token registered: the real push goes out, so the dry run says OK
+  w.setStatus(st);
+  let r = await w.as("bitzer", ["user", "--dry-run", "--text", "x"]);
+  assert.equal(r.exit, 0);
+  assert.equal(w.outs.at(-1).dryRun, true);
+  // add-on without raw APNs config but with an Expo token still sends through Expo
+  w.setStatus({ ...st, configured: false });
+  assert.equal((await w.as("bitzer", ["user", "--dry-run", "--text", "x"])).exit, 0);
+  // nothing at all: still no_device, and the reason names the Expo token too
+  w.setStatus({ ...st, expoDevices: 0 });
+  r = await w.as("bitzer", ["user", "--dry-run", "--text", "x"]);
+  assert.equal(r.exit, 3);
+  assert.equal(w.outs.at(-1).detail, "no_device");
+  assert.match(w.outs.at(-1).reason, /Expo/);
+  // nothing and not configured: unavailable, as before
+  w.setStatus({ ...st, expoDevices: 0, configured: false });
   assert.equal((await w.as("bitzer", ["user", "--dry-run", "--text", "x"])).exit, 3);
   assert.equal(w.outs.at(-1).detail, "push_unavailable");
   assert.equal(w.pushes.length, 0);
@@ -292,11 +317,18 @@ test("httpPush: no token file or nothing listening -> unavailable with a clear r
 });
 
 test("httpPush.status", async (t) => {
-  const a = await fakeAddon(t, () => ({ status: 200, body: { ok: true, configured: true, devices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: false } }));
+  const answers: unknown[] = [
+    { ok: true, configured: true, devices: 1, expoDevices: 2, nextSlotAt: null, rateWindowSeconds: 600, perSender: false },
+    {},
+    // an older add-on without expoDevices: counts as 0
+    { ok: true, configured: true, devices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: false },
+  ];
+  const a = await fakeAddon(t, () => ({ status: 200, body: answers.shift() }));
   assert.deepEqual(await httpPush({ PASEO_APNS_DIR: a.dir }).status(), {
     reachable: true,
     configured: true,
     devices: 1,
+    expoDevices: 2,
     nextSlotAt: null,
     rateWindowSeconds: 600,
     perSender: false,
@@ -304,6 +336,8 @@ test("httpPush.status", async (t) => {
   assert.equal(a.seen[0]!.path, "/status");
   await httpPush({ PASEO_APNS_DIR: a.dir }).status("worker:w1");
   assert.equal(a.seen[1]!.path, "/status?sender=worker%3Aw1");
+  const legacy = await httpPush({ PASEO_APNS_DIR: a.dir }).status();
+  assert.equal(legacy.reachable && legacy.expoDevices, 0);
 });
 
 // ---- per-bot limit and the slot-open notice (push-per-bot) -----------------------------------

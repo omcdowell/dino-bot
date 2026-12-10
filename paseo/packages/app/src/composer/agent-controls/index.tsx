@@ -8,6 +8,11 @@ import {
   type ReactElement,
   type RefObject,
 } from "react";
+import {
+  PluginAgentModelMenuView,
+  useAgentModelMenu,
+  type AgentModelMenuMatch,
+} from "@/plugins/agent-model-menu/view";
 import { useTranslation } from "react-i18next";
 import { router } from "expo-router";
 import {
@@ -23,7 +28,7 @@ import {
 } from "react-native";
 import { StyleSheet, useUnistyles } from "react-native-unistyles";
 import { useShallow } from "zustand/shallow";
-import { Settings2 } from "lucide-react-native";
+import Settings2 from "lucide-react-native/icons/settings-2";
 import { getAgentFeatureIcon, ThinkingIcon } from "@/agent-controls/icons";
 import { formatThinkingOptionLabel } from "@/agent-controls/labels";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
@@ -396,6 +401,7 @@ type AgentControlsSlice = {
   features: AgentFeature[] | undefined;
   runtimeThinkingOptionId: string | null;
   thinkingOptionId: string | null | undefined;
+  labels: Record<string, string>;
   lastUsage: unknown;
 } | null;
 
@@ -416,6 +422,7 @@ function selectAgentControlsSlice(
     features: currentAgent.features,
     runtimeThinkingOptionId: currentAgent.runtimeInfo?.thinkingOptionId ?? null,
     thinkingOptionId: currentAgent.thinkingOptionId,
+    labels: currentAgent.labels,
     lastUsage: currentAgent.lastUsage,
   };
 }
@@ -1549,7 +1556,106 @@ function ThinkingComboboxOption({
   );
 }
 
-export const AgentControls = memo(function AgentControls({
+/** Sets an agent feature and remembers it as the provider's preference. */
+function useSetAgentFeature(serverId: string, agentId: string, agentProvider: string | undefined) {
+  const { updatePreferences } = useFormPreferences();
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const toast = useToast();
+  return useCallback(
+    (featureId: string, value: unknown) => {
+      if (!client || !agentProvider) {
+        return;
+      }
+      void updatePreferences((current) =>
+        mergeProviderPreferences({
+          preferences: current,
+          provider: agentProvider,
+          updates: {
+            featureValues: {
+              [featureId]: value,
+            },
+          },
+        }),
+      ).catch((error) => {
+        console.warn("[AgentControls] persist feature preference failed", error);
+      });
+      void client.setAgentFeature(agentId, featureId, value).catch((error) => {
+        console.warn("[AgentControls] setAgentFeature failed", error);
+        toast.error(toErrorMessage(error));
+      });
+    },
+    [agentId, agentProvider, client, toast, updatePreferences],
+  );
+}
+
+/**
+ * A plugin's own model menu (bots: engine + model + thinking) in place of the model, thinking and profile controls
+ * (and their Command Center entries); mode and features stay.
+ */
+function PluginMenuAgentControls({
+  match,
+  agentId,
+  serverId,
+  onDropdownClose,
+  isCompactLayout,
+}: AgentControlsProps & { match: AgentModelMenuMatch }) {
+  const agent = useSessionStore(
+    useShallow((state) => selectAgentControlsSlice(state, serverId, agentId)),
+  );
+  const client = useSessionStore((state) => state.sessions[serverId]?.client ?? null);
+  const modeControl = useLiveAgentModeControl(serverId, agentId);
+  const handleSetFeature = useSetAgentFeature(serverId, agentId, agent?.provider);
+  if (!agent) {
+    return null;
+  }
+  return (
+    <>
+      <PluginAgentModelMenuView
+        match={match}
+        serverId={serverId}
+        agentId={agentId}
+        provider={agent.provider}
+        model={agent.runtimeModelId ?? agent.model}
+        thinkingOptionId={agent.runtimeThinkingOptionId ?? agent.thinkingOptionId}
+        labels={agent.labels}
+        disabled={!client}
+      />
+      <ControlledAgentControls
+        provider={agent.provider}
+        features={agent.features}
+        onSetFeature={handleSetFeature}
+        onDropdownClose={onDropdownClose}
+        disabled={!client}
+        modeControl={modeControl}
+        modelSelectorServerId={serverId}
+        isCompactLayout={isCompactLayout}
+      />
+    </>
+  );
+}
+
+function selectAgentMenuKey(
+  state: ReturnType<typeof useSessionStore.getState>,
+  serverId: string,
+  agentId: string,
+): { provider: string; labels: Record<string, string> } | null {
+  const agent = state.sessions[serverId]?.agents?.get(agentId);
+  return agent ? { provider: agent.provider, labels: agent.labels } : null;
+}
+
+/** The composer's agent controls: a plugin's model menu when one claims the agent, else the app's own. */
+export const AgentControls = memo(function AgentControls(props: AgentControlsProps) {
+  const agent = useSessionStore(
+    useShallow((state) => selectAgentMenuKey(state, props.serverId, props.agentId)),
+  );
+  const match = useAgentModelMenu(props.serverId, agent);
+  if (match) {
+    return <PluginMenuAgentControls {...props} match={match} />;
+  }
+  return <AppAgentControls {...props} />;
+});
+
+const AppAgentControls = memo(function AppAgentControls({
   agentId,
   serverId,
   onDropdownClose,
@@ -1700,31 +1806,7 @@ export const AgentControls = memo(function AgentControls({
     [activeModelId, agentId, agentProvider, client, toast, updatePreferences],
   );
 
-  const handleSetFeature = useCallback(
-    (featureId: string, value: unknown) => {
-      if (!client || !agentProvider) {
-        return;
-      }
-      void updatePreferences((current) =>
-        mergeProviderPreferences({
-          preferences: current,
-          provider: agentProvider,
-          updates: {
-            featureValues: {
-              [featureId]: value,
-            },
-          },
-        }),
-      ).catch((error) => {
-        console.warn("[AgentControls] persist feature preference failed", error);
-      });
-      void client.setAgentFeature(agentId, featureId, value).catch((error) => {
-        console.warn("[AgentControls] setAgentFeature failed", error);
-        toast.error(toErrorMessage(error));
-      });
-    },
-    [agentId, agentProvider, client, toast, updatePreferences],
-  );
+  const handleSetFeature = useSetAgentFeature(serverId, agentId, agentProvider);
 
   const commandCenterControls = useMemo<AgentControlCommandCenterSource>(
     () => ({

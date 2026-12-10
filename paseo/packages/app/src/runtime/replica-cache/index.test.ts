@@ -469,8 +469,10 @@ describe("ReplicaCache", () => {
     expect(textReads).toBe(0);
     await cache.flush();
     expect(textReads).toBe(1);
+    // R10: the chat's sync cursor goes in the same transaction as its rows.
     expect(storage.changes[0]?.upserts.map(({ kind, id }) => ({ kind, id }))).toEqual([
       { kind: "timeline", id: "agent-1" },
+      { kind: "cursor", id: "chat:agent-1" },
     ]);
   });
 
@@ -1047,13 +1049,15 @@ describe("chat history on disk", () => {
     const cache = createCache(storage);
     cache.commitTimeline(SERVER_ID, "agent-1", longTimeline(150));
     await cache.flush();
+    // R10: the chat cursor moves with every write; the pages are written once.
     expect(storage.changes.at(-1)?.upserts.map((row) => row.kind)).toEqual([
       "timeline",
       "timeline_page",
+      "cursor",
     ]);
     cache.commitTimeline(SERVER_ID, "agent-1", longTimeline(160));
     await cache.flush();
-    expect(storage.changes.at(-1)?.upserts.map((row) => row.kind)).toEqual(["timeline"]);
+    expect(storage.changes.at(-1)?.upserts.map((row) => row.kind)).toEqual(["timeline", "cursor"]);
     const head = await cache.readTimeline(SERVER_ID, "agent-1");
     expect(head?.range?.startSeq).toBe(101);
     expect(head?.items).toHaveLength(60);

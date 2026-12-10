@@ -167,12 +167,25 @@ function assertDirectEndpointAllowed(
   }
 }
 
+/** The optional client hooks a caller passes through (capabilities, trace, the hello's cursors). */
+function clientHooks(
+  options?: Pick<DaemonClientConfig, "capabilities" | "trace" | "resumeCursors">,
+): Partial<Pick<DaemonClientConfig, "capabilities" | "trace" | "resumeCursors">> {
+  return {
+    ...(options?.capabilities ? { capabilities: options.capabilities } : {}),
+    ...(options?.trace ? { trace: options.trace } : {}),
+    ...(options?.resumeCursors ? { resumeCursors: options.resumeCursors } : {}),
+  };
+}
+
 export async function buildClientConfig(
   connection: HostConnection,
   serverId?: string,
   options?: {
     capabilities?: DaemonClientConfig["capabilities"];
     trace?: DaemonClientConfig["trace"];
+    /** R10: the hello's sync cursors. A probe that becomes the host's client keeps saying hello. */
+    resumeCursors?: DaemonClientConfig["resumeCursors"];
     password?: string;
     /** QR2: the one-use ticket of the pairing code being used (pairing probes only). */
     pairingTicket?: string;
@@ -202,8 +215,7 @@ export async function buildClientConfig(
     suppressSendErrors: true,
     reconnect: { enabled: false },
     ...resolveConnectionCredentials(connection, options),
-    ...(options?.capabilities ? { capabilities: options.capabilities } : {}),
-    ...(options?.trace ? { trace: options.trace } : {}),
+    ...clientHooks(options),
     ...((connection.type === "directSocket" || connection.type === "directPipe") &&
     desktopTransportFactory
       ? { transportFactory: desktopTransportFactory }
@@ -338,6 +350,7 @@ interface ProbeOptions {
   localCredential?: DaemonClientConfig["localCredential"];
   capabilities?: DaemonClientConfig["capabilities"];
   trace?: DaemonClientConfig["trace"];
+  resumeCursors?: DaemonClientConfig["resumeCursors"];
   policy?: { tailnetOnly: boolean };
 }
 

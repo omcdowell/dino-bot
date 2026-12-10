@@ -2876,6 +2876,22 @@ describe("PiRpcAgentClient", () => {
     ]);
   });
 
+  test("the global catalogue asks the launcher not to fetch a missing pi pack", async () => {
+    const pi = new FakePi();
+    await createClient(pi).fetchCatalog({ scope: "global", force: false });
+    expect(pi.recordedLaunches[0]).toMatchObject({ env: { PASEO_PACK_NO_FETCH: "1" } });
+  });
+
+  test("a workspace catalogue, which agent create waits on, may fetch the pi pack", async () => {
+    const pi = new FakePi();
+    await createClient(pi).fetchCatalog({
+      scope: "workspace",
+      cwd: "/workspace/bot",
+      force: false,
+    });
+    expect(pi.recordedLaunches[0]?.env?.PASEO_PACK_NO_FETCH).toBeUndefined();
+  });
+
   test("honors per-model Pi thinking maps and clamps the catalog default upward", async () => {
     const pi = new FakePi();
     pi.queueSessionSetup((session) => {

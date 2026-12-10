@@ -22,12 +22,21 @@
  *
  * Starvation guard: when the head of a lower lane has waited STARVATION_MS while higher lanes kept
  * the socket busy, it gets one batch, then strict order resumes.
+ *
+ * Constrained mode (R11, design P0–P3 only): while the client reports a constrained link, lanes 3
+ * and up (other chats, bodies, history pages) get no starvation picks. They go only when lanes 1–2
+ * are empty, the socket buffer is empty and no foreground frame went out for CONSTRAINED_QUIET_MS,
+ * one batch of at most CONSTRAINED_BATCH_BYTES at a time. So they use idle time and never hold a
+ * token frame back by more than one small batch.
  */
 export const LANE_COUNT = 7;
 export const BATCH_MAX_BYTES = 16 * 1024;
 export const STARVATION_MS = 250;
 export const DEFAULT_LOW_WATER_BYTES = 32 * 1024;
 export const LINGER_MS = 80;
+export const CONSTRAINED_FOREGROUND_LANE = 2;
+export const CONSTRAINED_QUIET_MS = 300;
+export const CONSTRAINED_BATCH_BYTES = 4 * 1024;
 
 export type Lane = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -46,6 +55,8 @@ export interface PrioritySendQueueOptions {
   send: (payload: string, messages: number) => void;
   lowWaterBytes?: number;
   lingerMs?: number;
+  /** R11: true while the client's link is constrained (heartbeat `linkConstrained`). */
+  constrained?: () => boolean;
   now?: () => number;
   schedule?: (callback: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
@@ -64,6 +75,7 @@ export class PrioritySendQueue {
   private readonly lingerMs: number;
   private immediate = false;
   private closed = false;
+  private lastForegroundAt = Number.NEGATIVE_INFINITY;
   /** Counters for diagnostics and tests. */
   readonly stats = { frames: 0, messages: 0, batches: 0, starvationPicks: 0, promotions: 0 };
 
@@ -152,12 +164,21 @@ export class PrioritySendQueue {
     this.lingerBytes = 0;
   }
 
-  /** Sends everything queued now, in lane order, ignoring the watermark (before a binary frame). */
+  /** Sends everything queued now, in lane order, ignoring the watermark. */
   flushAll(): void {
+    this.flushThrough((LANE_COUNT - 1) as Lane);
+  }
+
+  /**
+   * Sends lanes 0..`lane` now, ignoring the watermark (G8: before a binary frame, so it cannot
+   * overtake the JSON of its own stream). Lower lanes stay queued and keep their priority.
+   */
+  flushThrough(lane: Lane): void {
     if (this.closed) return;
     this.clearLinger();
-    for (let lane = 0; lane < LANE_COUNT; lane += 1)
-      while (this.lanes[lane]!.length > 0) this.sendBatch(lane as Lane);
+    for (let index = 0; index <= lane; index += 1)
+      while (this.lanes[index]!.length > 0) this.sendBatch(index as Lane);
+    if (this.hasLowerWork()) this.requestDrain();
   }
 
   /** Synchronous drain (tests, and the scheduled callback). */
@@ -171,10 +192,15 @@ export class PrioritySendQueue {
     if (this.closed) return;
     // Lane 0 never waits for the watermark.
     while (this.lanes[0]!.length > 0) this.sendBatch(0);
+    const constrained = this.options.constrained?.() === true;
     while (this.hasLowerWork()) {
       if (this.options.pendingBytes() >= this.lowWater) {
         this.timer = this.schedule(() => this.drain(), 10);
         return;
+      }
+      if (constrained) {
+        if (!this.drainConstrainedStep()) return;
+        continue;
       }
       const starving = this.starvingLane();
       if (starving !== null) {
@@ -187,8 +213,28 @@ export class PrioritySendQueue {
     }
   }
 
+  /** One step of a constrained drain; false when the rest has to wait (a timer is set). */
+  private drainConstrainedStep(): boolean {
+    const lane = this.lanes.findIndex((queue, index) => index > 0 && queue.length > 0) as Lane;
+    if (lane <= CONSTRAINED_FOREGROUND_LANE) {
+      this.sendBatch(lane);
+      return true;
+    }
+    const quietFor = this.now() - this.lastForegroundAt;
+    if (this.options.pendingBytes() > 0 || quietFor < CONSTRAINED_QUIET_MS) {
+      const wait = this.options.pendingBytes() > 0 ? 50 : CONSTRAINED_QUIET_MS - quietFor;
+      this.timer = this.schedule(() => this.drain(), Math.max(10, Math.ceil(wait)));
+      return false;
+    }
+    this.sendBatch(lane, CONSTRAINED_BATCH_BYTES);
+    // Let the batch leave before the next one: the socket buffer has to empty again.
+    this.timer = this.schedule(() => this.drain(), 50);
+    return false;
+  }
+
   private hasLowerWork(): boolean {
-    for (let index = 1; index < LANE_COUNT; index += 1) if (this.lanes[index]!.length > 0) return true;
+    for (let index = 1; index < LANE_COUNT; index += 1)
+      if (this.lanes[index]!.length > 0) return true;
     return false;
   }
 
@@ -224,13 +270,14 @@ export class PrioritySendQueue {
   }
 
   /** Takes messages from the head of `lane` (and, for a batch, from the same lane only). */
-  private sendBatch(lane: Lane): void {
+  private sendBatch(lane: Lane, maxBytes = BATCH_MAX_BYTES): void {
     const queue = this.lanes[lane]!;
     const taken: QueuedMessage[] = [];
     let bytes = 0;
+    if (lane <= CONSTRAINED_FOREGROUND_LANE) this.lastForegroundAt = this.now();
     while (queue.length > 0) {
       const next = queue[0]!;
-      if (taken.length > 0 && bytes + next.bytes > BATCH_MAX_BYTES) break;
+      if (taken.length > 0 && bytes + next.bytes > maxBytes) break;
       taken.push(queue.shift()!);
       bytes += next.bytes;
     }

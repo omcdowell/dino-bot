@@ -24,9 +24,10 @@ import {
 } from "../shared/manage";
 import { BOT_ID_RE } from "../shared/rooms/schema";
 import { agentsMdFor } from "../shared/templates";
-import { engineOfProvider, readChatSetting, runnableProvider, writeChatSetting, type ChatRun } from "../shared/engines";
+import { engineById, engineOfProvider, readChatSetting, runnableProvider, writeChatSetting, type ChatRun, type EngineEntry } from "../shared/engines";
+import { menuEngine, summariesInfo } from "../shared/engine-menu";
 import { readSettingsAt, type HostModels, type ModelPick } from "./settings";
-import { parseRunner, resolveRunner, type CompactorRunner } from "./cc/compactor-runner";
+import { botRunner, parseRunner, resolveRunner, summaryRunners, type CompactorRunner } from "./cc/compactor-runner";
 import { ccCompactorPick } from "./cc/setup-models";
 import { AVATAR_PACK, AvatarJsonSchema, parseAvatar, randomDefaultAvatar, type AvatarJson } from "../shared/avatar";
 import {
@@ -255,16 +256,18 @@ export interface CompactorChoice {
 }
 
 /**
- * Where a Claude Code bot's summaries run (FF1, server/cc/compactor-runner.ts): `runner` is the bot's own setting
- * (profile config.json `compactorRunner`, "auto" when it has none), `effectiveRunner` what that means now (with the
- * model and the host default), `ccBot` whether the bot runs on Claude Code (it has a Claude Code engine state).
+ * Where a bot's summaries run (FF1, AS1; server/cc/compactor-runner.ts): `runner` is the bot's own setting (profile
+ * config.json `compactorRunner`, "auto" when it has none or its engine cannot take it), `effectiveRunner` what that
+ * means now (with the engine, the model and the host default), `ccBot` whether the bot runs on Claude Code, `summaries`
+ * its engine and the runners it may pick (absent for pi bots: pi-optchat writes their summaries).
  */
 export type RunnerSetting = "auto" | CompactorRunner;
 export interface CompactorRunnerInfo {
   runner: RunnerSetting;
   effectiveRunner: CompactorRunner;
   ccBot: boolean;
-  hostRunner: CompactorRunner | null;
+  hostRunner: Exclude<CompactorRunner, "engine"> | null;
+  summaries?: { engine: string; label: string; how: string | null; choices: RunnerSetting[]; model: string | null };
 }
 
 function compactorOf(value: unknown): CompactorChoice | null {
@@ -349,10 +352,25 @@ export class BotFiles {
     return this.withRunner(botId, choice ? { ...choice, isDefault: false } : { ...(await this.hostCompactor(botId)), isDefault: true }, bot);
   }
 
-  private withRunner<T extends CompactorChoice>(botId: string, choice: T, bot: CompactorRunner | null): T & CompactorRunnerInfo {
+  private async withRunner<T extends CompactorChoice>(botId: string, choice: T, bot: CompactorRunner | null): Promise<T & CompactorRunnerInfo> {
     const host = readSettingsAt(this.root).compactorRunner;
-    const { runner } = resolveRunner({ bot, compactor: choice, host });
-    return { ...choice, runner: bot ?? "auto", effectiveRunner: runner, ccBot: existsSync(join(this.root, ".cc", botId, "engine.json")), hostRunner: host };
+    const { engine, chat } = await this.botEngine(botId);
+    const entry = menuEngine(engine?.id);
+    const own = entry?.summaries.runner === "engine";
+    const { runner } = resolveRunner({ bot, compactor: choice, host, ownEngine: own });
+    const setting = botRunner(bot, own);
+    const summaries = entry ? summariesInfo(entry, chat) : null;
+    return { ...choice, runner: setting ?? "auto", effectiveRunner: runner, ccBot: engine?.id === "claude-code", hostRunner: host, ...(summaries ? { summaries } : {}) };
+  }
+
+  /**
+   * The engine the bot's chat runs on: its .bot.json `chat`; with none, Claude Code when it has a Claude Code engine
+   * state (a bot from before U6), else pi (the host's bot model is a pi model).
+   */
+  private async botEngine(botId: string): Promise<{ engine: EngineEntry | null; chat: ChatRun | null }> {
+    const chat = readChatSetting((await this.readMeta(botId)).chat);
+    if (chat) return { engine: engineOfProvider(chat.provider), chat };
+    return { engine: engineById(existsSync(join(this.root, ".cc", botId, "engine.json")) ? "claude-code" : "pi"), chat: null };
   }
 
   /** The host's compactor (setup), else the sign-in default for this bot (signInCompactor), else pi-optchat's own. */
@@ -375,6 +393,14 @@ export class BotFiles {
     if (!next) throw new ManageError("Pick a model and a thinking level.");
     const dir = await this.profileDir(botId);
     if (!existsSync(dir)) throw new ManageError(`No OptChat profile for ${botId}.`);
+    if (runner !== undefined && runner !== "auto") {
+      // Only a runner this bot's engine offers (AS1): "engine" needs an engine with its own completion.
+      const { engine } = await this.botEngine(botId);
+      const offered = summaryRunners(engine) ?? [];
+      if (parseRunner(runner) !== runner) throw new ManageError(`Not a compactor runner: ${String(runner)}`);
+      if (!offered.includes(runner))
+        throw new ManageError(`${engine?.label ?? "This"} bots cannot run summaries on "${runner}" (choices: ${offered.join(", ") || "none"}).`);
+    }
     const path = join(dir, "config.json");
     let config: Record<string, unknown>;
     let text: string | null = null;
@@ -399,10 +425,9 @@ export class BotFiles {
       config.compactor = next;
       await copyFile(path, `${path}.bak`);
     }
-    // The runner (FF1): "auto" removes the key, a runner sets it, none given leaves it as it is.
+    // The runner (FF1, AS1): "auto" removes the key, a runner this bot's engine offers sets it, none given leaves it.
     if (runner === "auto") delete config.compactorRunner;
-    else if (runner === "in-session" || runner === "pi") config.compactorRunner = runner;
-    else if (runner !== undefined) throw new ManageError(`Not a compactor runner: ${String(runner)}`);
+    else if (runner !== undefined) config.compactorRunner = runner;
     await atomicWrite(path, `${JSON.stringify(config, null, 2)}\n`, await modeOf(path, 0o600));
     return this.withRunner(botId, { ...next, isDefault: false }, parseRunner(config.compactorRunner));
   }

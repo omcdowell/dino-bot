@@ -6,6 +6,7 @@ import { botsAvatarPackRpc } from "../shared/avatar-rpc";
 import { botsListRpc, botsQuietRpc, QUIET_POLL_MS } from "../shared/rpc";
 import { botsWorkersRpc, outstandingCount, stalledCount, WORKERS_POLL_MS } from "../shared/workers-rpc";
 import { botStatus, quietApplies, type BotStatus } from "./status";
+import { latestPause } from "../shared/paused";
 import { pollUnlessPushed, useBotsPush } from "./push";
 import { updateAvatarPack, type FetchPack } from "./avatar-pack-store";
 
@@ -96,6 +97,9 @@ export function useBotsData() {
   const quiet: QuietAnswer = { ids: new Set(quietQuery.data?.agentIds ?? []), fetchedAt: quietQuery.dataUpdatedAt };
   const workerCounts = new Map((workers.data?.bots ?? []).map((b) => [b.botId, outstandingCount(b.workers)]));
   const stalledCounts = new Map((workers.data?.bots ?? []).map((b) => [b.botId, stalledCount(b.workers)]));
+  // Rate-limit pauses (server/limits.ts): the bot's own, else the latest of its paused workers'.
+  const pausedWorkers = new Map((workers.data?.bots ?? []).map((b) => [b.botId, latestPause(...b.workers.map((w) => w.pausedUntil))]));
+  const pausedUntil = new Map((list.data?.bots ?? []).map((b) => [b.id, b.pausedUntil ?? pausedWorkers.get(b.id) ?? null]));
   return {
     bots: list.data?.bots ?? [],
     isLoading: list.isLoading,
@@ -105,6 +109,8 @@ export function useBotsData() {
     workerCounts,
     /** Workers per bot that stopped on an error without reporting. */
     stalledCounts,
+    /** When a rate limit that paused the bot or its workers resets (null: not paused). */
+    pausedUntil,
     quiet,
     refetch: () => Promise.all([list.refetch(), workers.refetch(), quietQuery.refetch()]),
   };

@@ -10,6 +10,7 @@
  */
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
+import { realDir } from "../data-root.mjs";
 import type { ProviderPersistence, ProviderSessionSummary } from "@getpaseo/plugin/server/provider";
 import { memoryDirectory } from "pi-optchat/api";
 import { engineOfProvider, readChatSetting } from "../../shared/engines";
@@ -91,7 +92,7 @@ export function listCcSessions(
   extra: Iterable<string> = [],
   engine = "claude-code",
 ): ProviderSessionSummary[] {
-  const root = resolve(botsRoot);
+  const root = realDir(botsRoot);
   let names: string[] = [];
   try {
     names = readdirSync(root).filter((n) => !n.startsWith("."));
@@ -100,7 +101,7 @@ export function listCcSessions(
   const out: Array<ProviderSessionSummary & { at: number }> = [];
   for (const bot of names.sort()) {
     const dir = join(root, bot);
-    if (input.cwd && resolve(input.cwd) !== dir) continue;
+    if (input.cwd && realDir(resolve(input.cwd)) !== dir) continue;
     let profile = "";
     try {
       profile = readFileSync(join(dir, ".optchat-profile"), "utf8").trim();

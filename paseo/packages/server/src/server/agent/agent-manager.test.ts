@@ -1028,6 +1028,96 @@ test("orders an accepted steer before output emitted while acknowledgement is pe
   }
 });
 
+test("a provider that records a sent message's row when its agent takes it: the row sits there, accepted meanwhile", async () => {
+  class RowOnTakeSession extends SteeringTestSession {
+    takesPromptRow(): boolean {
+      return true;
+    }
+    override async startTurn(prompt: AgentPromptInput): Promise<{ turnId: string }> {
+      return await super.startTurn(prompt);
+    }
+    override async steerActiveTurn(
+      _prompt: AgentPromptInput,
+      options: import("./agent-sdk-types.js").SteerActiveTurnOptions,
+    ): Promise<import("./agent-sdk-types.js").SteerResult> {
+      this.steerCount += 1;
+      return options.expectedTurnId === `active-turn-${this.startCount}`
+        ? { status: "accepted" }
+        : { status: "unavailable" };
+    }
+  }
+  const session = new RowOnTakeSession({ provider: "codex", cwd: process.cwd() });
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-row-on-take-"));
+  const manager = new AgentManager({
+    clients: {
+      codex: new (class extends TestAgentClient {
+        override async createSession(): Promise<AgentSession> {
+          return session;
+        }
+      })(),
+    },
+    logger,
+  });
+  let agentId: string | null = null;
+  try {
+    const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+      workspaceId: undefined,
+    });
+    agentId = agent.id;
+    const run = manager.streamAgent(agent.id, "initial", { clientMessageId: "initial-client" });
+    void (async () => {
+      for await (const _event of run) {
+      }
+    })();
+    await manager.waitForAgentRunStart(agent.id);
+    // The turn's own message: no row until the provider records it, but accepted.
+    expect(manager.getSubmittedMessageOutcome(agent.id, "initial-client")).toBe("accepted");
+    expect(manager.getTimeline(agent.id)).not.toContainEqual(
+      expect.objectContaining({ type: "user_message", clientMessageId: "initial-client" }),
+    );
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: { type: "user_message", text: "initial", clientMessageId: "initial-client" },
+    });
+
+    await expect(
+      manager.steerAgentRun(agent.id, "hello", { clientMessageId: "hello-client" }),
+    ).resolves.toEqual({ status: "accepted" });
+    expect(manager.getSubmittedMessageOutcome(agent.id, "hello-client")).toBe("accepted");
+    // Output before the agent takes the steer stays before it; the row comes with the provider's.
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: { type: "assistant_message", text: "before the take" },
+    });
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: { type: "user_message", text: "hello", clientMessageId: "hello-client", messageId: "p-1" },
+    });
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "active-turn-1",
+      item: { type: "assistant_message", text: "after the take" },
+    });
+    await new Promise((r) => setTimeout(r, 20));
+    const rows = manager
+      .fetchTimeline(agent.id, { limit: 0 })
+      .rows.filter((row) => row.item.type === "user_message" || row.item.type === "assistant_message")
+      .map((row) => (row.item as { text: string }).text);
+    expect(rows).toEqual(["initial", "before the take", "hello", "after the take"]);
+    expect(manager.getSubmittedMessageRow(agent.id, "hello-client")).not.toBeNull();
+  } finally {
+    if (agentId) await manager.closeAgent(agentId).catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
 test("orders buffered pre-steer output before an immediately accepted steer", async () => {
   const session = new SteeringTestSession({ provider: "codex", cwd: process.cwd() });
   const workdir = mkdtempSync(join(tmpdir(), "agent-manager-steer-buffer-order-"));
@@ -2783,6 +2873,95 @@ test("cancelAgentRun preserves running state when the provider interrupt hangs",
   }
 });
 
+function runningShellCall(callId: string) {
+  return {
+    type: "tool_call" as const,
+    callId,
+    name: "shell",
+    status: "running" as const,
+    detail: { type: "shell" as const, command: "sleep 900" },
+    error: null,
+  };
+}
+
+function toolCallStatuses(manager: AgentManager, agentId: string) {
+  return manager
+    .getTimeline(agentId)
+    .flatMap((item) => (item.type === "tool_call" ? [[item.callId, item.status]] : []));
+}
+
+test("a forced cancel ends the turn and its running tool calls when the provider interrupt hangs", async () => {
+  const fixture = await createControlledInterruptFixture({
+    name: "interrupt-timeout-forced",
+    agentId: "00000000-0000-4000-8000-000000000313",
+    turnId: "hanging-interrupt-forced-turn",
+    interrupt: async () => await new Promise(() => {}),
+  });
+
+  try {
+    await fixture.startForegroundRun();
+    fixture.session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "hanging-interrupt-forced-turn",
+      item: runningShellCall("call-hanging-1"),
+    });
+
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId, { force: true })).resolves.toEqual(
+      { status: "settled" },
+    );
+    expect(fixture.session.interruptCalled).toBe(true);
+    expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("idle");
+    expect(fixture.manager.hasInFlightRun(fixture.agentId)).toBe(false);
+    expect(toolCallStatuses(fixture.manager, fixture.agentId)).toEqual([
+      ["call-hanging-1", "canceled"],
+    ]);
+
+    // The next message runs.
+    await fixture.startForegroundRun();
+    expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("running");
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
+test("cancelAgentRun closes tool calls the provider left running when its turn was canceled", async () => {
+  let fixture!: ControlledInterruptFixture;
+  fixture = await createControlledInterruptFixture({
+    name: "interrupt-open-tool",
+    agentId: "00000000-0000-4000-8000-000000000314",
+    turnId: "open-tool-turn",
+    interrupt: async (session) => {
+      session.pushEvent({
+        type: "turn_canceled",
+        provider: session.provider,
+        reason: "interrupted",
+        turnId: "open-tool-turn",
+      });
+    },
+  });
+
+  try {
+    await fixture.startForegroundRun();
+    fixture.session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "open-tool-turn",
+      item: runningShellCall("call-open-1"),
+    });
+
+    await expect(fixture.manager.cancelAgentRun(fixture.agentId)).resolves.toEqual({
+      status: "settled",
+    });
+    expect(fixture.manager.getAgent(fixture.agentId)?.lifecycle).toBe("idle");
+    expect(toolCallStatuses(fixture.manager, fixture.agentId)).toEqual([
+      ["call-open-1", "canceled"],
+    ]);
+  } finally {
+    await fixture.cleanup();
+  }
+});
+
 test("cancelAgentRun preserves the active turn when the provider rejects the interrupt", async () => {
   const fixture = await createControlledInterruptFixture({
     name: "interrupt-rejected",
@@ -3791,7 +3970,11 @@ test("an unavailable provider's own reason is the error; without one, the CLI hi
     }
   }
   const manager = new AgentManager({
-    clients: { codex: new ReasonClient(), opencode: new SilentClient(), claude: new TestAgentClient() },
+    clients: {
+      codex: new ReasonClient(),
+      opencode: new SilentClient(),
+      claude: new TestAgentClient(),
+    },
     registry: storage,
     logger,
   });

@@ -1,7 +1,7 @@
 /** Settings › Host › Agents › Workers: the global default engine for herdr workers (server/worker-default.ts). */
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSettings } from "../server/settings";
@@ -12,7 +12,30 @@ test("settings: workerEngine is cc, pi or null (automatic); anything else is aut
   assert.equal(parseSettings({}).workerEngine, null);
   assert.equal(parseSettings({ workerEngine: "cc" }).workerEngine, "cc");
   assert.equal(parseSettings({ workerEngine: "pi" }).workerEngine, "pi");
+  assert.equal(parseSettings({ workerEngine: "agy" }).workerEngine, "agy");
   assert.equal(parseSettings({ workerEngine: "codex" }).workerEngine, null);
+});
+
+test("the app may set agy (Antigravity) as the global worker default; it is never the automatic choice", async () => {
+  const root = mkdtempSync(join(tmpdir(), "worker-default-agy-set-"));
+  try {
+    const env = { PASEO_BOTS_ROOT: root };
+    let installed = true;
+    const deps = { claudeSignedIn: async () => true, piSignIns: () => [], agyInstalled: () => installed, env };
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: false, agy: true });
+    assert.deepEqual(await setWorkerDefault(root, "agy", deps), { engine: "agy", effective: "agy", claudeCode: true, pi: false, agy: true });
+    assert.equal(JSON.parse(readFileSync(join(root, ".settings.json"), "utf8")).workerEngine, "agy");
+    installed = false;
+    assert.equal((await workerDefault(root, deps)).agy, false);
+    assert.equal((await workerDefault(root, { ...deps, agyInstalled: () => { throw new Error("x"); } })).agy, false);
+    // The RPC schema takes agy both ways.
+    const { WorkerDefaultSchema, workersSettingsSetRpc } = await import("../shared/workers-rpc");
+    assert.equal(WorkerDefaultSchema.parse(await workerDefault(root, deps)).engine, "agy");
+    assert.equal((workersSettingsSetRpc as any).input.parse({ engine: "agy" }).engine, "agy");
+    assert.equal((await setWorkerDefault(root, "auto", deps)).effective, "cc");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("automatic: Claude Code when signed in (or a cc worker proxy), else pi; a set engine wins; set keeps other keys", async () => {
@@ -21,15 +44,15 @@ test("automatic: Claude Code when signed in (or a cc worker proxy), else pi; a s
     const env = { PASEO_BOTS_ROOT: root };
     let cc = false;
     const deps = { claudeSignedIn: async () => cc, piSignIns: () => ["openai-codex"], env };
-    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "pi", claudeCode: false, pi: true });
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "pi", claudeCode: false, pi: true, agy: false });
     cc = true;
-    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: true });
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: true, agy: false });
     cc = false;
     assert.equal((await workerDefault(root, { ...deps, env: { ...env, CC_WORKER_BASE_URL: "http://proxy.invalid" } })).effective, "cc");
     assert.equal((await workerDefault(root, { ...deps, claudeSignedIn: async () => Promise.reject(new Error("no claude")) })).effective, "pi");
     writeFileSync(join(root, ".settings.json"), JSON.stringify({ user: { name: "Sam" }, rooms: { fullTools: true } }));
     cc = true;
-    assert.deepEqual(await setWorkerDefault(root, "pi", deps), { engine: "pi", effective: "pi", claudeCode: true, pi: true });
+    assert.deepEqual(await setWorkerDefault(root, "pi", deps), { engine: "pi", effective: "pi", claudeCode: true, pi: true, agy: false });
     const saved = JSON.parse(readFileSync(join(root, ".settings.json"), "utf8"));
     assert.deepEqual(saved, { user: { name: "Sam" }, rooms: { fullTools: true }, workerEngine: "pi" });
     assert.equal((await setWorkerDefault(root, "auto", deps)).effective, "cc");
@@ -72,6 +95,30 @@ test("a Claude Code model from setup (claude-code/<model>): Claude Code workers 
     assert.equal(parse("claude-code/sonnet:high"), "sonnet|high");
     assert.equal(parse("claude-code/claude-opus-5-5"), "claude-opus-5-5|");
     assert.equal(parse("anthropic/claude-sonnet-5-5:low"), "claude-sonnet-5-5|low");
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test("worker-default.mjs: agy (Antigravity) is opt-in: WORKER_ENGINE, the bot's .bot.json or the global setting, never automatic; only agy models pass", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const root = mkdtempSync(join(tmpdir(), "worker-default-agy-"));
+  try {
+    mkdirSync(join(root, "tmp-bot"));
+    writeFileSync(join(root, ".settings.json"), JSON.stringify({ workerEngine: "agy", models: { workers: { provider: "claude-code", model: "sonnet" } } }));
+    const script = join(import.meta.dirname, "..", "skills", "workers", "worker-default.mjs");
+    const run = (env: Record<string, string>) =>
+      execFileSync(process.execPath, [script], { env: { PATH: "/nonexistent", HOME: root, PASEO_BOTS_ROOT: root, BOT: "tmp-bot", ...env }, encoding: "utf8" });
+    assert.equal(run({ WORKER_ENGINE: "agy" }), "agy\n\n", "a Claude Code model means nothing to agy");
+    assert.equal(run({ WORKER_ENGINE: "agy", WORKER_MODEL: "agy/gemini-4-neon:high" }), "agy\nagy/gemini-4-neon:high\n");
+    assert.equal(run({ WORKER_ENGINE: "agy", WORKER_MODEL: "gemini-4-carbon" }), "agy\ngemini-4-carbon\n");
+    // The global setting (the app) may pick agy now.
+    assert.equal(run({}).split("\n")[0], "agy");
+    writeFileSync(join(root, ".settings.json"), JSON.stringify({ workerEngine: "pi" }));
+    assert.equal(run({}).split("\n")[0], "pi");
+    writeFileSync(join(root, "tmp-bot", ".bot.json"), JSON.stringify({ workers: { engine: "agy" } }));
+    assert.equal(run({}).split("\n")[0], "agy");
+    assert.equal(run({ WORKER_ENGINE: "pi" }).split("\n")[0], "pi", "WORKER_ENGINE wins over .bot.json");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

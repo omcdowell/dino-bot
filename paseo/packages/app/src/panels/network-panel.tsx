@@ -1,4 +1,4 @@
-import { Activity } from "lucide-react-native";
+import Activity from "lucide-react-native/icons/activity";
 import { withUnistyles } from "react-native-unistyles";
 import invariant from "tiny-invariant";
 import { ExplorerNetworkTab } from "@/components/explorer-network-tab";

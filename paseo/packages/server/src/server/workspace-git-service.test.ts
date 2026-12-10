@@ -318,6 +318,7 @@ function createService(options?: CreateServiceTestOptions) {
     });
   return new WorkspaceGitServiceImpl({
     logger: createLogger() as unknown as pino.Logger,
+    backgroundFetchIntervalMs: 180_000,
     paseoHome: "/tmp/paseo-test",
     deps,
   });
@@ -1309,7 +1310,7 @@ describe("WorkspaceGitServiceImpl", () => {
     service.dispose();
   });
 
-  test("non-git directories fall back to watching cwd with polling", async () => {
+  test("non-git directories are watched (including .git) without polling", async () => {
     const subscribe = vi.fn(async () => createAsyncSubscription());
     const runGitCommand = vi.fn(async () => {
       throw new Error("not a git repository");
@@ -1326,9 +1327,9 @@ describe("WorkspaceGitServiceImpl", () => {
 
     expect(subscription.repoRoot).toBeNull();
     expect(subscribe).toHaveBeenCalledWith(plainCwd, expect.any(Function), {
-      ignore: [join(plainCwd, ".git")],
+      ignore: [],
     });
-    expect(vi.getTimerCount()).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
 
     subscription.unsubscribe();
     service.dispose();

@@ -8,7 +8,12 @@
  *
  * Messages wait in the inbox (pending-inputs.json) and go one at a time: a message sent while a turn runs is the next
  * turn. A turn's messages, replies and tool calls go into the memory's log when it ends; the summaries then run on
- * `agy -p` (text only, the owner's agy login), unless the bot's own compactorRunner says pi.
+ * `agy -p` (text only, the owner's agy login; compactorRunner "engine", the default for an engine with caps.complete),
+ * unless the bot's own compactorRunner says pi (shared/compactor-runner.ts).
+ *
+ * Tools run without asking: agy starts with `--dangerously-skip-permissions` (the owner's choice, 4 Dec: "agy default
+ * for everyone should be dangerously approve all"), and any permission request agy still sends is allowed at once.
+ * DINOBOT_AGY_ASK_PERMISSIONS=1 (or `askPermissions: true`) brings back the app's permission cards.
  *
  * A daemon restart kills agy and its turn: the message of that turn is logged unanswered (MemoryHost.recoverInbox),
  * so the bot sees it and it is not answered twice; messages still waiting go once a chat opens.
@@ -16,19 +21,23 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { sendWith, Turns } from "pi-optchat/api";
-import { MemoryHost, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
+import { MemoryHost, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
 import { EngineError, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
 import { ANTIGRAVITY_RULES } from "../engine/acp/antigravity";
 import { startMemoryMcp, type MemoryMcp } from "../engine/acp/memory-mcp";
 import { acpSession, type AcpEngineSession } from "../engine/acp/session";
-import { AGY_CAPS } from "../../shared/engines";
+import type { TurnContextSource } from "../engine/turn-context";
+import { AGY_CAPS, AGY_SUMMARY_MODEL } from "../../shared/engines";
 import { AgyError, agyEnv, agyPrint, agySlug, findAgy, type AgyModel } from "./cli";
+import type { IdleStop } from "../engine/idle";
 
 export interface AgyEngineOptions extends CcEngineOptions {
   /** The bot's folder: agy's working folder for its turns. */
   botDir?: string;
   /** The model catalogue (agy models), for the summaries' model slug. */
   catalogue?: () => AgyModel[] | null;
+  /** Ask the owner (permission cards) before agy's tools run, instead of the default auto-approve. Default: env DINOBOT_AGY_ASK_PERMISSIONS=1. */
+  askPermissions?: boolean;
   /** Test seam: the ACP session (default: `agy acp`). */
   acp?: (o: Parameters<typeof acpSession>[0]) => AcpEngineSession;
   /** Test seam: the one-shot completion (default: `agy -p`). */
@@ -50,7 +59,8 @@ export class AgyEngine extends MemoryHost {
   private mcp: Promise<MemoryMcp> | null = null;
   private run: { model?: string; effort?: string } = {};
   private entries: Entry[] = [];
-  private current: { turn: string; item: InboxItem | null; talked: boolean } | null = null;
+  /** The running turn: its first message, and the ones steered into it (logged with it, in order). */
+  private current: { turn: string; item: InboxItem | null; talked: boolean; steered: InboxItem[] } | null = null;
   private pumping = false;
   private resumed = false;
   private readonly waiting = new Map<string, { resolve: (a: EngineAccepted) => void; reject: (e: Error) => void }>();
@@ -91,7 +101,7 @@ export class AgyEngine extends MemoryHost {
     const print = agyOpts.print ?? agyPrint;
     // The engine exists only after super(); the summary callbacks below reach it through this holder.
     const late: { engine?: AgyEngine } = {};
-    // The summaries' completion: `agy -p` in an empty folder of the profile, on the chat's model.
+    // The summaries' completion: `agy -p` in an empty folder of the profile, on the summary model (summaryModel).
     const complete: NonNullable<EngineSession["complete"]> = async (req) => {
       const model = req.model ?? late.engine!.summaryModel();
       const env = { ...(late.engine!.opts.env ?? process.env) };
@@ -99,7 +109,7 @@ export class AgyEngine extends MemoryHost {
       try {
         const { text, result } = await print({ prompt, model, cwd: join(dir, "agy-summaries"), env, signal: req.signal });
         const u = result.usage ?? {};
-        const usage: EngineUsage = { kind: "compaction", input: u.input_tokens, output: (u.output_tokens ?? 0) + (u.thinking_tokens ?? 0), cacheRead: u.cache_read_tokens, costUsd: null, model: model ?? null, raw: u };
+        const usage: EngineUsage = { kind: "compaction", input: u.input_tokens, output: u.output_tokens, cacheRead: u.cache_read_tokens, costUsd: null, model: model ?? null, raw: u };
         return { text, usage };
       } catch (error) {
         if (error instanceof AgyError) throw new EngineError(error.kind === "auth" ? "auth" : error.kind === "quota" ? "rate-limit" : error.kind === "missing" ? "unavailable" : "engine", error.message);
@@ -108,43 +118,28 @@ export class AgyEngine extends MemoryHost {
     };
     super(bot, dir, turns, {
       ...agyOpts,
-      ownCompactor: {
-        label: "Antigravity",
-        model: () => late.engine?.summaryModel(),
-        run: async (system, prompt, signal) => {
-          try {
-            const r = await complete({ system, prompt, signal });
-            const u = r.usage;
-            const tokens = u ? { input_tokens: Math.max(0, (u.input ?? 0) - (u.cacheRead ?? 0)), output_tokens: u.output ?? 0, cache_read_input_tokens: u.cacheRead ?? 0 } : undefined;
-            return { text: r.text, ...(tokens ? { tokens } : {}), ...(u?.model ? { model: u.model } : {}) };
-          } catch (error) {
-            if (signal.aborted) throw error;
-            const kind = (error as EngineError).kind;
-            return { error: (error as Error).message, ...(kind === "rate-limit" ? { status: 429 } : kind === "auth" ? { status: 401 } : {}) };
-          }
-        },
-      },
+      ownCompactor: ownCompactorOf("Antigravity", () => late.engine?.summaryModel(), complete),
     });
     late.engine = this;
     const make = agyOpts.acp ?? acpSession;
     const bin = findAgy(agyOpts.env ?? process.env) ?? "agy";
+    const ask = agyAsksPermissions(agyOpts);
     this.acp = make({
       command: bin,
-      args: ["acp"],
+      args: agyAcpArgs(ask),
       cwd: agyOpts.botDir ?? dir,
       env: agyEnv(agyOpts.env ?? process.env) as NodeJS.ProcessEnv,
       rules: ANTIGRAVITY_RULES,
-      systemPrompt: () => this.systemPrompt(),
-      view: () => this.turnView(),
-      // The memory's view is framed already (<chat>…</chat>).
-      frame: (v) => v,
+      // The turn context every engine gets (engine/turn-context.ts), built by the memory host.
+      context: () => this.turnContextNow(),
       // Started here, at session/new (each turn opens a fresh session, before its view is read).
       mcpServers: async (agent) => [(await this.memoryMcp()).server(agent)],
       // The attachments: the profile's images (every [image: …] line, this turn's or an earlier one's) and the
       // daemon's upload folders the messages name.
       directories: (message) => this.readable(dir, message),
-      // The memory's own tools (zoom, search_memory, date) never ask the owner; agy asks for every MCP tool.
-      trusted: (tool) => tool.startsWith(`${MEMORY_MCP}.`),
+      // Auto-approve (default): a request agy sends despite the flag is allowed too, with no card. Asking: the memory's
+      // own tools (zoom, search_memory, date) still never ask the owner; agy asks for every MCP tool.
+      trusted: ask ? (tool) => tool.startsWith(`${MEMORY_MCP}.`) : () => true,
       known: (id) => this.receipts.has(id),
       complete,
     });
@@ -180,22 +175,33 @@ export class AgyEngine extends MemoryHost {
     return this.mcp;
   }
 
-  /** The model the summaries run on: the chat's, at its thinking level, as agy's own slug. */
+  /**
+   * The model the summaries run on, as agy's own slug: AGY_SUMMARY_MODEL (Hydrogen, low) whatever the chat's, when the
+   * account's model list has it; else the chat's model at its lowest thinking level. A summary is one short line; on
+   * the chat's medium level thinking was 93% of summary output (4 Dec). No list yet: the chat's model as it is.
+   */
   summaryModel(): string | undefined {
-    return agySlug(this.run.model, this.run.effort, this.agyOpts.catalogue?.() ?? null) ?? this.run.model;
+    const catalogue = this.agyOpts.catalogue?.() ?? null;
+    const own = catalogue?.find((c) => c.id === AGY_SUMMARY_MODEL.id);
+    if (own) return agySlug(own.id, own.levels.some((l) => l.id === AGY_SUMMARY_MODEL.level) ? AGY_SUMMARY_MODEL.level : own.levels[0]?.id, catalogue);
+    const lowest = catalogue?.find((c) => c.id === this.run.model)?.levels[0]?.id;
+    return agySlug(this.run.model, lowest, catalogue) ?? this.run.model;
   }
 
-  /** Before each turn: room talk in, the memory's tools up, the pending summaries done (up to a minute), the view. */
-  private async turnView(): Promise<string> {
+  /**
+   * Before each turn: room talk in, the memory's tools up, then the turn context (engine/turn-context.ts): the pending
+   * summaries done (up to a minute, else the view with the newest messages unsummarised), the standing instructions,
+   * the previous exchange from the log. Each turn is a fresh agy session.
+   */
+  private async turnContextNow(): Promise<TurnContextSource> {
     try {
       this.received(() => this.turns.between());
     } catch (error) {
       this.warn(`agy ${this.bot}: ${(error as Error).message}`);
     }
-    const r = await this.view("60000");
-    if (r.status === 200) return (r.json as { view: string }).view;
-    this.warn(`agy ${this.bot}: summaries still running; this turn's view has the newest messages unsummarised`);
-    return this.memory.render();
+    const ctx = await this.turnContext(60_000);
+    if (!ctx.settled) this.warn(`agy ${this.bot}: summaries still running; this turn's view has the newest messages unsummarised`);
+    return ctx;
   }
 
   setRun(run: { model?: string; effort?: string }) {
@@ -218,14 +224,21 @@ export class AgyEngine extends MemoryHost {
     void this.session.close();
   }
 
-  /** The next queued message to agy, when no turn runs. One at a time: a turn's end sends the next. */
+  /**
+   * The queued messages to agy: into the running turn while it can take them (agy steers: caps.steer "into-turn"), else
+   * the next one starts a turn once none runs (a turn's end sends it).
+   */
   private async pump() {
     if (this.pumping) return;
     this.pumping = true;
     try {
-      while (!this.closed && !this.turn.running) {
+      while (!this.closed) {
         const item = this.items.find((i) => i.state === "queued");
         if (!item) break;
+        if (this.turn.running) {
+          if (!this.steerInto(item)) break;
+          continue;
+        }
         item.state = "submitted";
         item.typed = (item.typed ?? 0) + 1;
         item.firstTypedAt ??= Date.now();
@@ -251,6 +264,21 @@ export class AgyEngine extends MemoryHost {
     }
   }
 
+  /** The message into the running turn now; false: it waits for the next turn (none has started, or it cannot take it). */
+  private steerInto(item: InboxItem): boolean {
+    if (!this.current) return false;
+    const accepted = this.acp.steer({ id: item.id, parts: [{ type: "text", text: item.text }] });
+    if (!accepted) return false;
+    // turn.input (from steer, at once) put it in the turn's log entries, after what the model said before it.
+    item.state = "submitted";
+    item.typed = (item.typed ?? 0) + 1;
+    item.firstTypedAt ??= Date.now();
+    this.saveInbox();
+    this.deliveryLog({ ev: "steered", id: item.id, turn: this.current.turn });
+    void accepted.then((a) => this.settleItem(item, a), () => {});
+    return true;
+  }
+
   private settleItem(item: InboxItem, a: EngineAccepted) {
     this.waiting.get(item.id)?.resolve(a);
     this.waiting.delete(item.id);
@@ -270,9 +298,18 @@ export class AgyEngine extends MemoryHost {
     switch (e.type) {
       case "turn.start": {
         const item = e.message !== null ? (this.items.find((i) => i.id === e.message) ?? null) : null;
-        this.current = { turn: e.turn, item, talked: false };
+        this.current = { turn: e.turn, item, talked: false, steered: [] };
         this.entries = [{ kind: "user", text: item?.text ?? e.text ?? "" }];
         if (item) this.settleItem(item, { accepted: "turn", turn: e.turn });
+        break;
+      }
+      case "turn.input": {
+        if (this.current?.turn !== e.turn) break;
+        const item = e.message !== null ? (this.items.find((i) => i.id === e.message) ?? null) : null;
+        this.entries.push({ kind: "user", text: item?.text ?? e.text ?? "" });
+        if (item) this.current.steered.push(item);
+        // What the model says from here answers this message.
+        this.current.talked = false;
         break;
       }
       case "text":
@@ -299,9 +336,10 @@ export class AgyEngine extends MemoryHost {
   /** The turn's messages, replies and tool calls into the memory's log; the next message may go. */
   private endTurn(e: Extract<EngineEvent, { type: "turn.end" }>) {
     if (!this.current || this.current.turn !== e.turn) return;
-    const { item, talked } = this.current;
+    const { item, talked, steered } = this.current;
     this.current = null;
-    Object.assign(this.turn, { running: false, endedAt: Date.now(), prompt: "", stopped: talked ? "" : (item?.text ?? "") });
+    const last = steered.at(-1) ?? item;
+    Object.assign(this.turn, { running: false, endedAt: Date.now(), prompt: "", stopped: talked ? "" : (last?.text ?? "") });
     const entries = this.entries.filter((x) => x.text.trim());
     this.entries = [];
     try {
@@ -309,9 +347,9 @@ export class AgyEngine extends MemoryHost {
     } catch (error) {
       this.warn(`agy ${this.bot}: could not log the turn: ${(error as Error).message}`);
     }
-    if (item) {
-      this.deliveryLog({ ev: "logged", id: item.id, reason: e.reason, ...(e.error ? { error: e.error.kind } : {}) });
-      this.forget(item.id);
+    for (const it of item ? [item, ...steered] : steered) {
+      this.deliveryLog({ ev: "logged", id: it.id, reason: e.reason, ...(e.error ? { error: e.error.kind } : {}) });
+      this.forget(it.id);
     }
   }
 
@@ -348,6 +386,8 @@ export class AgyEngine extends MemoryHost {
         return accepted;
       },
       interrupt: () => acp.interrupt(),
+      // Idle-stop: only with nothing in the memory side's inbox or turn either.
+      park: async () => (this.closed || this.turn.running || this.items.length || this.memory.pending ? false : acp.park()),
       permission: (id, answer) => acp.permission!(id, answer),
       configure: async (run) => this.setRun(run),
       complete: (req) => acp.complete!(req),
@@ -384,6 +424,8 @@ export class AgyHost {
   constructor(
     readonly stateDir: string,
     private readonly release: (bot: string) => Promise<void> = async () => {},
+    /** Engine idle-stop (engine/idle.ts): each open engine's agy process stops when idle. */
+    private readonly idle?: IdleStop,
   ) {}
 
   botDir(bot: string) {
@@ -404,6 +446,7 @@ export class AgyHost {
       // What died with the last daemon's agy is logged unanswered (its turn cannot go on).
       engine.recoverInbox();
       this.engines.set(bot, engine);
+      this.idle?.follow(bot, engine.session);
       return engine;
     })().finally(() => this.opening.delete(bot));
     this.opening.set(bot, p);
@@ -421,10 +464,23 @@ export class AgyHost {
   async close(bot?: string) {
     const bots = bot ? [bot] : [...this.engines.keys()];
     for (const b of bots) {
+      this.idle?.forget(b);
       await this.engines.get(b)?.close();
       this.engines.delete(b);
     }
   }
+}
+
+/** Whether agy's tools ask the owner first: `askPermissions`, else DINOBOT_AGY_ASK_PERMISSIONS=1. Default: no (auto-approve). */
+export function agyAsksPermissions(opts: Pick<AgyEngineOptions, "askPermissions" | "env"> = {}): boolean {
+  if (opts.askPermissions !== undefined) return opts.askPermissions;
+  const v = (opts.env ?? process.env).DINOBOT_AGY_ASK_PERMISSIONS?.trim().toLowerCase();
+  return v === "1" || v === "true" || v === "yes";
+}
+
+/** `agy acp`'s arguments: auto-approve unless the owner asked for permission cards. */
+export function agyAcpArgs(ask: boolean): string[] {
+  return ask ? ["acp"] : ["acp", "--dangerously-skip-permissions"];
 }
 
 const MAX_UPLOAD_DIRS = 32;

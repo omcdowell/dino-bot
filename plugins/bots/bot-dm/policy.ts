@@ -16,6 +16,7 @@
  * bare `reply` to a `reply`/`info` unless it was sent with expects-reply.
  */
 import { isAbsolute, relative, resolve, sep } from "node:path";
+import { realDir } from "../server/data-root.mjs";
 import {
   BOT_NAME_RE,
   DM_MAX_BODY,
@@ -72,7 +73,7 @@ export const isScheduleSender = (party: string) => party.startsWith(SCHEDULE_SEN
  */
 export function scheduleOwner(cwd: string | null, root: string, isBot: (name: string) => boolean): string | null {
   if (!cwd || !isAbsolute(cwd)) return null;
-  const rel = relative(resolve(root), resolve(cwd));
+  const rel = relative(realDir(root), realDir(resolve(cwd)));
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
   const [top, ...rest] = rel.split(sep);
   if (!top) return null;

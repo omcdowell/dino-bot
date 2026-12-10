@@ -30,6 +30,7 @@ import { execFile } from "node:child_process";
 import { access, readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { tailLines } from "./tail.ts";
+import { readLiveBackgroundTask, type BackgroundTask } from "./worker-bg-task.ts";
 import type { HerdrAgent } from "./workers.ts";
 
 export type StallError = {
@@ -42,10 +43,12 @@ export type StallError = {
 
 /**
  * What a session file says about an idle worker: the error it stopped on, "working" (Claude Code is
- * still on its turn, e.g. retrying, although herdr shows it idle), or null (no error stop known).
+ * still on its turn, e.g. retrying, although herdr shows it idle), `{ background }` (Claude Code waits
+ * on a background task it started, server/worker-bg-task.ts), or null (no error stop known).
  * `session`: the session file recorded at launch (the launch registry), used when herdr reports none.
  */
-export type ErrorReader = (agent: HerdrAgent, session?: string | null) => Promise<StallError | "working" | null>;
+export type ErrorReader = (agent: HerdrAgent, session?: string | null) => Promise<SessionAnswer>;
+export type SessionAnswer = StallError | "working" | { background: BackgroundTask } | null;
 
 const SESSION_TAIL_BYTES = 512 * 1024;
 export const MAX_ERROR_CHARS = 300;
@@ -136,9 +139,13 @@ export function paneStopError(text: string): StallError | null {
   return null;
 }
 
-export async function readSessionError(path: string): Promise<StallError | "working" | null> {
+export async function readSessionError(path: string): Promise<SessionAnswer> {
   if (await ccSessionBusy(path)) return "working";
-  return sessionStopError(await tailLines(path, SESSION_TAIL_BYTES));
+  const stop = sessionStopError(await tailLines(path, SESSION_TAIL_BYTES));
+  if (stop) return stop;
+  // Claude Code waiting on its own background shell: idle in herdr and not "busy" in its record.
+  const background = await readLiveBackgroundTask(path).catch(() => null);
+  return background ? { background } : null;
 }
 
 /**

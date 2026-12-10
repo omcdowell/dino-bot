@@ -71,7 +71,8 @@
           "**/react-native",
           "**/@/styles/unistyles",
           "**/src/styles/unistyles",
-          "**/@/test/window-local-storage"
+          "**/@/test/window-local-storage",
+          "**/@shopify/react-native-skia/lib/module/skia/NativeSetup"
         ]
       }
     ],

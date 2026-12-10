@@ -38,7 +38,7 @@ describe("product names (one place)", () => {
     assert.equal(PRODUCT, "DinoBot");
     assert.equal(PRODUCT_ID, p.id);
     assert.match(VERSION, /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$/);
-    assert.equal(VERSION, "0.1.21");
+    assert.equal(VERSION, "0.1.22");
     // Self-builders sign the app with their own Apple account: the id is a build setting (5 Nov).
     assert.equal(p.bundleId, undefined);
     assert.doesNotMatch(readFileSync(join(HERE, "lib", "product.json"), "utf8"), /com\.dinobot\./);
@@ -184,7 +184,7 @@ describe("second person on one Mac: own tailscaled (R4)", () => {
   });
   it("setup passes listenPlan's userspace flag to the daemon env and the round trip", () => {
     const src = readFileSync(join(HERE, "lib", "cli.mjs"), "utf8");
-    assert.match(src, /writeDaemonEnv\(L, \{[^}]*userspace: Boolean\(plan\.userspace\) \}\)/);
+    assert.match(src, /writeDaemonEnv\(L, \{[^}]*userspace: Boolean\(plan\.userspace\)(, env)? \}\)/);
     assert.match(src, /waitForAnswers\(\{[^}]*trustLoopback: daemonEnv\.PASEO_TRUST_LOOPBACK \}\)/);
   });
   it("doctor accepts 127.0.0.1 for a userspace tailscaled, not for a system one", () => {

@@ -19,6 +19,7 @@ describe("compact hello capabilities (HS1)", () => {
     expect(CLIENT_CAPABILITY_BITS[23]).toBe("priority_sync");
     expect(CLIENT_CAPABILITY_BITS[24]).toBe("compact_v2");
     expect(CLIENT_CAPABILITY_BITS[25]).toBe("device_tokens");
+    expect(CLIENT_CAPABILITY_BITS[26]).toBe("sync_cursors");
   });
 
   test("round trip: true bits compact, everything else kept", () => {
@@ -30,7 +31,7 @@ describe("compact hello capabilities (HS1)", () => {
       voice: true,
     };
     const { cb, rest } = encodeCompactCapabilities(input);
-    expect(cb).toBe("3dfffff"); // zstd_frames is bit 21, compact_v2 bit 24, device_tokens 25
+    expect(cb).toBe("7dfffff"); // zstd_frames is bit 21, compact_v2 bit 24, device_tokens 25, sync_cursors 26
     expect(rest).toEqual({ [CLIENT_CAPS.browserHost]: browser, voice: true });
     const decoded = decodeCompactCapabilities(cb);
     expect(decoded[CLIENT_CAPS.zstdFrames]).toBeUndefined();

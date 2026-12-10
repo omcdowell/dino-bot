@@ -159,7 +159,9 @@ describe("ACP engine: turns held open by background tools (Paseo deferred turn)"
   });
 
   it("a stop with a message queued stops the running turn only; the queued message runs next", async () => {
-    const { agent, session, events, ends, send } = await setup();
+    // An agent that takes no prompt mid-turn: the message waits.
+    const { agent, session, events, ends, send } = await setup({}, { rules: { ...ANTIGRAVITY_RULES, steersIntoTurn: false } });
+    assert.equal(session.caps.steer, "next-turn");
     await send("m1", "long");
     const second = session.send(msg("m2", "queued"));
     await session.interrupt();
@@ -170,6 +172,66 @@ describe("ACP engine: turns held open by background tools (Paseo deferred turn)"
     await until(() => ends().length === 2, "its end");
     assert.equal(ends()[1]!.reason, "done");
     assert.equal(events.filter((e) => e.type === "turn.start").length, 2);
+  });
+});
+
+describe("ACP engine: a message into the running turn (agy steers)", () => {
+  it("goes as a second prompt to the turn's session; the first prompt's early end_turn ends nothing", async () => {
+    const { agent, session, events, ends, send } = await setup();
+    assert.equal(session.caps.steer, "into-turn");
+    const first = await send("m1", "list birds");
+    await agent.say(["1. Robin", "1. Robin\n2. Wren"]);
+    await until(() => events.some((e) => e.type === "text" && e.text.includes("Wren")), "the reply so far");
+    const got = await session.send(msg("m2", "and add a fact to each"));
+    assert.deepEqual(got, { accepted: "into-turn", turn: first.turn });
+    await until(() => agent.prompts.length === 2, "the steer");
+    // The same session, the message alone (no view again), and the first prompt was answered at once (agy).
+    assert.equal(agent.prompts[1]!.sessionId, agent.prompts[0]!.sessionId);
+    assert.deepEqual(agent.prompts[1]!.blocks, [{ type: "text", text: "and add a fact to each" }]);
+    assert.equal(agent.superseded.length, 1);
+    assert.equal(agent.newSessions.length, 1);
+    await agent.say(["3. Robin: sings at dawn"]);
+    // agy's update comes after its answer to the first prompt, on the same line: that answer has been read.
+    await until(() => events.some((e) => e.type === "text" && e.text.includes("sings")), "the reply to the steer");
+    assert.equal(ends().length, 0, "the superseded prompt's end_turn ends nothing");
+    await agent.finish();
+    await until(() => ends().length === 1, "the turn's end");
+    assert.equal(ends()[0]!.reason, "done");
+    // One turn: its start, the reply so far (whole), the message, the reply to it, its end; usage once.
+    const seq = events.flatMap((e) =>
+      e.type === "turn.start" ? [`start ${e.message}`] : e.type === "turn.input" ? [`input ${e.message} ${e.text}`] : e.type === "text" && e.final ? [`text ${e.text}`] : e.type === "turn.end" ? ["end"] : [],
+    );
+    assert.deepEqual(seq, ["start m1", "text 1. Robin\n2. Wren", "input m2 and add a fact to each", "text 3. Robin: sings at dawn", "end"]);
+    assert.equal(events.filter((e) => e.type === "usage" && e.usage.input !== undefined).length, 1, "the tokens counted once");
+    assert.ok(events.every((e) => !("turn" in e) || e.turn === first.turn));
+  });
+
+  it("a stop after a steer stops the one turn; a message after it starts a new turn", async () => {
+    const { agent, session, ends, send } = await setup();
+    const first = await send("m1", "long");
+    await session.send(msg("m2", "also this"));
+    await until(() => agent.prompts.length === 2, "the steer");
+    await session.interrupt();
+    assert.equal(ends().length, 1);
+    assert.equal(ends()[0]!.reason, "stopped");
+    const third = await send("m3", "next");
+    assert.equal(third.accepted, "turn");
+    assert.notEqual(third.turn, first.turn);
+    assert.equal(agent.newSessions.length, 2);
+    await agent.finish();
+    await until(() => ends().length === 2, "its end");
+  });
+
+  it("a message with an image waits for the next turn (a steer carries text only)", async () => {
+    const { agent, session, events, ends, send } = await setup({ image: true }, { imageBlocks: true });
+    await send("m1", "look");
+    const second = session.send({ id: "m2", parts: [{ type: "text" as const, text: "this one" }, { type: "image" as const, mimeType: "image/png", data: "iVBORw0KGgo=" }] } as never);
+    assert.ok(!events.some((e) => e.type === "turn.input"), "not steered");
+    await agent.finish();
+    assert.equal((await second).accepted, "turn");
+    await until(() => agent.prompts.length === 2, "its own turn");
+    await agent.finish();
+    await until(() => ends().length === 2, "its end");
   });
 });
 
@@ -324,7 +386,7 @@ describe("ACP engine: agy's tool calls", () => {
 
 describe("ACP engine: each turn a fresh session", () => {
   it("the memory's view comes first in the prompt, then the message; the instructions go in _meta when agy takes them", async () => {
-    const { agent, ends, send } = await setup({ meta: { antigravity: { systemPrompt: { append: true } } } }, { systemPrompt: () => "Be brief.", view: () => "0+0|user: hi" });
+    const { agent, ends, send } = await setup({ meta: { antigravity: { systemPrompt: { append: true } } } }, { context: () => ({ instructions: "Be brief.", view: "<chat>\n0+0|user: hi\n</chat>", settled: true, previous: null }) });
     await send("m1", "and now?");
     await agent.finish();
     await until(() => ends().length === 1, "the end");
@@ -340,14 +402,14 @@ describe("ACP engine: each turn a fresh session", () => {
   });
 
   it("without the _meta capability the instructions lead the prompt instead", async () => {
-    const { agent, ends, send } = await setup({}, { systemPrompt: () => "Be brief.", view: () => "V" });
+    const { agent, ends, send } = await setup({}, { context: () => ({ instructions: "Be brief.", view: "<chat>\nV\n</chat>", settled: true, previous: { requests: ["q"], answer: "a" } }) });
     await send("m1", "hi");
     await agent.finish();
     await until(() => ends().length === 1, "the end");
     assert.equal(agent.newSessions[0]!._meta, undefined);
     assert.deepEqual(
       agent.prompts[0]!.blocks.map((b) => b.text),
-      ["<instructions>\nBe brief.\n</instructions>\n\n", "<chat>\nV\n</chat>\n\n", "hi"],
+      ["<instructions>\nBe brief.\n</instructions>\n\n", "<chat>\nV\n</chat>\n\n<previous_exchange>\n<request>\nq\n</request>\n<answer>\na\n</answer>\n</previous_exchange>\n\n", "hi"],
     );
   });
 
@@ -462,5 +524,29 @@ describe("agy's version", () => {
     assert.equal(versionAtLeast("1.5.0"), false);
     assert.equal(versionAtLeast("1.10.0", "1.5.1"), true);
     assert.equal(versionAtLeast("garbage"), false);
+  });
+});
+
+describe("ACP engine: idle-stop (park)", () => {
+  it("parks only when idle: the agent process stops, no event is sent, and the next message starts a new one", async () => {
+    const { agent, session, events, ends, send } = await setup();
+    assert.equal(await session.park(), true, "never started: nothing runs");
+    await send("m1", "go");
+    assert.equal(await session.park(), false, "a turn runs: kept");
+    await agent.finish();
+    await until(() => ends().length === 1, "the end");
+    const pid = session.pid();
+    assert.ok(pid);
+    const first = agent.latest();
+    const before = events.length;
+    assert.equal(await session.park(), true);
+    await until(() => first.exited, "the idle agent stopped");
+    assert.equal(session.pid(), null);
+    assert.equal(events.length, before, "nothing shows: no event");
+    await send("m2", "again");
+    assert.equal(agent.conns.length, 2, "a new agent process");
+    await agent.finish();
+    await until(() => ends().length === 2, "the new turn's end");
+    assert.equal(ends()[1]!.reason, "done");
   });
 });

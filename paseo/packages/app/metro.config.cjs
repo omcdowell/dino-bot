@@ -36,6 +36,9 @@ config.resolver.extraNodeModules = {
   "react/jsx-runtime": path.join(appNodeModulesRoot, "react/jsx-runtime"),
   "react/jsx-dev-runtime": path.join(appNodeModulesRoot, "react/jsx-dev-runtime"),
 };
+// On-demand data (R6): read at run time through src/on-demand/text-asset, never bundled as code.
+// html: the Mermaid runtime; txt: JSON data such as Lucide drawings and non-English strings.
+config.resolver.assetExts = [...config.resolver.assetExts, "html", "txt"];
 config.resolver.blockList = new RegExp(
   `(^${escapedAppSrcRoot}${pathSeparatorPattern}.*\\.(test|spec)\\.(ts|tsx)$|${pathSeparatorPattern}__tests__${pathSeparatorPattern}.*)$`,
 );
@@ -74,7 +77,17 @@ function resolveWithCustomWebOverlay(context, moduleName, platform) {
   return defaultResolveRequest(context, moduleName, platform);
 }
 
+// Lucide is imported per icon (R6); the package root re-exports all ~1,900 icons. Its provider sits
+// only behind the root, so this subpath reaches the same context module the icons use.
+const lucideContextPath = path.join(
+  path.dirname(require.resolve("lucide-react-native")),
+  "../esm/context.mjs",
+);
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (moduleName === "lucide-react-native/context") {
+    return { type: "sourceFile", filePath: lucideContextPath };
+  }
   if (isFdroidBuild && platform === "android" && fdroidModuleOverrides[moduleName]) {
     return resolveWithCustomWebOverlay(context, fdroidModuleOverrides[moduleName], platform);
   }

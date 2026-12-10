@@ -596,6 +596,8 @@ function SessionProviderInternal({ children, serverId, client }: SessionProvider
       });
       viewedTimelineSyncRef.current?.setConstrained(state.mode === "constrained");
       setChatImageHostConstrained(serverId, state.mode === "constrained");
+      // R11 (G9): the daemon then serves P0–P3 first (no-op on daemons without it).
+      client.setLinkConstrained(state.mode === "constrained");
     };
     evaluate();
     const timer = setInterval(evaluate, 5_000);

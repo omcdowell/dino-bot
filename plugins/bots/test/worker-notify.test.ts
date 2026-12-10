@@ -245,6 +245,29 @@ test("worker-notify: stalled on 401 says sign in again; 429 gives the reset time
   assert.match(f.sent[1]!.text, /resets at 3pm \(Europe\/Berlin\)/);
 });
 
+test("worker-notify: a rate-limited stall goes to auto-resume and the DM says the bot need not prompt it", async () => {
+  const f = fixture();
+  f.launch("tmp-w", T0 - 10 * 60_000);
+  f.agents = [agent("tmp-w", "idle")];
+  const error = { message: "429 Too Many Requests", at: iso(T0 - 60_000), source: "session" as const };
+  f.error = error;
+  const taken: Array<{ worker: string; error: StallError }> = [];
+  const n = f.notifier({
+    rateLimited: async (l, e) => {
+      taken.push({ worker: l.worker, error: e });
+      return iso(T0 + 3_600_000);
+    },
+  });
+  await n.check();
+  assert.deepEqual(taken, [{ worker: "tmp-w", error }]);
+  assert.equal(f.sent.length, 1);
+  assert.match(f.sent[0]!.text, /resumes it automatically when the limit resets \(about 2026-11-28T11:00:00Z\); you need not prompt it/);
+  f.error = { message: "401 authentication_error", at: iso(T0), source: "session" };
+  f.now = T0 + 1000;
+  await n.check();
+  assert.equal(taken.length, 1, "not a rate limit: not taken");
+});
+
 test("worker-notify: stalledHint", () => {
   assert.match(stalledHint("API Error: 401 Unauthorized")!, /sign in again/);
   assert.match(stalledHint("429 Too Many Requests; try again in 42 minutes")!, /try again in 42 minutes/);
@@ -510,4 +533,17 @@ test("worker-notify: service falls back to the tick without herdr, and resubscri
 
 test("worker-notify: sender identity", () => {
   assert.equal(NOTIFY_SENDER, "worker:stall-watch");
+});
+
+test("worker-notify: gone agy worker: resume with agy --conversation <id>; none recorded: launch again (no crash)", async () => {
+  const f = fixture();
+  f.launch("tmp-agy", T0 - 10 * 60_000, { pane: "w1:p3", engine: "agy", sessionId: "19643edd-7aff-4196-8121-def1ed298545" });
+  f.launch("tmp-agy2", T0 - 10 * 60_000, { pane: "w1:p4", engine: "agy" });
+  f.agents = [];
+  await f.notifier().check();
+  assert.equal(f.sent.length, 2);
+  const withId = f.sent.find((d) => d.text.includes("tmp-agy "))!;
+  const without = f.sent.find((d) => d.text.includes("tmp-agy2"))!;
+  assert.match(withId.text, /herdr agent start tmp-agy --kind agy --pane <pane> --timeout 60000 -- --conversation 19643edd-7aff-4196-8121-def1ed298545 --model gemini-4-neon-high --dangerously-skip-permissions/);
+  assert.match(without.text, /launch\.sh --engine agy .*cannot resume by id/);
 });

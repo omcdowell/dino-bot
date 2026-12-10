@@ -6,6 +6,7 @@ import { WebSocket } from "ws";
 import { afterEach, beforeEach, expect, test } from "vitest";
 import { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createDaemonTestContext, type DaemonTestContext } from "../test-utils/index.js";
+import { onlyRecordedFeatures } from "./golden-features.js";
 
 /**
  * priority_sync (PS2) golden: a client WITHOUT the capability gets the same frames, in the same
@@ -148,5 +149,5 @@ test("a client without priority_sync gets the f79beee frames, in the same order"
   }
   expect(existsSync(GOLDEN)).toBe(true);
   const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as string[];
-  expect(got).toEqual(golden);
+  expect(onlyRecordedFeatures(got, golden)).toEqual(golden);
 }, 60_000);

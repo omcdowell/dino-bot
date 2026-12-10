@@ -1,4 +1,5 @@
 import type { OwnedSubscription } from "@getpaseo/client";
+import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import type {
   DaemonClient,
   FetchAgentsEntry,
@@ -264,6 +265,36 @@ export class DirectorySync {
     this.agents.applyDelta(delta);
     this.noteLiveCursor("agents", delta);
     this.persistCheckpoint();
+  }
+
+  /**
+   * R10 sync_cursors: heads from sync.heads. Each head is an agent_update upsert (placement kept);
+   * `removed` heads leave the directory. With `replace` (the last page of a snapshot), a listed
+   * agent missing from `heads` goes too. Archived agents and subagents are not heads (the daemon
+   * lists heads as fetch_agents does by default), so they are left as they are.
+   */
+  applyHeads(input: {
+    heads: readonly AgentSnapshotPayload[];
+    removed: readonly string[];
+    replace: boolean;
+  }): void {
+    const source = this.connection.source;
+    const before = this.agents.snapshot();
+    for (const agent of input.heads) this.receiveAgentDelta(source, { kind: "upsert", agent });
+    const gone = new Set(input.removed);
+    if (input.replace) {
+      const listed = new Set(input.heads.map((agent) => agent.id));
+      for (const agent of before.values()) {
+        if (!listed.has(agent.id) && !agent.archivedAt && !agent.labels?.[PARENT_AGENT_LABEL]) {
+          gone.add(agent.id);
+        }
+      }
+    }
+    for (const agentId of gone) {
+      const agent = before.get(agentId);
+      // An archived head stays listed as archived; its agent_update says so.
+      if (agent && !agent.archivedAt) this.receiveAgentDelta(source, { kind: "remove", agentId });
+    }
   }
 
   private receiveWorkspaceDelta(

@@ -46,10 +46,10 @@ describe tasks that way ("about 20 min"), and split anything that looks longer t
 Use the bundled script (run it in your own shell, not in a worker's pane):
 
 ```sh
-sh <this skill dir>/launch.sh [--engine pi|cc] <name> <brief-file> <minutes> [cwd]
+sh <this skill dir>/launch.sh [--engine pi|cc|agy] <name> <brief-file> <minutes> [cwd]
 ```
 
-- `--engine`: `cc` for Claude Code (section 9) or `pi` (any other provider). Leave it out to use the
+- `--engine`: `cc` for Claude Code (section 9), `pi` (any other provider) or `agy` for Antigravity (section 10, opt-in). Leave it out to use the
   default (section 2a); give it only when the user asks for a different engine for this one task.
 
 - `<name>`: the worker and tab name, `[a-z][a-z0-9_-]{0,31}`, unique among live workers.
@@ -79,9 +79,9 @@ sh <this skill dir>/launch.sh [--engine pi|cc] <name> <brief-file> <minutes> [cw
 With no `--engine`, launch.sh (its `worker-default.mjs`) takes the first of:
 
 1. `WORKER_ENGINE` / `WORKER_MODEL` in your shell (this launch only);
-2. **your own default**: `"workers": {"engine": "cc" | "pi", "model": "provider/model:thinking"}` in
+2. **your own default**: `"workers": {"engine": "cc" | "pi" | "agy", "model": "provider/model:thinking"}` in
    `.bot.json` in your bot folder (either key may be left out);
-3. **the user's global default**: the app's Settings (Host › Agents › Workers), saved as
+3. **the user's global default**: the app's Settings (Host › Agents › Workers: Automatic, Claude Code, pi or Antigravity), saved as
    `workerEngine` in the bots settings file (`<bots root>/.settings.json`), and the worker model
    from setup (`models.workers` there);
 4. automatic: Claude Code when it is signed in on this computer, else pi.
@@ -263,3 +263,18 @@ Differences:
   then prompt it to carry on.
 - Workers never update Claude Code themselves (`DISABLE_AUTOUPDATER`), and keep their temp
   files in `.cc/tmp` (`CLAUDE_CODE_TMPDIR`).
+
+## 10. Antigravity workers (`--engine agy`)
+
+Opt-in only (`--engine agy`, `WORKER_ENGINE=agy`, `"workers": {"engine": "agy"}` in your `.bot.json`, or the
+user's choice of Antigravity in the app's Settings; never the automatic choice): agy workers spend the owner's Google AI Pro quota, which
+the Antigravity bots share, so use them only when the user asks. launch.sh starts the unmodified
+interactive `agy` TUI (herdr's `agy` kind, on agy's own sign-in, `~/.local/bin` put on the pane's PATH) with
+`--model gemini-4-neon-high --dangerously-skip-permissions --log-file <brief without .md>.agy/agy.log`
+(agy's slug `<model>-<level>`: agy refuses `--effort` for Neon; `AGY_WORKER_MODEL=<model>[:level]`, `AGY_WORKER_EFFORT`, or a worker model `agy/<model>:<level>` change it). A first start of the agy TUI stops on agy's Terms of Service screen: launch fails with that message; the user accepts it once by hand. agy's folder trust question is answered Yes (as for Claude Code).
+Same brief, first prompt, `bot-dm` report and `bot-worker add`/`done`; no skill shortlist (agy has no
+`--skill`). `session_id` in the launch JSON is agy's conversation id (from its log; empty if not found);
+**restart** in the same pane with `herdr agent start <name> --kind agy --pane <pane> --timeout 60000 --
+--conversation <session_id> --model gemini-4-neon-high --dangerously-skip-permissions`. agy keeps
+no session file a stall check can read, so `bot-worker list` judges it from herdr's status and the pane's
+last lines (section 7).

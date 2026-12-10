@@ -9,14 +9,16 @@ import {
   type ViewStyle,
 } from "react-native";
 import { WebView, type WebViewMessageEvent } from "react-native-webview";
-import { Code, Workflow, X } from "lucide-react-native";
+import Code from "lucide-react-native/icons/code";
+import Workflow from "lucide-react-native/icons/workflow";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { HighlightedCodeBlock } from "@/components/highlighted-code-block";
 import type { Theme } from "@/styles/theme";
 import type { MarkdownFenceRendererProps } from "../types";
 import type { MermaidRenderRequest } from "./render-model";
-import { mermaidRuntimeHtml } from "./runtime/html.gen";
+import { useMermaidRuntimeHtml } from "./runtime/html";
 import {
   parseMermaidRuntimeMessage,
   serializeMermaidRuntimeRenderMessage,
@@ -30,7 +32,6 @@ interface MermaidFenceHostImplProps extends MarkdownFenceRendererProps {
   colorScheme?: "light" | "dark";
 }
 
-const WEBVIEW_SOURCE = { html: mermaidRuntimeHtml };
 const WEBVIEW_ORIGIN_WHITELIST = ["*"];
 const MAX_PREVIEW_HEIGHT = 480;
 
@@ -58,6 +59,11 @@ function MermaidWebView({
   const webViewRef = useRef<WebView | null>(null);
   const driverRef = useRef<MermaidRuntimeRequestDriver | null>(null);
   driverRef.current ??= new MermaidRuntimeRequestDriver();
+  const runtime = useMermaidRuntimeHtml();
+  const source = useMemo(
+    () => (runtime.status === "ready" ? { html: runtime.html } : null),
+    [runtime],
+  );
 
   const sendRequest = useCallback(
     (current: MermaidRenderRequest | null) => {
@@ -114,10 +120,15 @@ function MermaidWebView({
     [],
   );
 
+  useEffect(() => {
+    if (runtime.status === "failed" && request) onRenderFailed(request.revision);
+  }, [runtime.status, request, onRenderFailed]);
+
+  if (!source) return null;
   return (
     <WebView
       ref={webViewRef}
-      source={WEBVIEW_SOURCE}
+      source={source}
       originWhitelist={WEBVIEW_ORIGIN_WHITELIST}
       style={[webViewStyles.webView, style]}
       onMessage={handleMessage}

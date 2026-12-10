@@ -82,9 +82,16 @@ import { resolveComposerAttachmentSubmitFormat } from "@/composer/attachments/su
 import { encodeImages } from "@/utils/encode-images";
 import { DirectorySync, type RefreshAgentDirectoryResult } from "@/runtime/directory-sync";
 import { ReplicaCache } from "@/runtime/replica-cache";
-import { getReplicaCacheMaxBytes } from "@/runtime/replica-cache/budget";
+import { getDeviceCacheMaxBytes } from "@/runtime/replica-cache/budget";
+import { getPhoneBudget } from "@/runtime/replica-cache/phone-budget";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
-import { createReplicaRowStore } from "@/runtime/replica-cache/row-store-factory";
+import { getPhoneStore, isPhoneStoreEnabled, phoneStoreReady } from "@/runtime/phone-store";
+import {
+  getHostSyncCursors,
+  HostSyncCursors,
+  registerHostSyncCursors,
+  startSyncCursorsForegroundPull,
+} from "@/runtime/sync-cursors";
 import {
   applyCachedOlderTimelinePage,
   createTimelineReplica,
@@ -583,9 +590,15 @@ function sessionTokensFor(host: HostProfile, connection: HostConnection) {
   });
 }
 
-function createDefaultDeps(): HostRuntimeControllerDeps {
-  const appCapabilities = {};
+/**
+ * R10: sync_cursors rides on the phone store. With the store rolled back (runtime/phone-store) the
+ * app does not ask for it and keeps the per-screen fetches.
+ */
+function appCapabilities(): DaemonClientConfig["capabilities"] {
+  return isPhoneStoreEnabled() ? { sync_cursors: true } : {};
+}
 
+function createDefaultDeps(): HostRuntimeControllerDeps {
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
       const desktopTransportFactory = createDesktopDaemonTransportFactory();
@@ -596,7 +609,8 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
         clientType: "mobile",
         appVersion: resolveAppVersion() ?? undefined,
         runtimeGeneration,
-        capabilities: appCapabilities,
+        capabilities: appCapabilities(),
+        resumeCursors: () => getHostSyncCursors(host.serverId)?.resumeCursors() ?? null,
         trace: nativePerformanceTrace,
         providerSnapshots: "wire",
         ...(host.password ? { password: host.password } : {}),
@@ -670,7 +684,9 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
         featureCache: getFeatureCacheRegistry().cacheFor(host.serverId),
         localCredential: () => readDesktopManagedLocalCredential(connection),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-        capabilities: appCapabilities,
+        capabilities: appCapabilities(),
+        // The probe client becomes the host's client: its hello (and every reconnect) carries rs.
+        resumeCursors: () => getHostSyncCursors(host.serverId)?.resumeCursors() ?? null,
         trace: nativePerformanceTrace,
       }),
     getClientId: () => getOrCreateClientId(),
@@ -680,7 +696,11 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
         queryClient,
         serverId: host.serverId,
       });
-      return unmountServerData;
+      const detachSync = getHostSyncCursors(host.serverId)?.attach(client);
+      return () => {
+        detachSync?.();
+        unmountServerData();
+      };
     },
   };
 }
@@ -1643,13 +1663,19 @@ export class HostRuntimeStore {
       void this.forgetPasswordAfterDeviceToken(serverId).catch(() => undefined);
     });
     this.storage = input?.storage ?? AsyncStorage;
-    const rowStore = input?.replicaRowStore ?? createReplicaRowStore();
+    // R10: one phone.sqlite for heads, chat logs, bodies, cursors, the outbox and drafts, under
+    // one budget (runtime/replica-cache/phone-budget): bodies and sent images go before chat logs,
+    // logs before heads; the outbox and drafts are never evicted.
+    const rowStore = input?.replicaRowStore ?? getPhoneStore();
+    const budget = getPhoneBudget();
     this.replicaCache = new ReplicaCache(rowStore, {
-      maxBytes: getReplicaCacheMaxBytes(),
+      maxBytes: getDeviceCacheMaxBytes(),
+      budget,
     });
-    // B2b: tool bodies by hash, on the same store, own 50 MB LRU budget.
-    setDurableBodyCache(new DurableBodyCache(rowStore));
+    // B2b: tool bodies by hash, on the same store; at most 50 MB, less when the phone is full.
+    setDurableBodyCache(new DurableBodyCache(rowStore, undefined, undefined, budget));
     armPriorityChatForHost = (serverId, client) => this.armPriorityChat(serverId, client);
+    if (!input?.deps) startSyncCursorsForegroundPull();
     this.revokePushNotifications = input?.revokePushNotifications ?? revokePushNotifications;
   }
 
@@ -1728,6 +1754,8 @@ export class HostRuntimeStore {
   }
 
   private async loadFromStorage(): Promise<void> {
+    // R10: the phone store switch decides the capabilities of the clients created below.
+    await phoneStoreReady();
     let shouldPersistHosts = false;
     let profiles: HostProfile[] = [];
     try {
@@ -1910,6 +1938,7 @@ export class HostRuntimeStore {
     this.directorySyncByServer.get(oldServerId)?.dispose();
     this.directorySyncByServer.delete(oldServerId);
     this.timelineReplicaByServer.delete(oldServerId);
+    registerHostSyncCursors(oldServerId, null);
     const directory = new DirectorySync(
       newServerId,
       {
@@ -1921,6 +1950,7 @@ export class HostRuntimeStore {
       this.replicaCache,
     );
     this.directorySyncByServer.set(newServerId, directory);
+    this.createHostSyncCursors(newServerId, directory);
     this.timelineReplicaByServer.set(
       newServerId,
       createTimelineReplica({
@@ -2476,6 +2506,7 @@ export class HostRuntimeStore {
       this.directorySyncByServer.get(serverId)?.dispose();
       this.directorySyncByServer.delete(serverId);
       this.timelineReplicaByServer.delete(serverId);
+      registerHostSyncCursors(serverId, null);
       this.clearHostReplica(serverId);
       void controller.stop();
       this.emit(serverId);
@@ -2512,6 +2543,7 @@ export class HostRuntimeStore {
         this.replicaCache,
       );
       this.directorySyncByServer.set(host.serverId, directory);
+      this.createHostSyncCursors(host.serverId, directory);
       this.timelineReplicaByServer.set(
         host.serverId,
         createTimelineReplica({
@@ -2543,6 +2575,45 @@ export class HostRuntimeStore {
         });
       this.emit(host.serverId);
     }
+  }
+
+  /**
+   * R10: the host's sync_cursors applier. Heads go to the directory (and from there to the phone
+   * store with their cursor); chat answers go through the viewed-timeline owner like any timeline
+   * page, and the chat's cursor is written with its rows.
+   */
+  private createHostSyncCursors(serverId: string, directory: DirectorySync): void {
+    if (!isPhoneStoreEnabled()) {
+      registerHostSyncCursors(serverId, null);
+      return;
+    }
+    const sync = new HostSyncCursors({
+      readStoredCursors: () => this.replicaCache.readCursors(serverId),
+      commitHeadsCursor: (cursor) => this.replicaCache.commitCursor(serverId, "heads", cursor),
+      applyHeads: (input) => directory.applyHeads(input),
+      applyChat: (page) => {
+        const owner = useSessionStore.getState().sessions[serverId]?.viewedTimelineSync;
+        if (!owner) return;
+        owner.flushStreamAgent(page.agentId);
+        owner.applyTimelineResponse(page);
+      },
+      loadedChats: () => {
+        const session = useSessionStore.getState().sessions[serverId];
+        if (!session) return [];
+        const visible = session.viewedTimelineSync?.visibleAgentIds() ?? [];
+        const loaded: string[] = [];
+        for (const [agentId, applied] of session.agentAuthoritativeHistoryApplied) {
+          if (applied && !visible.includes(agentId)) loaded.push(agentId);
+        }
+        return [...visible, ...loaded.toReversed()].flatMap((agentId) => {
+          if (session.agentAuthoritativeHistoryApplied.get(agentId) !== true) return [];
+          const range = session.agentTimelineCursor.get(agentId);
+          return [{ agentId, cursor: range ? { e: range.epoch, s: range.endSeq } : null }];
+        });
+      },
+    });
+    registerHostSyncCursors(serverId, sync);
+    void sync.load();
   }
 
   private syncSessionReplica(serverId: string, snapshot: HostRuntimeSnapshot): void {

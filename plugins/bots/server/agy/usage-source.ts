@@ -10,6 +10,7 @@
  */
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { realDir } from "../data-root.mjs";
 import { z } from "zod";
 import { hashAccountKey, toneFromUsedPct, unavailable, windowFromUsedPct, type UsageReport, type UsageScope, type UsageSourceRegistration } from "@getpaseo/plugin/server/usage";
 import { AGY_PROVIDER_ID, engineOfProvider, readChatSetting } from "../../shared/engines";
@@ -111,8 +112,8 @@ export function createAgyUsageSource(opts: AgyUsageSourceOptions): UsageSourceRe
     if (scope.kind !== "session" || scope.provider !== AGY_PROVIDER_ID) return null;
     const cwd = scope.env.PASEO_AGENT_CWD;
     if (!cwd) return null;
-    const dir = resolve(cwd);
-    if (dirname(dir) !== resolve(opts.botsRoot)) return null;
+    const dir = realDir(resolve(cwd));
+    if (dirname(dir) !== realDir(opts.botsRoot)) return null;
     const bot = basename(dir);
     return BOT_NAME.test(bot) ? bot : null;
   };

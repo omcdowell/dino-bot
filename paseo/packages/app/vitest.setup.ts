@@ -103,3 +103,23 @@ vi.mock("expo-router", () => ({
     setParams: vi.fn(),
   })),
 }));
+
+// Non-English strings load from Metro assets in the app (src/i18n/locale-source.ts); tests read
+// the TypeScript sources the assets are generated from.
+vi.mock("@/i18n/locale-source", async () => {
+  const exportNames = {
+    ar: "ar",
+    es: "es",
+    fr: "fr",
+    ja: "ja",
+    ko: "ko",
+    "pt-BR": "ptBR",
+    ru: "ru",
+    "zh-CN": "zhCN",
+  };
+  return {
+    isLazyLocale: (locale) => Object.hasOwn(exportNames, locale),
+    loadLocaleStrings: async (locale) =>
+      (await import(`./src/i18n/resources/${locale}.ts`))[exportNames[locale]],
+  };
+});

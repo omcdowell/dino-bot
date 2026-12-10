@@ -59,6 +59,8 @@ export const FILES = {
   devices: "devices.json",
   log: "push-log.jsonl",
   liveActivities: "live-activities.json",
+  /** Expo push tokens from the `register-expo` RPC (server/expo.ts). */
+  expoDevices: "expo-devices.json",
 } as const;
 
 export function defaultDir(env: NodeJS.ProcessEnv = process.env): string {

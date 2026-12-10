@@ -36,6 +36,9 @@ import { PluginProcessMessageSchema } from "./plugin-process-protocol.js";
 import { PluginSessionSocket } from "./session-socket.js";
 import { InternalPluginChild } from "./internal-child.js";
 import { evaluateBundle } from "./bundle-evaluator.js";
+import type { Notifier, NotifyOutcome } from "../notifier/notifier.js";
+import { readPrebuilt } from "./prebuilt.js";
+import { ensurePack, hasPackage } from "../packs.js";
 
 const CLIENT_ENTRY_FILENAMES = ["index.client.ts", "index.client.tsx"] as const;
 const SERVER_ENTRY_FILENAMES = ["index.server.ts", "index.server.tsx"] as const;
@@ -82,6 +85,8 @@ interface LoadedPlugin {
   providerConnectionTombstones: Set<string>;
   sessionSocket: PluginSessionSocket | null;
   sessionClosed: Promise<void> | null;
+  /** Removes the plugin's notify transport from the notifier, if it registered one. */
+  removeNotifyTransport?: () => void;
 }
 
 /** The session socket a loaded plugin currently speaks through. */
@@ -134,6 +139,20 @@ interface PluginRuntimeDependencies {
   spawnChild?: () => PluginChild;
   sessionHost?: PluginPaseoSessionHost;
   compiler?: PluginCompiler;
+  /** Where prebuilt plugins run; default from PASEO_PLUGIN_HOST (see resolvePluginHostMode). */
+  hostMode?: PluginHostMode;
+}
+
+/**
+ * `inprocess` (default): a plugin with a current prebuilt build (prebuilt.ts) is evaluated in the
+ * daemon's own process, with no compile and no child process. Plugins without one are compiled and
+ * run in a child process as before. `child`: every plugin is compiled and run in a child process,
+ * prebuilt builds ignored (the previous behaviour; rollback for one release).
+ */
+export type PluginHostMode = "inprocess" | "child";
+
+export function resolvePluginHostMode(env: NodeJS.ProcessEnv = process.env): PluginHostMode {
+  return env.PASEO_PLUGIN_HOST === "child" ? "child" : "inprocess";
 }
 
 interface PluginLogTail {
@@ -309,7 +328,9 @@ export class PluginRuntime {
   private readonly logger: pino.Logger;
   private readonly spawnChild: () => PluginChild;
   private readonly compiler: PluginCompiler;
+  private readonly hostMode: PluginHostMode;
   private sessionHost: PluginPaseoSessionHost | null;
+  private notifier: Notifier | null = null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
 
   constructor(
@@ -321,12 +342,89 @@ export class PluginRuntime {
     this.spawnChild = dependencies.spawnChild ?? spawnPluginChild;
     this.sessionHost = dependencies.sessionHost ?? null;
     this.compiler = dependencies.compiler ?? createIsolatedPluginCompiler();
+    this.hostMode = dependencies.hostMode ?? resolvePluginHostMode();
+  }
+
+  /** The plugin's prebuilt bundles when the host runs them in-process and they match the sources. */
+  private async prebuiltBundles(
+    pluginId: string,
+    directory: string,
+  ): Promise<{ clientBundle: string | null; serverBundle: string | null } | null> {
+    if (this.hostMode !== "inprocess") return null;
+    const prebuilt = await readPrebuilt(directory);
+    if (prebuilt.kind === "stale") {
+      this.appendLog(pluginId, "stdout", `[paseo] Prebuilt build ignored: ${prebuilt.reason}`);
+      this.logger.info({ pluginId, reason: prebuilt.reason }, "Prebuilt plugin build is stale");
+    }
+    return prebuilt.kind === "ready" ? prebuilt.bundles : null;
+  }
+
+  /**
+   * Compiles a plugin that has no usable prebuilt build. A DinoBot install ships TypeScript and
+   * esbuild in the compiler pack (packs.ts), fetched here the first time a plugin needs them.
+   */
+  private async compile(entryPaths: {
+    client: string | null;
+    server: string | null;
+  }): Promise<{ clientBundle: string | null; serverBundle: string | null }> {
+    if (!this.dependencies.compiler) {
+      await ensurePack("compiler", {
+        present: () => hasPackage("esbuild") && hasPackage("typescript"),
+      });
+    }
+    return this.compiler.compile(entryPaths);
   }
 
   bindPaseoSessionHost(sessionHost: PluginPaseoSessionHost): void {
     if (this.plugins.size > 0)
       throw new Error("Cannot replace the plugin session host while running");
     this.sessionHost = sessionHost;
+  }
+
+  /** The daemon's notifier: plugins' `notify` goes through it and their transports join it. */
+  bindNotifier(notifier: Notifier): void {
+    if (this.plugins.size > 0) throw new Error("Cannot replace the notifier while running");
+    this.notifier = notifier;
+  }
+
+  private async relayNotification(input: {
+    pluginId: string;
+    child: PluginChild;
+    message: Extract<PluginProcessMessage, { type: "notify" }>;
+  }): Promise<void> {
+    const { pluginId, child, message } = input;
+    const outcome: NotifyOutcome = this.notifier
+      ? await this.notifier
+          .notify({ ...message.notification, source: pluginId })
+          .catch((error) => ({ kind: "failed" as const, message: describeError(error) }))
+      : { kind: "failed", message: "This daemon has no notifier" };
+    if (!child.connected) return;
+    await send(child, { type: "notify.result", requestId: message.requestId, outcome }).catch(
+      () => undefined,
+    );
+  }
+
+  private registerNotifyTransport(loaded: LoadedPlugin): void {
+    const notifier = this.notifier;
+    if (!notifier) {
+      this.appendLog(loaded.id, "stderr", "[paseo] Notify transport ignored: no notifier");
+      return;
+    }
+    const count = (output: unknown): number =>
+      typeof output === "number" && Number.isFinite(output) && output > 0 ? output : 0;
+    loaded.removeNotifyTransport = notifier.addTransport({
+      id: `plugin:${loaded.id}`,
+      devices: async () =>
+        count(await this.request(loaded, { type: "notify.devices", requestId: randomUUID() })),
+      deliver: async (notification) =>
+        count(
+          await this.request(loaded, {
+            type: "notify.deliver",
+            requestId: randomUUID(),
+            notification,
+          }),
+        ),
+    });
   }
 
   subscribe(listener: (pluginId: string, error?: string) => void): () => void {
@@ -362,7 +460,9 @@ export class PluginRuntime {
       throw new Error(`Built-in plugin ${input.id} has manifest ID ${manifest.id}`);
     }
     assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
-    const bundles = await this.compiler.compile(await resolveEntryPaths(directory));
+    const bundles =
+      (await this.prebuiltBundles(input.id, directory)) ??
+      (await this.compile(await resolveEntryPaths(directory)));
     if (!bundles.serverBundle) throw new Error(`Built-in plugin ${input.id} needs a server entry`);
     const loaded = await this.launchPlugin({
       pluginId: input.id,
@@ -380,8 +480,9 @@ export class PluginRuntime {
     const directory = path.resolve(configuredPath);
     const manifest = await readPluginManifest(directory);
     assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
+    if (await this.prebuiltBundles(manifest.id, directory)) return;
     const entryPaths = await resolveEntryPaths(directory);
-    await this.compiler.compile(entryPaths);
+    await this.compile(entryPaths);
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -645,8 +746,8 @@ export class PluginRuntime {
     const directory = path.resolve(configuredPath);
     const manifest = await readPluginManifest(directory);
     assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
-    const entryPaths = await resolveEntryPaths(directory);
-    const bundles = await this.compiler.compile(entryPaths);
+    const prebuilt = await this.prebuiltBundles(pluginId, directory);
+    const bundles = prebuilt ?? (await this.compile(await resolveEntryPaths(directory)));
     const serverBundle = bundles.serverBundle;
     if (!serverBundle) {
       return {
@@ -670,8 +771,9 @@ export class PluginRuntime {
       pluginId,
       pluginDirectory: directory,
       requirements: manifest.requirements,
-      child: this.spawnChild(),
-      bundle: serverBundle,
+      // A prebuilt plugin runs in the daemon's process; the bundle is evaluated here, not sent.
+      child: prebuilt ? new InternalPluginChild(evaluateBundle(serverBundle)) : this.spawnChild(),
+      bundle: prebuilt ? "" : serverBundle,
       clientBundle: bundles.clientBundle ?? "",
     });
   }
@@ -743,6 +845,8 @@ export class PluginRuntime {
               });
             } else if (message.type === "paseo_close") {
               this.closePluginLink(session, message.link);
+            } else if (message.type === "notify") {
+              void this.relayNotification({ pluginId, child, message });
             } else if (message.type === "ready") {
               if (settled) return;
               settled = true;
@@ -797,6 +901,7 @@ export class PluginRuntime {
       sessionClosed: sessionAttachment.closed,
     };
     session.plugin = loaded;
+    if (ready.notifyTransport) this.registerNotifyTransport(loaded);
     this.logger.info(
       { pluginId, methods: ready.methods, providers: ready.providers },
       "Loaded plugin",
@@ -1216,6 +1321,7 @@ export class PluginRuntime {
 
   private async handleChildClose(loaded: LoadedPlugin): Promise<void> {
     loaded.sessionSocket?.peerClosed();
+    loaded.removeNotifyTransport?.();
     const wasPublished = this.plugins.get(loaded.id) === loaded;
     if (wasPublished) {
       this.plugins.delete(loaded.id);
@@ -1231,6 +1337,7 @@ export class PluginRuntime {
 
   private async stopPlugin(loaded: LoadedPlugin): Promise<void> {
     this.appendLog(loaded.id, "stdout", "[paseo] Stopping plugin");
+    loaded.removeNotifyTransport?.();
     for (const [connectionId, state] of loaded.providerConnections) {
       if (state.connected) continue;
       this.abandonProviderConnect(

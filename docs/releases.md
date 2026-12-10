@@ -6,20 +6,39 @@ Downloads fail closed, twice, before anything is unpacked (`install.sh` and `din
 
 1. **checksum**: `<tarball>.sha256` from the same release must be there and match;
 2. **signature**: `<tarball>.sigstore.json`, a keyless Sigstore bundle made by
-   `.github/workflows/release.yml` of `omcdowell/dino-bot` at a `v*` tag (issuer
-   `token.actions.githubusercontent.com`), checked with cosign v3 (on PATH, else sigstore/cosign's
-   release binary pinned by sha256 in `install.sh`, kept in `~/.dinobot/tools`).
+   `.github/workflows/release.yml` at a `v*` tag (`cosign sign-blob` with GitHub's OIDC token; no
+   signing secret). Checked with Sigstore's JavaScript library (`lib/sigstore-verify.mjs`, the
+   library bundled in `lib/vendor/sigstore.mjs`) on DinoBot's own Node, against the identity pinned
+   in `install.sh`: this repo's release workflow at a `v*` tag, GitHub Actions as issuer, this repo
+   as workflow repository. Sigstore's trust root comes over TUF from tuf-repo-cdn.sigstore.dev,
+   starting from the root bundled in the library, cached in `<data root>/tools/sigstore-js`.
+   Offline, the check fails ("could not check the download's signature"); it is never skipped.
+   `--verify=cosign` / `DINOBOT_VERIFY=cosign` (kept for one release) checks the same bundle with
+   cosign v3 instead.
+
+**Install order** (install.sh runs before Node is on the computer): download the tarball, its
+`.sha256` and `.sigstore.json`; check the checksum; take only `node/bin/node` and the two verifier
+files out of the tarball into `<data root>/download/verifier`; check them against sha256s stamped
+into `install.sh` (`NODE_SHA256S`: nodejs.org's own `bin/node` for the pinned version, from
+`lib/signing.json` `verifier.nodeSha256`; `VERIFIER_SHA256S`: the files in `lib/`); run that Node
+and verifier on the tarball; only then unpack. The trust root is `install.sh` itself, as with the
+cosign pins, so nothing else is downloaded. An `install.sh` therefore checks only tarballs of its
+own release (or one with the same Node and verifier): to install an older release, use that
+release's `install.sh`, or `--verify=cosign`. When `build/sources.json` moves Node, re-pin
+`verifier.nodeSha256` (the release workflow fails until the tarballs' `node/bin/node` match).
 
 Downloads are HTTPS only (`curl --proto =https --tlsv1.2`). See [SECURITY.md](../SECURITY.md) for
 checking a download by hand.
 
-One place for signing: `lib/signing.json` (mode `cosign`|`off`, repo, workflow, cosign pin).
+One place for signing: `lib/signing.json` (mode `sigstore`|`cosign`|`off`; the repo, workflow,
+tag pattern and issuer; the verifier's Node and file pins; for `--verify=cosign` the cosign pin).
+`build/vendor-sigstore.sh` rebuilds `lib/vendor/sigstore.mjs` from the versions pinned in
+`build/sigstore/` (`--check`: reproducible).
 `build/stamp-signing.mjs` stamps it into `install.sh` (the tarball build does this;
 `test/signing.test.mjs` fails on drift).
 
 Development flags: `DINOBOT_ALLOW_UNSIGNED=1` (local builds: no signature, checksum still required;
-the e2e scripts set it), `DINOBOT_ALLOW_UNVERIFIED=1` (neither), `DINOBOT_COSIGN=<path>` picks the
-verifier, `DINOBOT_BASE_URL=file:///dir` or `https://…` installs from another folder or host,
+the e2e scripts set it), `DINOBOT_ALLOW_UNVERIFIED=1` (neither), `DINOBOT_COSIGN=<path>` picks cosign, `DINOBOT_BASE_URL=file:///dir` or `https://…` installs from another folder or host,
 `DINOBOT_TARBALL=<file|url>` installs one tarball.
 
 ## What a release contains
@@ -31,11 +50,25 @@ Homebrew), else the `.tar.gz` (`DINOBOT_FORMAT=gz` forces it); a release without
 back to the `.tar.gz`. `dinobot update` fetches the same kind the install got (`state.json`
 `tarballFormat`) and unpacks a `.tar.zst` with the bundled Node's zstd, so it needs no `zstd`.
 
-`cosign-<os>-<arch>.zst` / `.gz` are sigstore's cosign binaries (the version pinned in
-`lib/signing.json`), compressed by the release job (`build/cosign-assets.sh`): a first install
-fetches them by the tarball's route instead of the raw binary (Linux x64: 51/60 MB instead of
-146 MB) and checks the same pinned sha256 on the unpacked file. Without them it falls back to
-sigstore's release.
+`cosign-<os>-<arch>.zst` / `.gz` are sigstore's cosign binaries, compressed by the release job
+(`build/cosign-assets.sh`), used only by `--verify=cosign` (kept for one release, then removed with
+the cosign path). The default check downloads nothing besides the ~10 KB `.sigstore.json` and, once, Sigstore's
+TUF metadata (tens of KB).
+
+## Updates, resuming and rollback
+
+`dinobot update` downloads with `lib/pack-download.mjs` (`downloadPack`): the bytes go to
+`<file>.part` beside a `<file>.part.json` naming the release file (URL and sha256). A download cut
+off part-way resumes with an HTTP Range request on the next run; a `.part` of another release is
+dropped; the finished file must match its sha256. It is written per "pack" so split packs can use
+the same call.
+
+After a successful update the old version is kept as `~/.dinobot/previous.tar.zst` (zstd, with
+`previous.json`: version, its own sha256) instead of a full `app.old` copy. `dinobot rollback`
+puts it back without the network (checks the archive, unpacks, waits for idle bots unless
+`--now`, swaps, restarts, and returns to the current version if the old one does not start); a
+second rollback undoes the first. `dinobot update --keep-app-old` (or `DINOBOT_KEEP_APP_OLD=1`,
+also honoured by `install.sh`) keeps the old `app.old` folder instead, for one release.
 
 What makes the archives small (`build/build-tarball.sh`): `build/prune-stage.mjs` drops source maps,
 type declarations, package READMEs/changelogs and unreferenced `src`/`test` folders from every
@@ -69,8 +102,10 @@ more per archive with the default).
 4. The tag starts `.github/workflows/release.yml`: tests, builds linux-x64 and linux-arm64, then
    darwin-arm64 (macOS minutes count 10x, so only after Linux passed), each on its own runner from
    the tagged commit's folders (`build/ci-build.sh`); adds the compressed cosign binaries
-   (`build/cosign-assets.sh`); signs every file with `cosign sign-blob` (only the release job
-   has `id-token: write`), re-verifies exactly as clients do, and creates the GitHub Release.
+   (`build/cosign-assets.sh`); signs every file keyless with `cosign sign-blob` (only the release
+   job has `id-token: write`), re-verifies each with `lib/sigstore-verify.mjs` as clients do,
+   checks that each tarball's `node/bin/node` and verifier files match `install.sh`'s pins, and
+   creates the GitHub Release.
    The `desktop` job builds the desktop app in the same run (below).
 
 Credit guards: no tag while a release run is going; every workflow is tag-only and cancels an
@@ -109,7 +144,7 @@ gh release upload vX.Y.Z --repo omcdowell/dino-bot DinoBot-*.dmg DinoBot-*.dmg.s
   DinoBot-*.AppImage DinoBot-*.AppImage.sha256
 ```
 
-Hand-uploaded files have checksums but no Sigstore signature.
+Hand-uploaded files have checksums but no signature (keyless signing needs the release workflow).
 
 ## Licences in the tarball
 

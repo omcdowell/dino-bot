@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { z } from "zod";
 import type { AttachmentMetadata } from "@/attachments/types";
 import { getSentChatImagesMaxBytes } from "@/runtime/replica-cache/budget";
+import { getPhoneBudget } from "@/runtime/replica-cache/phone-budget";
 import { chatImageIdForBase64, chatImageIdForBytes } from "./image-hash";
 
 /**
@@ -123,17 +124,52 @@ export function hydrateSentChatImages(): Promise<void> {
   return hydration;
 }
 
-function evictOverBudget(byImageId: Record<string, SentChatImage>): Record<string, SentChatImage> {
-  const budget = maxBytes();
+const SENT_IMAGES_BUDGET_NAME = "sent-images";
+
+function storedImageBytes(): number {
+  let total = 0;
+  for (const image of Object.values(useSentChatImagesStore.getState().byImageId)) {
+    total += image.byteSize;
+  }
+  return total;
+}
+
+// R10: one phone budget. Sent images are trimmed with tool bodies, before chat logs.
+getPhoneBudget().register(SENT_IMAGES_BUDGET_NAME, "image", {
+  usedBytes: storedImageBytes,
+  trimTo: async (limit) => {
+    const { byImageId } = useSentChatImagesStore.getState();
+    const next = evictOverBudget(byImageId, limit);
+    if (next === byImageId) return;
+    useSentChatImagesStore.setState({ byImageId: next });
+    await persist();
+  },
+});
+
+function evictOverBudget(
+  byImageId: Record<string, SentChatImage>,
+  limit: number = Math.min(maxBytes(), getPhoneBudget().allowance(SENT_IMAGES_BUDGET_NAME)),
+): Record<string, SentChatImage> {
+  const budget = limit;
   const images = Object.values(byImageId);
   let total = images.reduce((sum, image) => sum + image.byteSize, 0);
   if (total <= budget) return byImageId;
   const next = { ...byImageId };
+  let evictedCount = 0;
+  let evictedBytes = 0;
   for (const image of images.sort((a, b) => a.usedAt - b.usedAt)) {
     if (total <= budget) break;
     delete next[image.imageId];
     total -= image.byteSize;
+    evictedCount += 1;
+    evictedBytes += image.byteSize;
   }
+  getPhoneBudget().recordEviction({
+    class: "image",
+    what: "sent photos (local copies)",
+    count: evictedCount,
+    bytes: evictedBytes,
+  });
   return next;
 }
 

@@ -96,10 +96,11 @@ import {
 } from "./tool-call-mapper.js";
 import { storeChatImages } from "../../chat-images/store.js";
 import { readPiStoredMessages } from "./stored-messages.js";
+import { engineIdleMs, IdleParkedSession } from "./idle-park.js";
 
 const PI_PROVIDER = "pi";
 const DEFAULT_PI_THINKING_LEVEL: PiThinkingLevel = "medium";
-const PI_BINARY_COMMAND = process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
+const PI_BINARY_COMMAND = process.env.PI_COMMAND ?? "pi";
 const PASEO_PI_TREE_EXTENSION_COMMAND = "paseo_tree";
 const PASEO_PI_CAPTURE_EXTENSION_COMMAND = "paseo_capture_entries";
 const PASEO_PI_REWIND_ENTRY_TYPE = "paseo_rewind";
@@ -1452,6 +1453,24 @@ export class PiRpcAgentSession implements AgentSession {
     return [...this.pendingExtensionUiRequests.values()];
   }
 
+  /**
+   * Whether pi has nothing under way: no turn, compaction, queued message, question or out-of-band command. Idle-stop
+   * (idle-park.ts) closes the process only then.
+   */
+  async idleNow(): Promise<boolean> {
+    const busy = () =>
+      this.closed ||
+      this.activeTurnId !== null ||
+      this.activePromptRequestId !== null ||
+      this.pendingExtensionUiRequests.size > 0 ||
+      this.pendingExtensionResults.size > 0 ||
+      this.pendingSteerSubmissions.length > 0 ||
+      this.outOfBandCompactionEmit !== null;
+    if (busy()) return false;
+    const state = await this.runtimeSession.getState();
+    return !busy() && !state.isStreaming && !state.isCompacting && state.pendingMessageCount === 0;
+  }
+
   async respondToPermission(requestId: string, response: AgentPermissionResponse): Promise<void> {
     const request = this.pendingExtensionUiRequests.get(requestId);
     if (!request) {
@@ -2541,7 +2560,7 @@ export class PiRpcAgentClient implements AgentClient {
       throw error;
     }
     try {
-      return new PiRpcAgentSession({
+      const session = new PiRpcAgentSession({
         runtimeSession,
         config,
         initialState: await runtimeSession.getState(),
@@ -2551,6 +2570,7 @@ export class PiRpcAgentClient implements AgentClient {
         logger: this.logger,
         usagePollScheduler: this.usagePollScheduler,
       });
+      return this.parkWhenIdle(session, config, launchContext);
     } catch (error) {
       await runtimeSession.close().catch(() => undefined);
       mcpConfigFile?.cleanup();
@@ -2564,6 +2584,43 @@ export class PiRpcAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
+    const session = await this.resumePiSession(handle, overrides, launchContext);
+    return this.parkWhenIdle(session, overrides, launchContext);
+  }
+
+  /**
+   * Engine idle-stop (idle-park.ts): the session closes its pi process when idle and resumes it on the next call. The
+   * resume keeps what pi recorded (model, thinking level, mode) over the first launch's choices.
+   */
+  private parkWhenIdle(
+    session: PiRpcAgentSession,
+    config: Partial<AgentSessionConfig> | undefined,
+    launchContext: AgentLaunchContext | undefined,
+  ): AgentSession {
+    // Internal sessions (no session file) are short-lived helpers: nothing to resume.
+    const idleMs = config?.internal === true ? null : engineIdleMs();
+    if (idleMs === null) return session;
+    const overrides: Partial<AgentSessionConfig> = {
+      ...config,
+      model: undefined,
+      thinkingOptionId: undefined,
+      modeId: undefined,
+    };
+    return new IdleParkedSession(session, {
+      idleMs,
+      resume: (handle) => this.resumePiSession(handle, overrides, launchContext),
+      onPark: (handle) =>
+        this.logger.info({ sessionFile: handle.nativeHandle }, "Pi idle: its process closed"),
+      onWake: (handle) =>
+        this.logger.info({ sessionFile: handle.nativeHandle }, "Pi resumed after idle"),
+    });
+  }
+
+  private async resumePiSession(
+    handle: AgentPersistenceHandle,
+    overrides?: Partial<AgentSessionConfig>,
+    launchContext?: AgentLaunchContext,
+  ): Promise<PiRpcAgentSession> {
     const sessionFile = handle.nativeHandle;
     if (!sessionFile) {
       throw new Error("Pi resume requires a native session file handle");
@@ -2682,6 +2739,9 @@ export class PiRpcAgentClient implements AgentClient {
         runtimeSession = await runtime.startSession({
           cwd: options.scope === "global" ? homedir() : options.cwd,
           signal: context?.signal,
+          // The global catalogue is daemon warm-up, not a use: a DinoBot install fetches the pi
+          // pack only for a workspace catalogue, which an agent create waits on (packs.ts).
+          ...(options.scope === "global" ? { env: { PASEO_PACK_NO_FETCH: "1" } } : {}),
         });
         if (context?.signal.aborted) await closeSession();
       });

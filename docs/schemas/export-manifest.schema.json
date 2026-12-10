@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "export-manifest.schema.json",
+  "title": "export-manifest.json at the top of a `dinobot data export` archive (format 1)",
+  "type": "object",
+  "required": ["v", "product", "created", "scope", "withSecrets", "files", "skipped"],
+  "properties": {
+    "v": { "const": 1 },
+    "product": { "type": "string" },
+    "created": { "type": "string", "format": "date-time" },
+    "scope": {
+      "type": "object",
+      "properties": { "bot": { "type": "string" }, "all": { "const": true } },
+      "additionalProperties": false
+    },
+    "withSecrets": { "type": "boolean" },
+    "files": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {
+          "path": { "type": "string" },
+          "bytes": { "type": "number" },
+          "sha256": { "type": "string" },
+          "link": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "skipped": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["path", "why"],
+        "properties": { "path": { "type": "string" }, "why": { "type": "string" } },
+        "additionalProperties": false
+      }
+    }
+  },
+  "additionalProperties": false
+}

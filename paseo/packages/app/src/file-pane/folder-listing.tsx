@@ -1,5 +1,6 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
-import { ArrowUp, Folder } from "lucide-react-native";
+import ArrowUp from "lucide-react-native/icons/arrow-up";
+import Folder from "lucide-react-native/icons/folder";
 import { memo, useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { FlatList, Pressable, Text, View, type ListRenderItem } from "react-native";

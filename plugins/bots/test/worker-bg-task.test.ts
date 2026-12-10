@@ -1,0 +1,190 @@
+/**
+ * A Claude Code worker that waits on its own background shell (Bash run_in_background: a test suite,
+ * a build) shows `idle`/`done` in herdr, and Claude Code's session record is not "busy" either
+ * (measured 2026-12-04, 2.1.334: status "shell"). Its transcript says a background task started and
+ * has not ended (no <task-notification>, no TaskStop): running, not finished("idle"). Up to a cap
+ * (the launch's minutes, else 30): past it the worker is stalled and the stall-watch DM says
+ * "background job running <N> min: <command>".
+ */
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
+import { BG_CAP_DEFAULT_MIN, liveBackgroundTask, readLiveBackgroundTask } from "../server/worker-bg-task";
+import { sessionErrorReader } from "../server/worker-errors";
+import { appendRegistry, parseRegistryLine, resolveWorker, type HerdrAgent, type LaunchRecord } from "../server/workers";
+import { MAX_ATTEMPTS, RETRY_MS, WorkerNotifier } from "../server/worker-notify";
+
+const ROOT = resolve(".test-tmp-worker-bg-task");
+rmSync(ROOT, { recursive: true, force: true });
+mkdirSync(ROOT, { recursive: true });
+after(() => rmSync(ROOT, { recursive: true, force: true }));
+
+const T0 = Date.parse("2026-12-04T02:00:00.000Z");
+const MIN = 60_000;
+const iso = (ms: number) => new Date(ms).toISOString();
+const SID = "4076dfb2-a548-4ef5-82f0-6f741fba24a5";
+const COMMAND = "cd plugins/bots && npm test > /tmp/bots-test.log 2>&1; npm run typecheck";
+
+/** Transcript lines shaped like a real Claude Code 2.1.334 session that started a background Bash. */
+function startLines(at: number, taskId = "bfbw9518l", toolId = "toolu_0113w2") {
+  const out = `/x/tasks/${taskId}.output`;
+  return [
+    JSON.stringify({ type: "user", isSidechain: false, timestamp: iso(T0), message: { role: "user", content: "Read and carry out the brief" } }),
+    JSON.stringify({
+      type: "assistant",
+      isSidechain: false,
+      timestamp: iso(at - 1000),
+      message: { role: "assistant", content: [{ type: "tool_use", id: toolId, name: "Bash", input: { command: COMMAND, description: "Run tests", run_in_background: true } }] },
+    }),
+    JSON.stringify({
+      type: "user",
+      isSidechain: false,
+      timestamp: iso(at),
+      message: {
+        role: "user",
+        content: [{ tool_use_id: toolId, type: "tool_result", content: `Command running in background with ID: ${taskId}. Output is being written to: ${out}. You will be notified when it completes.` }],
+      },
+      toolUseResult: { stdout: "", stderr: "", interrupted: false, backgroundTaskId: taskId, backgroundOutputPath: out },
+    }),
+    JSON.stringify({ type: "assistant", isSidechain: false, timestamp: iso(at + 2000), message: { role: "assistant", content: [{ type: "text", text: "Tests are running; I'll wait for the notification." }] } }),
+  ];
+}
+function notificationLines(at: number, taskId = "bfbw9518l", toolId = "toolu_0113w2", status = "completed") {
+  const text = `<task-notification>\n<task-id>${taskId}</task-id>\n<tool-use-id>${toolId}</tool-use-id>\n<output-file>/x/tasks/${taskId}.output</output-file>\n<status>${status}</status>\n<summary>Background command "Run tests" ${status} (exit code 0)</summary>\n</task-notification>`;
+  return [
+    JSON.stringify({ type: "queue-operation", operation: "enqueue", timestamp: iso(at), sessionId: SID, content: text }),
+    JSON.stringify({ type: "attachment", isSidechain: false, timestamp: iso(at + 10), attachment: { type: "queued_command", prompt: text } }),
+    JSON.stringify({ type: "assistant", isSidechain: false, timestamp: iso(at + 5000), message: { role: "assistant", content: [{ type: "text", text: "All tests pass." }] } }),
+  ];
+}
+
+/** A Claude Code config dir with a transcript and (optionally) the session record of a live process. */
+function ccConfig(name: string, lines: string[], record: { pid?: number; startedAt?: number; status?: string } | null = { pid: process.pid, startedAt: T0 - MIN, status: "shell" }) {
+  const config = join(ROOT, name);
+  mkdirSync(join(config, "projects", "-tmp-wt"), { recursive: true });
+  mkdirSync(join(config, "sessions"), { recursive: true });
+  const transcript = join(config, "projects", "-tmp-wt", `${SID}.jsonl`);
+  writeFileSync(transcript, lines.join("\n") + "\n");
+  if (record) {
+    const pid = record.pid ?? process.pid;
+    writeFileSync(join(config, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: SID, startedAt: record.startedAt, status: record.status ?? "shell", kind: "interactive" }));
+  }
+  return transcript;
+}
+
+const launch = (extra: Partial<LaunchRecord> = {}): LaunchRecord => ({ v: 1, type: "launch", ts: iso(T0), worker: "emmet-agy-steer-queue", pane: "wSE:p1", bot: "emmet", engine: "cc", ...extra });
+const agent = (status = "done"): HerdrAgent => ({ name: "emmet-agy-steer-queue", pane_id: "wSE:p1", agent_status: status, agent_session: null });
+const ctx = (now: number, extra: object = {}) => ({ now, doneAt: null, reportAt: null, agents: [agent()], readError: sessionErrorReader, ...extra });
+
+test("bg-task: transcript scan finds a started, unfinished background task; a notification or TaskStop ends it", () => {
+  const running = liveBackgroundTask(startLines(T0 + 5 * MIN));
+  assert.deepEqual(running, { id: "bfbw9518l", command: COMMAND, startedAt: iso(T0 + 5 * MIN) });
+  assert.equal(liveBackgroundTask([...startLines(T0 + 5 * MIN), ...notificationLines(T0 + 9 * MIN)]), null);
+  // killed: Claude Code still sends a notification (status killed); TaskStop alone also ends it
+  assert.equal(liveBackgroundTask([...startLines(T0), ...notificationLines(T0 + MIN, "bfbw9518l", "toolu_0113w2", "killed")]), null);
+  const stop = JSON.stringify({ type: "assistant", isSidechain: false, timestamp: iso(T0 + MIN), message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_s", name: "TaskStop", input: { task_id: "bfbw9518l" } }] } });
+  assert.equal(liveBackgroundTask([...startLines(T0), stop]), null);
+  // two tasks, the first finished: the second is live
+  const two = [...startLines(T0, "b1", "toolu_1"), ...startLines(T0 + MIN, "b2", "toolu_2"), ...notificationLines(T0 + 2 * MIN, "b1", "toolu_1")];
+  assert.equal(liveBackgroundTask(two)?.id, "b2");
+  // a sidechain (subagent) task is not the worker's own; pi sessions have none
+  const side = startLines(T0).map((l) => l.replace('"isSidechain":false', '"isSidechain":true'));
+  assert.equal(liveBackgroundTask(side), null);
+  assert.equal(liveBackgroundTask([JSON.stringify({ type: "message", message: { role: "assistant", content: [], stopReason: "toolUse" } })]), null);
+});
+
+test("bg-task: only while the Claude Code process that started it is alive", async () => {
+  const lines = startLines(T0 + 5 * MIN);
+  assert.equal((await readLiveBackgroundTask(ccConfig("alive", lines)))?.id, "bfbw9518l");
+  // record of a dead process: its background shells died with it
+  assert.equal(await readLiveBackgroundTask(ccConfig("dead", lines, { pid: 2 ** 22 + 12345, startedAt: T0 - MIN })), null);
+  // a newer process (resumed later): the task belonged to the earlier one
+  assert.equal(await readLiveBackgroundTask(ccConfig("resumed", lines, { startedAt: T0 + 6 * MIN })), null);
+  // no session record at all: Claude Code is not running
+  assert.equal(await readLiveBackgroundTask(ccConfig("norecord", lines, null)), null);
+});
+
+test("bg-task: idle/done Claude Code worker with a live background task is running; completed is finished(idle) as before", async () => {
+  const now = T0 + 20 * MIN;
+  const live = ccConfig("w-live", startLines(T0 + 5 * MIN));
+  const view = await resolveWorker(launch({ session: live }), ctx(now));
+  assert.equal(view.state, "running");
+  assert.equal(view.herdr, "done");
+  assert.equal(view.background?.command, COMMAND);
+
+  const doneT = ccConfig("w-done", [...startLines(T0 + 5 * MIN), ...notificationLines(T0 + 9 * MIN)]);
+  const finished = await resolveWorker(launch({ session: doneT }), ctx(now));
+  assert.equal(finished.state, "finished");
+  assert.equal(finished.reason, "idle");
+
+  // reported, then a background job started after the report: running; one from before the report: finished
+  assert.equal((await resolveWorker(launch({ session: live }), ctx(now, { reportAt: T0 + 4 * MIN }))).state, "running");
+  const r = await resolveWorker(launch({ session: live }), ctx(now, { reportAt: T0 + 6 * MIN }));
+  assert.equal(r.state, "finished");
+  assert.equal(r.reason, "reported");
+});
+
+test("bg-task cap: running under the launch's minutes (else 30), stalled past it", async () => {
+  assert.equal(BG_CAP_DEFAULT_MIN, 30);
+  const started = T0 + 5 * MIN;
+  const live = ccConfig("w-cap", startLines(started));
+  // no minutes recorded: 30
+  assert.equal((await resolveWorker(launch({ session: live }), ctx(started + 29 * MIN))).state, "running");
+  const over = await resolveWorker(launch({ session: live }), ctx(started + 31 * MIN));
+  assert.equal(over.state, "stalled");
+  assert.equal(over.error?.message, `background job running 31 min: ${COMMAND}`);
+  // launch minutes recorded: they are the cap
+  assert.equal((await resolveWorker(launch({ session: live, minutes: 60 }), ctx(started + 45 * MIN))).state, "running");
+  assert.equal((await resolveWorker(launch({ session: live, minutes: 10 }), ctx(started + 11 * MIN))).state, "stalled");
+  // the registry keeps minutes (positive whole numbers only)
+  assert.equal((parseRegistryLine(JSON.stringify({ ...launch(), minutes: 45 })) as LaunchRecord).minutes, 45);
+  assert.equal((parseRegistryLine(JSON.stringify({ ...launch(), minutes: -3 })) as LaunchRecord).minutes, undefined);
+});
+
+test("bg-task cap: stall-watch DMs 'background job running <N> min: <command>', repeating RETRY_MS apart", async () => {
+  const dir = join(ROOT, "notify");
+  mkdirSync(dir, { recursive: true });
+  const registryPath = join(dir, "launches.jsonl");
+  const noticesPath = join(dir, "worker-notices.jsonl");
+  const started = T0 + 5 * MIN;
+  const longCommand = `${COMMAND} ${"x".repeat(400)}`;
+  const lines = startLines(started).map((l) => l.replace(JSON.stringify(COMMAND).slice(1, -1), JSON.stringify(longCommand).slice(1, -1)));
+  const transcript = ccConfig("w-notify", lines);
+  appendRegistry(registryPath, launch({ session: transcript, id: "l1" }));
+  let now = T0 - 1; // first run before the launch: the launch is new
+  const sent: Array<{ id: string; text: string }> = [];
+  const n = new WorkerNotifier({
+    registryPath,
+    workersRoot: join(dir, "workers"),
+    noticesPath,
+    listHerdr: async () => [agent("idle")],
+    readError: sessionErrorReader,
+    readPane: async () => "",
+    send: async (dm) => (sent.push(dm), true),
+    now: () => now,
+  });
+  await n.check();
+  now = started + 29 * MIN;
+  const under = await n.check();
+  assert.equal(sent.length, 0);
+  assert.ok(under.nextAt !== null && under.nextAt <= now + 60_000, "rechecked soon, to catch the cap");
+  now = started + 31 * MIN;
+  await n.check();
+  assert.equal(sent.length, 1);
+  const first = sent[0]!.text.split("\n")[0]!;
+  assert.match(first, /^background job running 31 min: cd plugins\/bots && npm test/);
+  assert.ok(first.length < 200, "command truncated");
+  assert.match(first, /…$/);
+  // not again before RETRY_MS; again after it, as a new DM (new id), at most MAX_ATTEMPTS times
+  now += RETRY_MS - 1000;
+  await n.check();
+  assert.equal(sent.length, 1);
+  for (let i = 1; i < MAX_ATTEMPTS + 2; i++) {
+    now += RETRY_MS;
+    await n.check();
+  }
+  assert.equal(sent.length, MAX_ATTEMPTS);
+  assert.equal(new Set(sent.map((s) => s.id)).size, MAX_ATTEMPTS);
+  assert.match(sent.at(-1)!.text, /^background job running \d+ min: /);
+});

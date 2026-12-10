@@ -169,6 +169,46 @@ describe("evaluatePluginClientBundle", () => {
     ]);
   });
 
+  it("collects agent model menus and rejects duplicate or malformed ones", () => {
+    const plugin = evaluatePluginClientBundle(
+      "bots",
+      bundle(`
+        function Menu() { return null; }
+        plugin.addAgentModelMenu({ id: "bot-chat", matches: (agent) => !!agent.labels.bot, Component: Menu });
+      `),
+    );
+    expect(plugin.agentModelMenus.map(({ id }) => id)).toEqual(["bot-chat"]);
+    expect(
+      plugin.agentModelMenus[0]?.matches({ provider: "optchat", labels: { bot: "kit" } }),
+    ).toBe(true);
+
+    expect(() =>
+      evaluatePluginClientBundle(
+        "bots",
+        bundle(`
+          function Menu() { return null; }
+          plugin.addAgentModelMenu({ id: "bot-chat", matches: () => true, Component: Menu });
+          plugin.addAgentModelMenu({ id: "bot-chat", matches: () => true, Component: Menu });
+        `),
+      ),
+    ).toThrow("Duplicate agent model menu: bot-chat");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "bots",
+        bundle(`
+          function Menu() { return null; }
+          plugin.addAgentModelMenu({ id: "bot-chat", Component: Menu });
+        `),
+      ),
+    ).toThrow("Agent model menu bot-chat has no matches()");
+    expect(() =>
+      evaluatePluginClientBundle(
+        "bots",
+        bundle(`plugin.addAgentModelMenu({ id: "bot-chat", matches: () => true, Component: 1 });`),
+      ),
+    ).toThrow("Agent model menu bot-chat is not a component");
+  });
+
   it("rejects unknown timeline item types", () => {
     expect(() =>
       evaluatePluginClientBundle(

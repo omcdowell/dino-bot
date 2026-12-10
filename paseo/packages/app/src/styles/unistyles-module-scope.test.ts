@@ -72,5 +72,7 @@ describe("Unistyles module scope", () => {
     const violations = listSourceFiles(SOURCE_ROOT).flatMap(findEagerModuleStyleReads);
 
     expect(violations).toEqual([]);
-  });
+    // Parses every app source file (~2,000) with the TypeScript compiler: ~3 s alone, past vitest's
+    // 5 s default when the unit suite runs on a busy host.
+  }, 30_000);
 });

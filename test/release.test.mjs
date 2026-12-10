@@ -4,16 +4,19 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { tarballName, untarZst, updateSource } from "../lib/update.mjs";
 import { DOWNLOAD_BASE_URL, layout, PRODUCT_ID } from "../lib/util.mjs";
+import { testSigner } from "./release-sigstore.mjs";
 
 const HERE = join(import.meta.dirname, "..");
 const TMP = join(HERE, ".test-tmp3");
 mkdirSync(TMP, { recursive: true });
+// A stand-in keyless signer and the tarball's own verifier (test/release-sigstore.mjs); install.sh pins them.
+const RK = testSigner(TMP);
 after(() => rmSync(TMP, { recursive: true, force: true }));
 const tmp = () => mkdtempSync(join(TMP, "t-"));
 
@@ -33,10 +36,7 @@ const sha = (b) => createHash("sha256").update(b).digest("hex");
 
 /** A release folder: a tiny tarball whose "node" just reports that the wizard was reached. */
 function makeRelease(dir, { zst = false } = {}) {
-  const stage = join(dir, "stage", `${PRODUCT_ID}-${OS}-${ARCH}`, "node", "bin");
-  mkdirSync(stage, { recursive: true });
-  writeFileSync(join(stage, "node"), '#!/bin/sh\necho "WIZARD REACHED $* format=$DINOBOT_TARBALL_FORMAT"\n');
-  chmodSync(join(stage, "node"), 0o755);
+  RK.stage(join(dir, "stage", `${PRODUCT_ID}-${OS}-${ARCH}`)); // node/bin/node: the wizard (and the verifier)
   const rel = join(dir, "release");
   mkdirSync(rel, { recursive: true });
   return new Promise((res, rej) =>
@@ -44,15 +44,14 @@ function makeRelease(dir, { zst = false } = {}) {
       if (e) return rej(e);
       const s = sha(readFileSync(join(rel, ASSET)));
       writeFileSync(join(rel, `${ASSET}.sha256`), `${s}  ${ASSET}\n`);
-      // A signature placeholder: the fake cosign below accepts it if it arrived (fetched by the
-      // same route as the tarball). Real verification: test/signing.test.mjs.
-      writeFileSync(join(rel, `${ASSET}.sigstore.json`), `{"for":"${s}"}`);
+      // Signed by the stand-in keyless signer (its bundle beside it, as CI does).
+      RK.sign(join(rel, ASSET));
       if (zst) {
         // The same tree as .tar.zst (build-tarball.sh makes both), checksummed and signed alike.
         execFileSync("sh", ["-c", `tar -cf - -C "$1" "$2" | zstd -q -19 --long=27 -o "$3"`, "sh", join(dir, "stage"), `${PRODUCT_ID}-${OS}-${ARCH}`, join(rel, ZASSET)]);
         const z = sha(readFileSync(join(rel, ZASSET)));
         writeFileSync(join(rel, `${ZASSET}.sha256`), `${z}  ${ZASSET}\n`);
-        writeFileSync(join(rel, `${ZASSET}.sigstore.json`), `{"for":"${z}"}`);
+        RK.sign(join(rel, ZASSET));
       }
       res({ rel, sha: s });
     }),
@@ -77,18 +76,10 @@ function serve(rel) {
 
 // install.sh as in the source, unpinned, so the fake releases here are checked against their own .sha256.
 const UNPINNED = join(TMP, "install.sh");
-writeFileSync(UNPINNED, readFileSync(join(HERE, "install.sh"), "utf8").replace(/^PINNED_SHA256S="[^"]*"/m, 'PINNED_SHA256S=""'));
-// A fake cosign: passes when the bundle it is given exists and names the tarball's sha256.
-const FAKE_COSIGN = join(TMP, "cosign");
-writeFileSync(FAKE_COSIGN, `#!/bin/sh
-f=$2; b=$4
-[ -s "$b" ] && grep -q "$( (sha256sum "$f" 2>/dev/null || shasum -a 256 "$f") | cut -d' ' -f1)" "$b" && exit 0
-echo "Error: bad signature" >&2; exit 1
-`);
-chmodSync(FAKE_COSIGN, 0o755);
+writeFileSync(UNPINNED, RK.stamp(readFileSync(join(HERE, "install.sh"), "utf8")).replace(/^PINNED_SHA256S="[^"]*"/m, 'PINNED_SHA256S=""'));
 function runInstall(env, script = UNPINNED) {
   return new Promise((res) => {
-    execFile("sh", [script, "--yes"], { env: { PATH: "/usr/bin:/bin", DINOBOT_NAME: "Test", DINOBOT_COSIGN: FAKE_COSIGN, ...env }, timeout: 60_000 }, (e, stdout, stderr) =>
+    execFile("sh", [script, "--yes"], { env: { PATH: "/usr/bin:/bin", DINOBOT_NAME: "Test", ...env }, timeout: 60_000 }, (e, stdout, stderr) =>
       res({ code: e ? (e.code ?? 1) : 0, out: `${stdout}${stderr}` }),
     );
   });
@@ -201,6 +192,19 @@ describe("install.sh: public release download, checksum and signature fail close
     const r = await runInstall({ HOME: h, DINOBOT_HOME: join(h, ".db"), DINOBOT_BASE_URL: `file://${rel3}` });
     assert.notEqual(r.code, 0, r.out);
     assert.equal(existsSync(join(h, ".db", "app")), false, r.out);
+  });
+
+  it("C4: a tampered tarball whose checksum file was changed to match is refused by the signature", async () => {
+    const { rel: rel4 } = await makeRelease(tmp());
+    const t = join(rel4, ASSET);
+    writeFileSync(t, Buffer.concat([readFileSync(t), Buffer.from("tampered")]));
+    writeFileSync(`${t}.sha256`, `${sha(readFileSync(t))}  ${ASSET}\n`);
+    const h = tmp();
+    const r = await runInstall({ HOME: h, DINOBOT_HOME: join(h, ".db"), DINOBOT_BASE_URL: `file://${rel4}`, DINOBOT_FORMAT: "gz" });
+    assert.notEqual(r.code, 0, r.out);
+    assert.match(r.out, /signature is not from DinoBot's release workflow \(signature verification failed\)/);
+    assert.equal(existsSync(join(h, ".db", "app")), false, r.out);
+    assert.equal(existsSync(join(h, ".db", "download", ASSET)), false, "tarball removed");
   });
 
   it("no release published yet (404): says so plainly, nothing installed", async () => {

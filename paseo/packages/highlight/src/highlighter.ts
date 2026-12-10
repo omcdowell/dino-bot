@@ -1,17 +1,17 @@
+import type { Parser } from "@lezer/common";
 import { highlightTree } from "@lezer/highlight";
 import type { HighlightStyle, HighlightToken } from "./types.js";
-import { getParserForFile } from "./parsers.js";
-
+import { getGrammarForFile } from "./parsers.js";
+import { streamStyleMap } from "./stream-highlighter.js";
 import { staticSyntaxHighlighter } from "./syntax-roles.js";
 
 export function highlightCode(code: string, filename: string): HighlightToken[][] {
-  const parser = getParserForFile(filename);
+  const grammar = getGrammarForFile(filename);
 
-  if (!parser) {
+  if (!grammar) {
     return code.split("\n").map((line) => [{ text: line, style: null }]);
   }
 
-  const tree = parser.parse(code);
   const lines = code.split("\n");
   const result: HighlightToken[][] = [];
 
@@ -19,14 +19,10 @@ export function highlightCode(code: string, filename: string): HighlightToken[][
     result.push([]);
   }
 
-  // Build a map of character positions to styles
-  const styleMap: Array<HighlightStyle | null> = Array.from({ length: code.length }, () => null);
-
-  highlightTree(tree, staticSyntaxHighlighter, (from, to, classes) => {
-    for (let i = from; i < to && i < styleMap.length; i++) {
-      styleMap[i] = classes as HighlightStyle;
-    }
-  });
+  const styleMap =
+    grammar.kind === "lezer"
+      ? lezerStyleMap(grammar.parser, code)
+      : streamStyleMap(grammar.mode, code);
 
   // Convert style map to tokens per line
   let pos = 0;
@@ -66,4 +62,15 @@ export function highlightCode(code: string, filename: string): HighlightToken[][
 export function highlightLine(line: string, filename: string): HighlightToken[] {
   const result = highlightCode(line, filename);
   return result[0] ?? [{ text: line, style: null }];
+}
+
+// One style per character of `code`.
+function lezerStyleMap(parser: Parser, code: string): Array<HighlightStyle | null> {
+  const styleMap: Array<HighlightStyle | null> = Array.from({ length: code.length }, () => null);
+  highlightTree(parser.parse(code), staticSyntaxHighlighter, (from, to, classes) => {
+    for (let i = from; i < to && i < styleMap.length; i++) {
+      styleMap[i] = classes as HighlightStyle;
+    }
+  });
+  return styleMap;
 }

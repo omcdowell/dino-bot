@@ -1,4 +1,5 @@
 import { createReadStream, readFileSync, statSync } from "node:fs";
+import { brotliDecompressSync, createBrotliDecompress } from "node:zlib";
 import path from "node:path";
 import type { RequestHandler, Response } from "express";
 import type { Logger } from "pino";
@@ -21,6 +22,7 @@ const CONTENT_TYPES: Record<string, string> = {
   ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
+  ".txt": "text/plain; charset=utf-8",
   ".png": "image/png",
   ".jpg": "image/jpeg",
   ".jpeg": "image/jpeg",
@@ -81,10 +83,9 @@ function resolveTargetFile(distDir: string, requestPath: string): ResolvedTarget
   }
 
   const finalStat = safeStat(filePath);
-  if (!finalStat?.isFile()) {
+  if (!finalStat?.isFile() && !safeStat(`${filePath}.br`)?.isFile()) {
     filePath = path.join(distDir, "index.html");
-    const fallbackStat = safeStat(filePath);
-    if (!fallbackStat?.isFile()) {
+    if (!safeStat(filePath)?.isFile() && !safeStat(`${filePath}.br`)?.isFile()) {
       return null;
     }
   }
@@ -109,6 +110,8 @@ function safeStat(filePath: string): ReturnType<typeof statSync> | null {
 interface ContentEncodingResult {
   finalFile: string;
   contentEncoding: string | null;
+  /** The file exists only as `.br` (release builds) and the client does not take brotli. */
+  decompressBrotli: boolean;
 }
 
 function resolveContentEncoding(
@@ -116,15 +119,21 @@ function resolveContentEncoding(
   acceptEncoding: string | undefined,
 ): ContentEncodingResult {
   const encoding = selectEncoding(acceptEncoding);
-  if (!encoding) {
-    return { finalFile: resolvedFile, contentEncoding: null };
+  if (encoding) {
+    const compressedFile = `${resolvedFile}.${encoding === "br" ? "br" : "gz"}`;
+    if (safeStat(compressedFile)?.isFile()) {
+      return { finalFile: compressedFile, contentEncoding: encoding, decompressBrotli: false };
+    }
   }
-  const compressedFile = `${resolvedFile}.${encoding === "br" ? "br" : "gz"}`;
-  const compressedStat = safeStat(compressedFile);
-  if (compressedStat?.isFile()) {
-    return { finalFile: compressedFile, contentEncoding: encoding };
+  if (safeStat(resolvedFile)?.isFile()) {
+    return { finalFile: resolvedFile, contentEncoding: null, decompressBrotli: false };
   }
-  return { finalFile: resolvedFile, contentEncoding: null };
+  // Release builds ship the large web UI files as .br only (no plain or .gzip copy).
+  const brotliFile = `${resolvedFile}.br`;
+  if (encoding === "br") {
+    return { finalFile: brotliFile, contentEncoding: "br", decompressBrotli: false };
+  }
+  return { finalFile: brotliFile, contentEncoding: null, decompressBrotli: true };
 }
 
 function setResponseCacheHeaders(res: Response, isIndexHtml: boolean, resolvedFile: string): void {
@@ -198,11 +207,16 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
 
   const { resolvedFile, isIndexHtml } = target;
   const acceptEncoding = isIndexHtml ? undefined : req.headers["accept-encoding"];
-  const { finalFile, contentEncoding } = resolveContentEncoding(resolvedFile, acceptEncoding);
+  const { finalFile, contentEncoding, decompressBrotli } = resolveContentEncoding(
+    resolvedFile,
+    acceptEncoding,
+  );
 
   res.setHeader("Content-Type", getContentType(resolvedFile));
   if (contentEncoding) {
     res.setHeader("Content-Encoding", contentEncoding);
+  }
+  if (contentEncoding || decompressBrotli) {
     res.setHeader("Vary", "Accept-Encoding");
   }
   setResponseCacheHeaders(res, isIndexHtml, resolvedFile);
@@ -213,18 +227,25 @@ function serveWebUiFile(options: ServeWebUiFileOptions): void {
   }
 
   if (isIndexHtml) {
-    sendIndexHtml(res, finalFile, req, label);
+    sendIndexHtml(res, finalFile, req, label, decompressBrotli);
     return;
   }
 
   const stream = createReadStream(finalFile);
-  stream.on("error", () => {
+  const fail = () => {
     if (!res.headersSent) {
       res.status(500).end();
     } else {
       res.end();
     }
-  });
+  };
+  stream.on("error", fail);
+  if (decompressBrotli) {
+    const inflate = createBrotliDecompress();
+    inflate.on("error", fail);
+    stream.pipe(inflate).pipe(res);
+    return;
+  }
   stream.pipe(res);
 }
 
@@ -233,9 +254,12 @@ function sendIndexHtml(
   filePath: string,
   req: Parameters<RequestHandler>[0],
   label: string,
+  decompressBrotli: boolean,
 ): void {
   try {
-    const html = readFileSync(filePath, "utf-8");
+    const html = decompressBrotli
+      ? brotliDecompressSync(readFileSync(filePath)).toString("utf-8")
+      : readFileSync(filePath, "utf-8");
     const injected = injectConnectionHint(html, req, label);
     res.status(200).send(injected);
   } catch {

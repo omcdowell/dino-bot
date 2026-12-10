@@ -17,6 +17,7 @@ import type { SdkOptions, SdkUserMessage } from "../server/cc/sdk-types";
 import { CC_SDK_CAPS, CC_TUI_CAPS, ccSession } from "../server/engine/cc";
 import { acpBench, FakeAgent, TEST_TIMEOUTS } from "./acp-fake-agent";
 import { AgyHost } from "../server/agy/engine";
+import { piBench } from "./pi-bench";
 import { acpSession } from "../server/engine/acp/session";
 import {
   blockers,
@@ -68,6 +69,8 @@ interface Puppet {
   /** caps.permissions "own-ui": the engine's own interface waits on the owner (a permission prompt in its terminal). */
   block?(): void;
   unblock?(): void;
+  /** caps.images "block": the image blocks the model's side has been given, in order. */
+  images?(): Array<{ data: string; mimeType?: string }>;
 }
 interface Bench {
   session: EngineSession;
@@ -76,6 +79,11 @@ interface Bench {
   reopen?(): Promise<EngineSession>;
   /** Why the bench has no `deaf` (C5 is skipped, with this reason). */
   noDeaf?: string;
+  /**
+   * The host (the daemon) restarts: the old session and the engine's host side go, a new host opens the same engine
+   * state, and the engine's own process lives on or not as caps.survivesRestart says. -> the new session.
+   */
+  restart?(): Promise<EngineSession>;
 }
 
 const msg = (id: string, text: string): EngineMessage => ({ id, parts: [{ type: "text", text }] });
@@ -403,6 +411,98 @@ function conformance(name: string, make: () => Promise<Bench>) {
       }
     });
 
+    it("C15 an image reaches the model as caps.images says: as a block, or refused and sent as a file path", async () => {
+      const { session, puppet } = await make();
+      const events = record(session);
+      const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+      const image: EngineMessage = { id: "img", parts: [{ type: "text", text: "what is in it?" }, { type: "image", data: png, mimeType: "image/png" }] };
+      if (session.caps.images === "block") {
+        assert.ok(puppet.images, "a bench of an engine that takes image blocks shows them");
+        assert.equal((await session.send(image)).accepted, "turn");
+        assert.deepEqual(puppet.images(), [{ data: png, mimeType: "image/png" }]);
+        assert.match(puppet.received().at(-1) ?? "", /what is in it\?/);
+      } else {
+        // Not as a block: refused before anything is given, so the memory side sends it as a file instead.
+        await assert.rejects(session.send(image), (e: unknown) => e instanceof EngineError && e.kind === "protocol");
+        assert.equal(puppet.received().length, 0);
+        assert.equal(events.filter((e) => e.type === "turn.start").length, 0);
+        if (session.caps.images === "none") return;
+        const file: EngineMessage = { id: "file", parts: [{ type: "text", text: "what is in it?" }, { type: "file", path: "uploads/shot-1.png" }] };
+        assert.equal((await session.send(file)).accepted, "turn");
+        const got = puppet.received().at(-1) ?? "";
+        assert.match(got, /what is in it\?/);
+        assert.ok(got.includes("uploads/shot-1.png"), `the model is given the file's path: ${got}`);
+      }
+      await puppet.finish();
+      await until(() => ends(events) === 1, "the turn's end");
+      bracketed(events);
+    });
+
+    it("C19 a host restart: a running turn lives on or ends as caps.survivesRestart says; no message is lost or given twice", async (t) => {
+      const bench = await make();
+      if (!bench.restart) return t.skip("the bench cannot restart its host");
+      const { session, puppet } = bench;
+      const events = record(session);
+      await session.send(msg("r1", "done before"));
+      await puppet.finish();
+      await until(() => ends(events) === 1, "the first turn's end");
+      // A turn runs when the host goes; a third message joins it or waits for the next turn.
+      const during = await session.send(msg("r2", "running at the restart"));
+      assert.equal(during.accepted, "turn");
+      await puppet.say(["half an answer"]);
+      const third = session.send(msg("r3", "sent before the restart")).catch(() => null);
+      if (session.caps.steer === "into-turn") assert.equal((await third)?.accepted, "into-turn");
+      const again = await bench.restart();
+      const later = record(again);
+      // The memory side sends again what it has not seen answered: each goes at most once more.
+      const r3 = again.send(msg("r3", "sent before the restart"));
+      if (session.caps.survivesRestart) {
+        // The engine's turn went on through the restart: it ends there, and the new host logs it.
+        await puppet.finish();
+      }
+      assert.deepEqual(await again.send(msg("r2", "running at the restart")), { accepted: "before", turn: null }, "the running turn's message is never given again");
+      assert.deepEqual(await again.send(msg("r1", "done before")), { accepted: "before", turn: null });
+      const got3 = await r3;
+      if (session.caps.steer === "into-turn") assert.deepEqual(got3, { accepted: "before", turn: null }, "it was in the turn: never again");
+      else {
+        assert.equal(got3.accepted, "turn", "kept through the restart and given once");
+        await puppet.finish();
+        await until(() => ends(later) === 1, "the third's turn end");
+      }
+      const after = await again.send(msg("r4", "after the restart"));
+      assert.equal(after.accepted, "turn");
+      await puppet.finish();
+      await until(() => later.filter((e) => e.type === "turn.end").length === later.filter((e) => e.type === "turn.start").length, "the new turns' ends");
+      const count = (text: string) => puppet.received().filter((r) => r === text).length;
+      for (const text of ["done before", "running at the restart", "sent before the restart", "after the restart"]) assert.equal(count(text), 1, `"${text}" given once`);
+      bracketed(later);
+    });
+
+    it("C25 idle-stop: park keeps a running turn; once idle it stops the engine with no event; the next message runs as a turn", async (t) => {
+      const { session, puppet } = await make();
+      if (!session.park) return t.skip("the engine is never stopped for idleness");
+      const events = record(session);
+      await session.send(msg("p1", "before the stop"));
+      assert.equal(await session.park(), false, "a turn runs: kept");
+      await puppet.finish();
+      await until(() => ends(events) === 1, "the first turn's end");
+      // Idle as the engine counts it (its compaction after the turn, say, is done first): asked until it parks.
+      let parked = false;
+      for (let i = 0; i < 500 && !parked; i++) if (!(parked = await session.park!())) await new Promise((r) => setTimeout(r, 5));
+      assert.equal(parked, true, "parked once idle");
+      const seen = events.length;
+      await new Promise((r) => setTimeout(r, 20));
+      assert.equal(events.length, seen, "no event: the chat shows nothing");
+      const again = await session.send(msg("p2", "after the stop"));
+      assert.equal(again.accepted, "turn");
+      await puppet.finish();
+      await until(() => ends(events) === 2, "the second turn's end");
+      const count = (text: string) => puppet.received().filter((r) => r === text).length;
+      assert.equal(count("before the stop"), 1);
+      assert.equal(count("after the stop"), 1);
+      bracketed(events);
+    });
+
     it("C24 the optional methods exist exactly as the capabilities say", async () => {
       const { session } = await make();
       assert.deepEqual(capsMismatch(session), []);
@@ -434,9 +534,10 @@ function fakeBench(caps: EngineCaps = { ...NO_CAPS, context: "replace", hostTool
         if (again) return again;
         const p = (async (): Promise<EngineAccepted> => {
           if (delivered.has(message.id)) return { accepted: "before", turn: null };
+          if (message.parts.some((x) => x.type === "image") && caps.images !== "block") throw new EngineError("protocol", "the fake engine takes no image blocks");
           if (deaf) throw new EngineError("undelivered", "the fake engine is deaf");
           delivered.add(message.id);
-          received.push(message.parts.map((x) => (x.type === "text" ? x.text : "")).join("\n"));
+          received.push(message.parts.map((x) => (x.type === "text" ? x.text : x.type === "file" ? `[file: ${x.path}]` : "")).join("\n"));
           if (turn) {
             emit({ type: "turn.input", turn, message: message.id });
             return { accepted: "into-turn", turn };
@@ -466,6 +567,13 @@ function fakeBench(caps: EngineCaps = { ...NO_CAPS, context: "replace", hostTool
   const bench: Bench = { session: open(), puppet: undefined as never };
   bench.reopen = async () => {
     await bench.session.close();
+    return (bench.session = open());
+  };
+  // survivesRestart false: the running turn goes with the host.
+  bench.restart = async () => {
+    await bench.session.close();
+    turn = null;
+    answer = "";
     return (bench.session = open());
   };
   bench.puppet = {
@@ -509,17 +617,17 @@ let n = 0; // one counter per bench kind keeps dir names short (b1, a1, s1)
 let na = 0;
 let ns = 0;
 let np = 0;
+let npi = 0;
 
 /** A profile and a CcEngine on a CcHost of its own, as provider.ts opens one per bot. */
-async function ccEngine(delivery: CcDelivery) {
-  const root = join(TMP, `b${++n}`);
+async function ccEngine(delivery: CcDelivery, root = join(TMP, `b${++n}`)) {
   const profile = join(root, "p");
   mkdirSync(profile, { recursive: true });
   writeFileSync(join(profile, "config.json"), JSON.stringify({ compactorRunner: "in-session" }));
   const host = new CcHost(join(root, "cc"));
   cleanup.push(() => host.close());
   const engine = await host.engine("kit", profile, { delivery, ackMs: 30, maxTyped: 2, tickMs: 5, env: { ...process.env, DINOBOT_USER: "Owner" } });
-  return { engine, root };
+  return { engine, root, host };
 }
 
 /**
@@ -527,9 +635,9 @@ async function ccEngine(delivery: CcDelivery) {
  * prompt.submit report in flight (the mods report in order, so the model's side waits for it). `end` closes the turn
  * as the inbox mod's turn.complete does; `log` is the turn's compaction (the view mod's session.compact).
  */
-function modPuppet(engine: CcEngine, rt: { taking: () => Promise<unknown>; end: (body: Record<string, unknown>) => Promise<void> }) {
+function modPuppet(engineOf: () => CcEngine, rt: { taking: () => Promise<unknown>; end: (body: Record<string, unknown>) => Promise<void> }) {
   let last = "";
-  const post = (path: string, body: Record<string, unknown>) => engine.handle("POST", path, q, body);
+  const post = (path: string, body: Record<string, unknown>) => engineOf().handle("POST", path, q, body);
   return {
     async say(parts: string[]) {
       await rt.taking();
@@ -589,9 +697,9 @@ class FakeTui implements CcDelivery {
 
 async function tuiBench(): Promise<Bench> {
   const tui = new FakeTui();
-  const { engine } = await ccEngine(tui);
+  let { engine, root, host } = await ccEngine(tui);
   tui.engine = engine;
-  const mods = modPuppet(engine, {
+  const mods = modPuppet(() => engine, {
     taking: () => tui.taking,
     end: async () => {},
   });
@@ -604,6 +712,11 @@ async function tuiBench(): Promise<Bench> {
     tui.prompt_ = "";
   };
   const launch = { interrupt: async () => void (tui.st === "working" && (await end({ answered: false, reason: "aborted" }))) };
+  const newHost = async () => {
+    await host.close();
+    ({ engine, host } = await ccEngine(tui, root));
+    tui.engine = engine;
+  };
   const bench: Bench = {
     session: ccSession("kit", engine, launch, CC_TUI_CAPS),
     puppet: {
@@ -627,6 +740,12 @@ async function tuiBench(): Promise<Bench> {
   };
   bench.reopen = async () => {
     await bench.session.close();
+    return (bench.session = ccSession("kit", engine, launch, CC_TUI_CAPS));
+  };
+  // The TUI in herdr lives on through a daemon restart: a new host opens the same profile, its mods post to it.
+  bench.restart = async () => {
+    await bench.session.close();
+    await newHost();
     return (bench.session = ccSession("kit", engine, launch, CC_TUI_CAPS));
   };
   cleanup.push(() => bench.session.close());
@@ -654,6 +773,8 @@ async function agyBench(): Promise<Bench> {
   const open = async () => {
     const engine = await host.engine("kit", profile, {
       env: { ...process.env, DINOBOT_USER: "Owner" },
+      // The permission cards (C12): bots auto-approve by default (--dangerously-skip-permissions); asking is the opt-in.
+      askPermissions: true,
       acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
       print: async () => ({ text: "summary", result: { status: "SUCCESS", response: "summary" } }),
     });
@@ -665,7 +786,7 @@ async function agyBench(): Promise<Bench> {
       ...s,
       async send(message) {
         const r = await s.send(message);
-        if (r.accepted === "turn" && !delivered.has(message.id)) {
+        if ((r.accepted === "turn" || r.accepted === "into-turn") && !delivered.has(message.id)) {
           delivered.add(message.id);
           const k = counter.turns++;
           await until(() => agent.prompts.length > k, "the agent holding the message");
@@ -724,27 +845,35 @@ class Channel<T> implements AsyncIterable<T> {
 
 /**
  * One query() of a fake Claude Agent SDK that runs the model's side as Claude Code with the mods would: a message it
- * reads is taken (command_lifecycle `started`, the inbox mod's prompt.submit report); `/compact` runs the view mod's
- * compaction; interrupt ends the turn as stopped.
+ * reads while idle starts a turn (command_lifecycle `started`, the inbox mod's prompt.submit report); one it reads
+ * while a turn runs goes into that turn (`started` before the turn's result, as the real SDK does at a tool call's
+ * end); `/compact` runs the view mod's compaction; interrupt ends the turn as stopped. `world.deaf`: Claude Code drops
+ * every message before it runs (command_lifecycle `cancelled`).
  */
 class FakeQuery {
   readonly sent: SdkUserMessage[] = [];
   readonly out = new Channel<unknown>();
   prompt = "";
+  running = false;
   taking: Promise<unknown> = Promise.resolve();
   entries: Array<Record<string, unknown>> = [];
   constructor(
     readonly options: SdkOptions,
     input: AsyncIterable<SdkUserMessage>,
     private readonly engine: () => CcEngine,
+    private readonly world: { deaf: boolean },
   ) {
     void (async () => {
       for await (const m of input) this.take(m);
     })();
   }
   private take(m: SdkUserMessage) {
-    this.sent.push(m);
     const text = m.message.content;
+    if (this.world.deaf && text !== "/compact") {
+      this.out.push({ type: "command_lifecycle", command_uuid: m.uuid, state: "cancelled" });
+      return;
+    }
+    this.sent.push(m);
     if (text === "/compact") {
       this.out.push({ type: "command_lifecycle", command_uuid: m.uuid, state: "started" });
       const messages = [...(this.prompt ? [{ kind: "user", text: this.prompt }] : []), ...this.entries];
@@ -758,8 +887,15 @@ class FakeQuery {
         });
       return;
     }
-    this.state("running");
     this.out.push({ type: "command_lifecycle", command_uuid: m.uuid, state: "started" });
+    if (this.running) {
+      // Into the running turn: the inbox mod's report says so; that turn's one result ends it.
+      const before = this.taking;
+      this.taking = before.then(() => this.engine().handle("POST", "/turn", q, { running: true, typed: true, into: true, text, origin: "sdk" }));
+      return;
+    }
+    this.running = true;
+    this.state("running");
     this.prompt = text;
     this.taking = this.engine().handle("POST", "/turn", q, { running: true, typed: true, into: false, text, origin: "sdk" });
   }
@@ -772,6 +908,7 @@ class FakeQuery {
   /** The turn ends (the inbox mod's turn.complete), then its result. */
   async end(body: Record<string, unknown>) {
     await this.taking;
+    this.running = false;
     await this.engine().handle("POST", "/turn", q, { running: false, ...body });
     this.out.push({ type: "result", subtype: body.answered ? "success" : "error_during_execution" });
   }
@@ -789,34 +926,47 @@ async function sdkBench(): Promise<Bench> {
   mkdirSync(cwd, { recursive: true });
   let engine: CcEngine | undefined;
   const queries: FakeQuery[] = [];
-  const rt = new SdkRuntime({
-    script: "/mods/start-bot.sh",
-    sdk: async () => ({
-      query: ({ prompt, options }) => {
-        const fq = new FakeQuery(options, prompt, () => engine!);
-        queries.push(fq);
-        return fq;
-      },
-    }),
-    warn: () => {},
-    run: async () => ({ code: 0, stdout: JSON.stringify({ plan: { args: ["--model", "haiku"] } }), stderr: "" }),
-  });
-  cleanup.push(() => rt.close());
+  const world = { deaf: false };
   const bot = "kit";
-  await rt.ensure(bot, {
+  const ensureOpts = {
     cwd,
     stateDir: join(root, "state"),
     env: { HOME: root, PATH: "/usr/bin", DINOBOT_CLAUDE_BIN: join(root, "bin", "claude") },
     systemPrompt: () => "You are Kit.",
     quiet: () => true,
-  });
-  ({ engine } = await ccEngine(rt.delivery(bot)));
+  };
+  const runtime = async () => {
+    const rt = new SdkRuntime({
+      script: "/mods/start-bot.sh",
+      sdk: async () => ({
+        query: ({ prompt, options }) => {
+          const fq = new FakeQuery(options, prompt, () => engine!, world);
+          queries.push(fq);
+          return fq;
+        },
+      }),
+      warn: () => {},
+      run: async () => ({ code: 0, stdout: JSON.stringify({ plan: { args: ["--model", "haiku"] } }), stderr: "" }),
+    });
+    cleanup.push(() => rt.close());
+    await rt.ensure(bot, ensureOpts);
+    return rt;
+  };
+  let rt = await runtime();
+  let host: CcHost;
+  ({ engine, host } = await ccEngine(rt.delivery(bot), join(TMP, `b${++n}`)));
+  const engineRoot = join(TMP, `b${n}`);
   const fq = () => queries.at(-1)!;
-  const mods = modPuppet(engine, { taking: () => fq().taking, end: async () => {} });
-  const launch = { interrupt: (b: string) => rt.interrupt(b), answer: rt.answer.bind(rt) };
+  const mods = modPuppet(() => engine!, { taking: () => fq().taking, end: async () => {} });
+  const launch = {
+    interrupt: (b: string) => rt.interrupt(b),
+    answer: (b: string, id: string, r: Parameters<SdkRuntime["answer"]>[2]) => rt.answer(b, id, r),
+    // Idle-stop (C25): the runtime stops Claude Code; a wake starts it again as the daemon's ensure does.
+    park: (b: string) => rt.park(b),
+    wake: (b: string) => rt.ensure(b, ensureOpts),
+  };
   const bench: Bench = {
     session: ccSession(bot, engine, launch, CC_SDK_CAPS),
-    noDeaf: "the SDK runtime keeps a message until Claude Code takes it: it never gives one up (a 'cancelled' command_lifecycle is not read yet: U4)",
     puppet: {
       received: () =>
         queries
@@ -832,12 +982,14 @@ async function sdkBench(): Promise<Bench> {
       },
       async notice(text) {
         // A background task's notification: a command Claude Code starts by itself, no uuid of ours.
+        fq().running = true;
         fq().state("running");
         fq().out.push({ type: "command_lifecycle", command_uuid: "task-1", state: "started" });
         fq().prompt = "";
         fq().taking = engine!.handle("POST", "/turn", q, { running: true, typed: true, into: false, text, origin: "task-notification" });
         await fq().taking;
       },
+      deaf: () => void (world.deaf = true),
       ask: async (tool, input) => {
         const r = await fq().options.canUseTool!(tool, input, { signal: new AbortController().signal, toolUseID: `perm-${++np}` });
         return { allow: r.behavior === "allow" };
@@ -848,6 +1000,18 @@ async function sdkBench(): Promise<Bench> {
     await bench.session.close();
     return (bench.session = ccSession(bot, engine!, launch, CC_SDK_CAPS));
   };
+  // The daemon restarts: Claude Code's process goes with it; the new daemon's runtime starts a new one, whose inbox mod
+  // says /hello at its session start (MemoryHost.restarted).
+  bench.restart = async () => {
+    await bench.session.close();
+    await host.close();
+    await rt.close();
+    fq().close();
+    rt = await runtime();
+    ({ engine, host } = await ccEngine(rt.delivery(bot), engineRoot));
+    await engine.handle("POST", "/hello", q, {});
+    return (bench.session = ccSession(bot, engine, launch, CC_SDK_CAPS));
+  };
   cleanup.push(() => bench.session.close());
   return bench;
 }
@@ -856,17 +1020,23 @@ conformance("fake engine", async () => fakeBench());
 conformance("Claude Code over a fake TUI (server/engine/cc.ts)", tuiBench);
 conformance("Claude Code over the SDK runtime and a fake SDK (server/engine/cc.ts)", sdkBench);
 conformance("an ACP agent with agy's rules over a fake ACP agent (server/engine/acp/session.ts)", () => acpBench(cleanup));
+conformance("an ACP agent that takes image blocks (server/engine/acp/session.ts)", () => acpBench(cleanup, { imageBlocks: true }, { image: true }));
 conformance("Antigravity with OptChat memory over a fake ACP agent (server/agy/engine.ts)", agyBench);
+conformance("pi through Paseo's pi provider over a scripted pi (test/pi-bench.ts)", async () => {
+  const cwd = join(TMP, `p${++npi}`);
+  mkdirSync(cwd, { recursive: true });
+  return piBench(cwd, cleanup);
+});
 
 describe("engine capabilities", () => {
   it("both Claude Code runtimes can host OptChat; the weakest engine cannot, and says why", () => {
     assert.deepEqual(blockers(CC_SDK_CAPS), []);
     assert.deepEqual(blockers(CC_TUI_CAPS), []);
-    assert.equal(blockers(NO_CAPS).length, 2);
+    assert.equal(blockers(NO_CAPS).length, 3);
   });
   it("the two runtimes differ only where the contract says so", () => {
     const differ = (Object.keys(CC_SDK_CAPS) as Array<keyof EngineCaps>).filter((k) => JSON.stringify(CC_SDK_CAPS[k]) !== JSON.stringify(CC_TUI_CAPS[k]));
-    assert.deepEqual(differ.sort(), ["ack", "permissions", "survivesRestart", "systemPrompt", "usage"]);
+    assert.deepEqual(differ.sort(), ["ack", "permissions", "steer", "survivesRestart", "systemPrompt", "usage"]);
   });
   it("capsMismatch names a method that is missing or offered against the capabilities", () => {
     const s = fakeBench().session;

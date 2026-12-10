@@ -11,6 +11,7 @@ import { foreignTailscaleMessage, SHARED_MAC_DOC, USAGE } from "../lib/cli.mjs";
 import { detectTailscale, foreignTailscale, sleepNote, tailnetAddress } from "../lib/detect.mjs";
 import { installEnvPath, loadInstallEnv, readInstallEnv, saveInstallEnv } from "../lib/install-env.mjs";
 import { listenPlan } from "../lib/config.mjs";
+import { setting } from "../lib/settings.mjs";
 import { tailscaleSteps } from "../lib/tailscale.mjs";
 import { PRODUCT_ID, RELEASE_REPO } from "../lib/util.mjs";
 
@@ -36,13 +37,15 @@ describe("install.env", () => {
     assert.deepEqual(saveInstallEnv({ DINOBOT_TAILSCALE_BIN: "/b/ts" }, p), ["DINOBOT_TAILSCALE_BIN"]);
     assert.deepEqual(readInstallEnv(p), { DINOBOT_TAILNET_ADDRESS: "100.64.0.12", DINOBOT_TAILSCALE_BIN: "/b/ts", DINOBOT_PORT: "6747" }, "earlier keys kept");
   });
-  it("load: fills what the environment lacks; the environment wins", () => {
-    const p = installEnvPath(home());
+  it("load: what it supplies that the environment lacks; the environment wins (R15: a config layer, env untouched)", () => {
+    const h = home();
+    const p = installEnvPath(h);
     saveInstallEnv({ DINOBOT_PORT: "6747", DINOBOT_TAILNET_ADDRESS: "100.64.0.12" }, p);
-    const env = { DINOBOT_PORT: "7000" };
+    const env = { HOME: h, DINOBOT_PORT: "7000" };
     assert.deepEqual(loadInstallEnv(env, p).used, ["DINOBOT_TAILNET_ADDRESS"]);
-    assert.equal(env.DINOBOT_PORT, "7000");
-    assert.equal(env.DINOBOT_TAILNET_ADDRESS, "100.64.0.12");
+    assert.deepEqual(env, { HOME: h, DINOBOT_PORT: "7000" }, "not copied into the environment (no deprecation line for a saved setting)");
+    assert.equal(setting("network.tailnetAddress", env), "100.64.0.12", "read through the settings resolver");
+    assert.equal(setting("network.port", env, { log() {} }), 7000);
     assert.deepEqual(loadInstallEnv({}, join(TMP, "none")).used, []);
   });
   it("every `dinobot` command reads it (here: pair, without the env var, finds the saved Tailscale CLI)", () => {

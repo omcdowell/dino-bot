@@ -103,8 +103,9 @@ export const botsChatRpc = defineRpc({
 
 /**
  * Sets the bot's chat engine and model (.bot.json `chat`; the setting it replaces is kept as `chatBefore`, for a
- * rollback). A change of engine or model starts a new chat on it (the old one is archived; memory stays in the
- * OptChat profile). Refused while the bot is mid-turn on an engine that holds its profile.
+ * rollback). The same engine with another model or thinking level switches the open chat in place (MU1; a daemon
+ * without agent setModel starts a new chat instead). Another engine starts a new chat on it (the old one is archived;
+ * memory stays in the OptChat profile); refused while the bot is mid-turn on an engine that holds its profile.
  */
 export const botsSetChatRpc = defineRpc({
   name: "bots.set-chat",
@@ -141,20 +142,38 @@ const CompactorSchema = z.object({
 export type Compactor = z.infer<typeof CompactorSchema>;
 
 /**
- * Where a Claude Code bot's summaries run (FF1): "in-session" (its own Claude Code session), "pi" (the host's pi
- * sign-in, any pi model), or "auto" (pi for a non-Claude model, else the host default, else in-session).
+ * Where a bot's summaries run (FF1, AS1; shared/compactor-runner.ts): "in-session" (a Claude Code bot's own session),
+ * "engine" (the bot's own engine's one-shot completion, for engines with caps.complete: Antigravity's `agy -p`), "pi"
+ * (the host's pi sign-in, any pi model), or "auto". `summaries.choices` says which a bot may pick.
  */
-export const COMPACTOR_RUNNERS = ["auto", "in-session", "pi"] as const;
+export const COMPACTOR_RUNNERS = ["auto", "in-session", "engine", "pi"] as const;
 export type CompactorRunnerSetting = (typeof COMPACTOR_RUNNERS)[number];
+const EFFECTIVE_RUNNERS = ["in-session", "engine", "pi"] as const;
+/** The bot's engine as its summaries see it (AS1). */
+const SummariesSchema = z.object({
+  /** The engine id (`claude-code`, `antigravity`). */
+  engine: z.string(),
+  /** Its name in the app ("Antigravity"). */
+  label: z.string(),
+  /** How its own summaries run, in a few words ("agy -p, your Google plan"); null: no own runner (Claude Code: in-session). */
+  how: z.string().nullable(),
+  /** The runners this bot may pick ("auto" first). */
+  choices: z.array(z.enum(COMPACTOR_RUNNERS)),
+  /** The model its own engine summarises on (the engine's summary model, else the chat's), null: the engine's default or no own runner. */
+  model: z.string().nullable(),
+});
+export type SummariesInfo = z.infer<typeof SummariesSchema>;
 /** Optional: an older host sends none (the app then shows no runner choice). */
 const CompactorOutputSchema = CompactorSchema.extend({
   isDefault: z.boolean(),
   runner: z.enum(COMPACTOR_RUNNERS).optional(),
-  effectiveRunner: z.enum(["in-session", "pi"]).optional(),
-  /** The bot runs on Claude Code (only those have a runner choice). */
+  effectiveRunner: z.enum(EFFECTIVE_RUNNERS).optional(),
+  /** The bot runs on Claude Code (only those have a runner choice before AS1). */
   ccBot: z.boolean().optional(),
-  /** The host default (bots settings `compactorRunner`); null: none (automatic). */
+  /** The host default (bots settings `compactorRunner`, Claude Code bots); null: none (automatic). */
   hostRunner: z.enum(["in-session", "pi"]).nullable().optional(),
+  /** The bot's engine and its runner choices (AS1); absent on pi bots (pi-optchat writes their summaries) and older hosts. */
+  summaries: SummariesSchema.optional(),
 });
 
 /** The bot's compaction model (OptChat profile config.json `compactor`; `isDefault` when it has none). */

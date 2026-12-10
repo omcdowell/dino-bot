@@ -22,6 +22,9 @@ export const SystemdTimerSchema = z.object({
   /** Unit file outside your home (distro /usr/lib, snap's /etc/systemd/user…); hidden unless
    * `includeAll`. See server/systemd-timers.ts for the rule. */
   system: z.boolean(),
+  /** "dinobot": an in-service bot schedule (server/schedules), run by the daemon; absent or
+   * "systemd": a systemd user timer. Optional so older daemons' answers still parse. */
+  source: z.enum(["systemd", "dinobot"]).optional(),
 });
 export type SystemdTimerDto = z.infer<typeof SystemdTimerSchema>;
 

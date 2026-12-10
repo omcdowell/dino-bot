@@ -15,6 +15,8 @@ import * as pluginReactNative from "@getpaseo/plugin/client/react-native";
 import { HOME_MENU } from "./client/manage-data";
 import { registerAvatarSvg } from "./client/host-svg";
 import { setDmsDefaultClient } from "./client/dms-default";
+import { BotChatModelMenu } from "./client/chat-model-menu";
+import { isBotChat } from "./shared/engine-menu";
 
 export default function contribute(client: PluginClientContext) {
   // Bots-home data pushed by the host (Paseo plugin events); older apps: undefined, keep polling.
@@ -88,5 +90,10 @@ export default function contribute(client: PluginClientContext) {
   // Owner-only: provider retries and usage-pool quota errors read as one card with the reset time.
   client.addTimelineTransformer(rateLimitCardTransformer);
   client.addTimelineRenderer(rateLimitCardRenderer);
+  // MU1: a bot chat's model menu in the composer is the bot's own engine / model / thinking menu (the one in Edit
+  // bot), in place of the app's model and thinking controls. Older apps have no slot and keep their own menu.
+  if (typeof client.addAgentModelMenu === "function") {
+    client.addAgentModelMenu({ id: "bot-chat", matches: isBotChat, Component: BotChatModelMenu });
+  }
   return () => {};
 }

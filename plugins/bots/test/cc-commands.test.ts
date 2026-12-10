@@ -59,18 +59,23 @@ describe("cc provider: slash commands", () => {
   });
 
   it("/skill:<name> args sends pi's skill message as a turn; the chat shows the command", async () => {
-    const { events, engine, skillsDir, command } = await bot("b2");
+    const { conn, events, engine, skillsDir, command } = await bot("b2");
     await command("m1", "skill:tdd", "fix the parser");
     const path = join(skillsDir, "tdd", "SKILL.md");
     // Typed as any message: a leading space keeps the composer from reading `<` as a mode.
     assert.equal(engine.itemText("m1"), ` <skill name="tdd" location="${path}">\nReferences are relative to ${join(skillsDir, "tdd")}.\n\n# TDD\n\nRed, green, refactor.\n</skill>\n\nfix the parser`);
+    const result = events.find((e) => e.type === "session.prompt_result") as any;
+    assert.deepEqual(result.result, { type: "turn", turnId: "m1", row: "on-take" });
+    // The logged message comes back as the command on a reopened chat.
+    const typed = engine.itemText("m1")!;
+    assert.equal(skillCommandText(typed), "/skill:tdd fix the parser");
+    assert.equal(replayItems([{ i: 0, kind: "user", text: typed, date: "d" }])[0]!.item.type === "user_message" && (replayItems([{ i: 0, kind: "user", text: typed, date: "d" }])[0]!.item as any).text, "/skill:tdd fix the parser");
+    // Its row (the command, as typed in the app) goes in when the bot takes it, or gives it up: here a Stop.
+    assert.equal(events.some((e) => e.type === "timeline.item" && e.item.type === "user_message"), false);
+    await conn.send({ type: "session.interrupt", requestId: "i1", sessionId: "s1" } as any);
+    await tick(30);
     const row = events.find((e) => e.type === "timeline.item" && e.item.type === "user_message") as any;
     assert.equal(row.item.text, "/skill:tdd fix the parser");
-    const result = events.find((e) => e.type === "session.prompt_result") as any;
-    assert.deepEqual(result.result, { type: "turn", turnId: "m1" });
-    // The logged message comes back as the command on a reopened chat.
-    assert.equal(skillCommandText(engine.itemText("m1")!), "/skill:tdd fix the parser");
-    assert.equal(replayItems([{ i: 0, kind: "user", text: engine.itemText("m1")!, date: "d" }])[0]!.item.type === "user_message" && (replayItems([{ i: 0, kind: "user", text: engine.itemText("m1")!, date: "d" }])[0]!.item as any).text, "/skill:tdd fix the parser");
   });
 
   it("/compact: OptChat's note, no turn and nothing for the TUI", async () => {

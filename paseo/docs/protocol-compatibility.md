@@ -15,7 +15,7 @@ A schema change must not break parsing in either direction. An old app still par
 - New fields are `.optional()` with a sensible default.
 - Never flip optional to required, remove a field, or narrow a type. `string` to `enum` and nullable to non-null are both narrowing.
 - A field you stop sending stays accepted. You stop writing it, you don't stop reading it.
-- Wire schemas are pure structural declarations. No `.transform()`, `.catch()`, or `.preprocess()` on WebSocket message schemas — normalization happens in an explicit pass after validation. The reason is in [protocol-validation.md](protocol-validation.md): inbound validators are generated, and the generator only compiles pure schemas.
+- Wire schemas are pure structural declarations. No `.transform()`, `.catch()`, or `.preprocess()` on WebSocket message schemas — normalization happens in an explicit pass after validation. The reason is in [protocol-validation.md](protocol-validation.md#schema-purity): old apps parse with the schema they shipped, and the app's defaults pass runs each normaliser through Zod.
 - Plain `z.union()` is forbidden when every branch shares a literal tag. Use `z.discriminatedUnion()`.
 - `.default()` belongs on primitive leaves only, never on item schemas inside large arrays or big inbound containers.
 

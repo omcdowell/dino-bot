@@ -22,6 +22,16 @@ test("a plain quota error (no retry) still matches; other errors are left alone"
   assert.equal(rateLimitCardData("Provider retry (attempt 3): 429 Too Many Requests")?.consumer, null);
 });
 
+test("the proxy's 429 wording \"quota exceeded\" is read like \"exceeded quota\"", () => {
+  const escaped = '429 {"type":"error","error":{"type":"rate_limit_error","message":"Consumer \\"bob\\" quota exceeded (seven_day_fable)"}}';
+  assert.deepEqual(
+    { consumer: rateLimitCardData(escaped)?.consumer, window: rateLimitCardData(escaped)?.window },
+    { consumer: "bob", window: "seven_day_fable" },
+  );
+  const plain = rateLimitCardData('Consumer "bob" quota exceeded (five_hour)');
+  assert.deepEqual({ consumer: plain?.consumer, window: plain?.window }, { consumer: "bob", window: "five_hour" });
+});
+
 test("headline names the pool window, reset time and attempt", () => {
   const data = rateLimitCardData(PROXY_429)!;
   const now = new Date(2026, 9, 10, 15, 0);

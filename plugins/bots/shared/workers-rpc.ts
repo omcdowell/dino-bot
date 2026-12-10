@@ -14,6 +14,8 @@ export const WorkerViewSchema = z.object({
   error: z
     .object({ message: z.string(), at: z.string().nullable(), source: z.enum(["session", "pane"]) })
     .optional(),
+  /** A rate limit stopped it: when the daemon resumes it (ISO; server/limits.ts). */
+  pausedUntil: z.string().optional(),
 });
 export type WorkerViewDto = z.infer<typeof WorkerViewSchema>;
 
@@ -31,9 +33,9 @@ export function outstandingCount(workers: readonly Pick<WorkerViewDto, "state">[
   return (workers ?? []).filter((w) => w.state === "running" || w.state === "blocked").length;
 }
 
-/** Workers that stopped on an error without reporting (bot row shows "stalled"). */
-export function stalledCount(workers: readonly Pick<WorkerViewDto, "state">[] | undefined): number {
-  return (workers ?? []).filter((w) => w.state === "stalled").length;
+/** Workers that stopped on an error without reporting (bot row shows "stalled"); a rate-limited one the daemon resumes is not. */
+export function stalledCount(workers: readonly Pick<WorkerViewDto, "state" | "pausedUntil">[] | undefined): number {
+  return (workers ?? []).filter((w) => w.state === "stalled" && !w.pausedUntil).length;
 }
 
 export const WORKERS_POLL_MS = 10_000;
@@ -44,10 +46,12 @@ export const WORKERS_POLL_MS = 10_000;
  * Per-bot defaults are not set here: the user asks the bot (its .bot.json `workers`; the workers skill says how).
  */
 export const WorkerDefaultSchema = z.object({
-  engine: z.enum(["auto", "cc", "pi"]),
-  effective: z.enum(["cc", "pi"]),
+  engine: z.enum(["auto", "cc", "pi", "agy"]),
+  effective: z.enum(["cc", "pi", "agy"]),
   claudeCode: z.boolean(),
   pi: z.boolean(),
+  /** Antigravity (agy) is installed where the workers look for it (opt-in only: never the automatic choice). */
+  agy: z.boolean(),
 });
 export type WorkerDefaultDto = z.infer<typeof WorkerDefaultSchema>;
 
@@ -59,6 +63,6 @@ export const workersSettingsRpc = defineRpc({
 
 export const workersSettingsSetRpc = defineRpc({
   name: "workers.settings.set",
-  input: z.object({ engine: z.enum(["auto", "cc", "pi"]) }),
+  input: z.object({ engine: z.enum(["auto", "cc", "pi", "agy"]) }),
   output: WorkerDefaultSchema,
 });

@@ -1294,6 +1294,31 @@ const DirectorySyncMetadataSchema = z.object({
   removals: z.array(DirectorySyncRemovalSchema),
 });
 
+// sync_cursors (R9): a stream cursor. `e` names one run of the stream (a daemon start for the
+// heads collection, the timeline epoch for a chat); `s` counts its changes. See sync-cursor.ts.
+export const SyncCursorSchema = z.object({
+  e: z.string().min(1).max(128),
+  s: z.number().int().nonnegative(),
+});
+
+// Collection keys a client may resume: "heads" (one row per agent) and "chat:<agentId>".
+export const SyncResumeCursorsSchema = z.record(
+  z.string().min(1).max(160),
+  SyncCursorSchema.nullable(),
+);
+
+/**
+ * sync_cursors (R9): the same answer the hello `rs` field gets, on an open socket. Also pages a
+ * heads snapshot: `after` is the `next` of the previous page, with the snapshot's cursor in
+ * cursors.heads.
+ */
+export const SyncPullRequestSchema = z.object({
+  type: z.literal("sync.pull.request"),
+  requestId: z.string().min(1).max(128),
+  cursors: SyncResumeCursorsSchema,
+  after: z.string().min(1).max(160).optional(),
+});
+
 export const FetchAgentsRequestMessageSchema = z.object({
   type: z.literal("fetch_agents_request"),
   requestId: z.string(),
@@ -3086,6 +3111,18 @@ export const FileUploadRequestSchema = z.object({
   size: z.number().int().nonnegative(),
   modifiedAt: z.string(),
   requestId: z.string(),
+  /**
+   * R11 (server_info.features.uploadAcks): the daemon answers the file begin and every chunk with
+   * file.upload.ack carrying the bytes it holds, so the client keeps only a small window of upload
+   * bytes on the uplink and shows real progress. Older daemons drop the field.
+   */
+  ack: z.boolean().optional(),
+  /**
+   * R11: a key that stays the same across retries of one file (e.g. outbox message id + photo id).
+   * A daemon still holding a partial upload under this key (same size) keeps its bytes and the
+   * first ack names the offset to continue from. Needs `ack`.
+   */
+  resumeKey: z.string().min(1).max(200).optional(),
 });
 
 export const ClearAgentAttentionMessageSchema = z.object({
@@ -3103,6 +3140,12 @@ export const ClientHeartbeatMessageSchema = z.object({
   lastActivityAt: z.string(),
   appVisible: z.boolean(),
   appVisibilityChangedAt: z.string().optional(),
+  /**
+   * R11: the app's link-quality verdict (constrained = slow, flapping or metered). While true, a
+   * priority_sync daemon serves lanes 0-3 and lets lanes 4-6 (bodies, prefetch, history) out
+   * only when the link is otherwise quiet. Older daemons drop the field.
+   */
+  linkConstrained: z.boolean().optional(),
 });
 
 export const PingMessageSchema = z.object({
@@ -3431,6 +3474,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   AbortRequestMessageSchema,
   AudioPlayedMessageSchema,
   FetchAgentsRequestMessageSchema,
+  SyncPullRequestSchema,
   FetchAgentHistoryRequestMessageSchema,
   FetchRecentProviderSessionsRequestMessageSchema,
   FetchWorkspacesRequestMessageSchema,
@@ -3816,6 +3860,8 @@ export const ServerInfoStatusPayloadSchema = z
         directorySync: z.boolean().optional(),
         // slimDirectory (B3): fetch_agents/fetch_workspaces accept `slim`.
         slimDirectory: z.boolean().optional(),
+        // sync_cursors (R9): hello `rs` and sync.pull.request are answered (heads + chat cursors).
+        syncCursors: z.boolean().optional(),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         workspaceLabels: z.boolean().optional(),
         // COMPAT(workspaceSetupRun): added in v0.8.0, remove gate after 2027-09-02.
@@ -3986,6 +4032,8 @@ export const ServerInfoStatusPayloadSchema = z
         // COMPAT(imageUploads): added in v0.11.3, remove gate after 2027-05-20. The daemon reads
         // send_agent_message_request.imageUploads (photos sent ahead with file.upload).
         imageUploads: z.boolean().optional(),
+        // R11: file.upload.request `ack`/`resumeKey` are honoured (file.upload.ack per chunk).
+        uploadAcks: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
@@ -4381,6 +4429,26 @@ export const AgentUpdateMessageSchema = z.object({
  * applies `set`/`unset` to it and hands listeners a full agent_update, so nothing downstream sees
  * a patch. A client without the base asks for a full upsert (agent_patch.resync).
  */
+/**
+ * sync_cursors (R9): heads collection rows since a cursor. kind "delta": upsert `heads` and drop
+ * `removed` by agent id. kind "snapshot": the client's heads are stale (reason says why); this is
+ * a page of the whole collection in agent id order; replace the stored heads with the union of
+ * the pages, asking for the next page (sync.pull.request with `after` = `next`) until `next` is
+ * null. Either way, store `cursor` once applied. requestId is null on a live watch delta.
+ */
+export const SyncHeadsMessageSchema = z.object({
+  type: z.literal("sync.heads"),
+  payload: z.object({
+    requestId: z.string().nullable(),
+    kind: z.enum(["delta", "snapshot"]),
+    reason: z.enum(["no_cursor", "epoch", "too_old", "ahead"]).optional(),
+    cursor: SyncCursorSchema,
+    heads: z.array(AgentSnapshotPayloadSchema),
+    removed: z.array(z.string()),
+    next: z.string().nullable(),
+  }),
+});
+
 export const AgentPatchMessageSchema = z.object({
   type: z.literal("agent_patch"),
   payload: z.object({
@@ -6597,6 +6665,16 @@ export const FileDownloadTokenResponseSchema = z.object({
   }),
 });
 
+/** R11: bytes of an upload the daemon holds (after the file begin, then after each chunk). */
+export const FileUploadAckSchema = z.object({
+  type: z.literal("file.upload.ack"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Bytes received and written, from the start of the file. */
+    offset: z.number().int().nonnegative(),
+  }),
+});
+
 export const FileUploadResponseSchema = z.object({
   type: z.literal("file.upload.response"),
   payload: z.object({
@@ -7409,6 +7487,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ArtifactMessageSchema,
   AgentUpdateMessageSchema,
   AgentPatchMessageSchema,
+  SyncHeadsMessageSchema,
   PluginEventMessageSchema,
   WorkspaceUpdateMessageSchema,
   WorkspaceLabelListResponseSchema,
@@ -7553,6 +7632,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   ProjectIconGetResponseSchema,
   FileDownloadTokenResponseSchema,
   FileUploadResponseSchema,
+  FileUploadAckSchema,
   ListProviderModelsResponseMessageSchema,
   ProviderModelScopeGetResponseSchema,
   ProviderModelScopeSetResponseSchema,
@@ -7978,6 +8058,7 @@ export type FileDownloadTokenRequest = z.infer<typeof FileDownloadTokenRequestSc
 export type FileDownloadTokenResponse = z.infer<typeof FileDownloadTokenResponseSchema>;
 export type FileUploadRequest = z.infer<typeof FileUploadRequestSchema>;
 export type FileUploadResponse = z.infer<typeof FileUploadResponseSchema>;
+export type FileUploadAck = z.infer<typeof FileUploadAckSchema>;
 export type RestartServerRequestMessage = z.infer<typeof RestartServerRequestMessageSchema>;
 export type ShutdownServerRequestMessage = z.infer<typeof ShutdownServerRequestMessageSchema>;
 export type ClearAgentAttentionMessage = z.infer<typeof ClearAgentAttentionMessageSchema>;
@@ -8060,6 +8141,7 @@ export const WSHelloMessageSchema = z.object({
       [CLIENT_CAPS.deviceTokens]: z.boolean().optional(),
       [CLIENT_CAPS.prioritySync]: z.boolean().optional(),
       [CLIENT_CAPS.compactV2]: z.boolean().optional(),
+      [CLIENT_CAPS.syncCursors]: z.boolean().optional(),
       // compact_v2: hash of the server_info feature map the client holds (A1).
       compact_v2_fh: z.string().max(64).optional(),
       pushNotifications: z.boolean().optional(),
@@ -8095,6 +8177,11 @@ export const WSHelloMessageSchema = z.object({
       c: z.object({ epoch: z.string(), seq: z.number().int().nonnegative() }).optional(),
     })
     .optional(),
+  // sync_cursors (R9): resume{cursors} pipelined into the hello. A daemon that advertises
+  // features.syncCursors answers right after server_info: sync.heads for "heads", and a
+  // fetch_agent_timeline_response (requestId "sync:<agentId>") per "chat:<agentId>". A null cursor
+  // asks for a snapshot. Old daemons ignore it.
+  rs: SyncResumeCursorsSchema.optional(),
 });
 
 export const WSRecordingStateMessageSchema = z.object({

@@ -36,6 +36,9 @@ const exceptions = {
   "agent.timeline.body": ["agent.timeline.bodies.request"],
   "agent.timeline.bodies.done": ["agent.timeline.bodies.request"],
   "daemon.update.progress": ["daemon.update.request"],
+  "sync.heads": ["sync.pull.request"],
+  // R11: progress of an acknowledged upload (offset held), before its file.upload.response.
+  "file.upload.ack": ["file.upload.request"],
   // Transcription belongs to the explicitly retained voice operation, not a request ID.
   transcription_result: [],
   // This legacy requestId is a producer marker; checkout updates require event demand.

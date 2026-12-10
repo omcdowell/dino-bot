@@ -9,6 +9,9 @@ import { compactorModelId, compactorFromModelId, compactorLabel, runnerNote, run
 /** A bot not on Claude Code with the default (Claude) compactor: automatic, which is in-session. */
 const PI_BOT = { runner: "auto", effectiveRunner: "in-session", ccBot: false, hostRunner: null } as const;
 
+/** A Claude Code bot's runner choices (AS1 `summaries`). */
+const CC_SUMMARIES = { engine: "claude-code", label: "Claude Code", how: "the bot's Claude Code session", choices: ["auto", "in-session", "pi"] as Array<"auto" | "in-session" | "pi">, model: null };
+
 function host() {
   const base = mkdtempSync(join(process.env.BM_TEST_TMP ?? tmpdir(), "compactor-"));
   const root = join(base, "bots");
@@ -78,14 +81,14 @@ test("compactor runner (FF1): per bot in config.json, automatic by default; ccBo
     writeFileSync(path, `${JSON.stringify({ compactor: sonnet, subagent: sonnet }, null, 2)}\n`);
     mkdirSync(join(h.root, ".cc", "beta"), { recursive: true });
     writeFileSync(join(h.root, ".cc", "beta", "engine.json"), "{}");
-    assert.deepEqual(await h.files.compactor("beta"), { ...sonnet, isDefault: false, runner: "auto", effectiveRunner: "in-session", ccBot: true, hostRunner: null });
+    assert.deepEqual(await h.files.compactor("beta"), { ...sonnet, isDefault: false, runner: "auto", effectiveRunner: "in-session", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
     // The host default applies to automatic bots.
     writeFileSync(join(h.root, ".settings.json"), JSON.stringify({ compactorRunner: "pi" }));
     assert.equal((await h.files.compactor("beta")).effectiveRunner, "pi");
     assert.equal((await h.files.compactor("beta")).hostRunner, "pi");
     writeFileSync(join(h.root, ".settings.json"), "{}");
     // Set: pi is written next to compactor; auto removes it; leaving it out keeps it.
-    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "pi", ccBot: true, hostRunner: null });
+    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "pi", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
     await h.files.setCompactor("beta", sonnet);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
@@ -158,7 +161,7 @@ test("runner preview and note (Edit sheet, FF1): same rules as the host", () => 
   assert.equal(runnerPreview("auto", sonnet, "pi"), "pi");
   assert.equal(runnerPreview("in-session", sol, "pi"), "in-session");
   assert.equal(runnerPreview("pi", sonnet, null), "pi");
-  assert.match(runnerNote("auto", sol, "pi"), /pi/);
-  assert.match(runnerNote("in-session", sol, "in-session"), /Haiku/);
-  assert.match(runnerNote("auto", sonnet, "in-session"), /Claude Code/);
+  assert.match(runnerNote("auto", sol, "pi", CC_SUMMARIES), /pi/);
+  assert.match(runnerNote("in-session", sol, "in-session", CC_SUMMARIES), /Claude Code can only run Claude models.*Haiku/);
+  assert.match(runnerNote("auto", sonnet, "in-session", CC_SUMMARIES), /Claude Code/);
 });

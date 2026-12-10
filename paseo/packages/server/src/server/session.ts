@@ -1,4 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { AgentDirectory } from "./agent/directory.js";
+import { inboundEntry, type InboundHandlerGroup } from "./protocol-registry.js";
+import { existingHeadsLog, HeadsSync, headsLogFor } from "./session/sync/heads-sync.js";
+import type { SyncCursor } from "@getpaseo/protocol/sync-cursor";
 import { searchTimeline } from "./agent/chat-search/index.js";
 import { ChatSearchCancelledError, searchChats } from "./agent/chat-search/chats.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
@@ -727,6 +731,8 @@ interface ClientActivity {
   lastActivityAt: Date;
   appVisible: boolean;
   appVisibilityChangedAt: Date;
+  /** R11: the client reports a constrained link; the send queue then serves lanes 0–2 first. */
+  linkConstrained: boolean;
 }
 
 export class Session {
@@ -780,6 +786,13 @@ export class Session {
   private readonly rewindInitiators = new Map<string, object | undefined>();
 
   private agentManager: AgentManager;
+  private inboundHandlerTable?: Record<
+    InboundHandlerGroup,
+    (msg: SessionInboundMessage, source?: object) => Promise<void> | undefined
+  >;
+  /** sync_cursors (R9): resume answers and the heads watch, created on first use. */
+  private readonly headsSyncs = new Map<object, HeadsSync>();
+  private readonly headsSyncDefaultSource = {};
   private readonly agentStorage: AgentStorage;
   private readonly projectRegistry: ProjectRegistry;
   private readonly workspaceRegistry: WorkspaceRegistry;
@@ -2431,28 +2444,113 @@ export class Session {
     return undefined;
   }
 
+  /**
+   * The handler of every group in the protocol registry (protocol-registry.ts). The Record over
+   * InboundHandlerGroup makes a group without a handler a compile error.
+   */
+  private inboundHandlers(): Record<
+    InboundHandlerGroup,
+    (msg: SessionInboundMessage, source?: object) => Promise<void> | undefined
+  > {
+    return (this.inboundHandlerTable ??= {
+      agentConfig: (msg) => this.dispatchAgentConfigMessage(msg),
+      agentLifecycle: (msg) => this.dispatchAgentLifecycleMessage(msg),
+      agentRelationship: (msg) => this.dispatchAgentRelationshipMessage(msg),
+      agentRewind: (msg, source) => this.dispatchAgentRewindMessage(msg, source),
+      agentTimeline: (msg, source) => this.dispatchAgentTimelineMessage(msg, source),
+      checkout: (msg) => this.dispatchCheckoutMessage(msg),
+      creation: (msg, source) => this.dispatchCreationMessage(msg, source),
+      hubExecution: (msg) => this.dispatchHubExecutionMessage(msg),
+      misc: (msg) => this.dispatchMiscMessage(msg),
+      orchestrationSkills: (msg) => this.dispatchOrchestrationSkillsMessage(msg),
+      plugin: (msg) => this.dispatchPluginMessage(msg),
+      pluginDirectory: (msg) => this.dispatchPluginDirectoryMessage(msg),
+      provider: (msg) => this.dispatchProviderMessage(msg),
+      schedule: (msg) => this.dispatchScheduleMessage(msg),
+      subscription: (msg, source) => this.dispatchSubscriptionMessage(msg, source),
+      sync: (msg, source) => this.dispatchSyncMessage(msg, source),
+      terminal: (msg) => this.dispatchTerminalMessage(msg),
+      voiceAndControl: (msg) => this.dispatchVoiceAndControlMessage(msg),
+      workspaceFile: (msg, source) => this.dispatchWorkspaceFileMessage(msg, source),
+      workspaceLifecycle: (msg) => this.dispatchWorkspaceLifecycleMessage(msg),
+    });
+  }
+
+  /** sync_cursors (R9): on for clients that advertise it, unless PASEO_SYNC_CURSORS=0. */
+  public syncCursorsEnabled(): boolean {
+    return process.env.PASEO_SYNC_CURSORS !== "0" && this.supports(CLIENT_CAPS.syncCursors);
+  }
+
+  /**
+   * The hello `rs` field: answer resume{cursors} right after server_info, with requestId null.
+   * It runs as a request of the hello's socket so the answers and the watch are owned by it.
+   */
+  public resumeSync(cursors: Record<string, SyncCursor | null>, source?: object): Promise<void> {
+    if (!this.syncCursorsEnabled()) return Promise.resolve();
+    const request: SessionInboundMessage = {
+      type: "sync.pull.request",
+      requestId: `hello-rs-${randomUUID()}`,
+      cursors,
+    };
+    return this.delivery.request(source, request, () => this.syncFor(source).resume(cursors, null));
+  }
+
+  /**
+   * The sync state of one socket, created inside its first resume or pull. Its answers and live
+   * watch go out through a delivery operation of that socket, released when the socket detaches.
+   */
+  private syncFor(source?: object): HeadsSync {
+    const key = source ?? this.headsSyncDefaultSource;
+    const existing = this.headsSyncs.get(key);
+    if (existing) return existing;
+    let sync: HeadsSync | null = null;
+    const operation = this.delivery.operation(
+      (message) => message.type === "sync.heads",
+      () => {
+        sync?.dispose();
+        if (this.headsSyncs.get(key) === sync) this.headsSyncs.delete(key);
+      },
+    );
+    sync = new HeadsSync({
+      heads: headsLogFor(this.agentManager),
+      listHeads: () => this.listAgentPayloads(),
+      emit: (message) => {
+        if (this.authorization.allowsOutbound(message)) operation.emit(message);
+      },
+      fetchChat: (agentId, cursor, requestId) =>
+        // Through handleMessage, like the hello `f` page: a request of its own, so the reply
+        // reaches the asking socket.
+        this.handleMessage(
+          {
+            type: "fetch_agent_timeline_request",
+            agentId,
+            requestId,
+            direction: cursor ? "after" : "tail",
+            ...(cursor ? { cursor: { epoch: cursor.e, seq: cursor.s } } : {}),
+            limit: 40,
+            projection: "projected",
+          },
+          source,
+        ),
+      onError: (error) => this.sessionLogger.warn({ err: error }, "sync_heads_watch_failed"),
+    });
+    this.headsSyncs.set(key, sync);
+    return sync;
+  }
+
+  private dispatchSyncMessage(
+    msg: SessionInboundMessage,
+    source?: object,
+  ): Promise<void> | undefined {
+    if (msg.type !== "sync.pull.request" || !this.syncCursorsEnabled()) return undefined;
+    return this.syncFor(source).resume(msg.cursors, msg.requestId, msg.after);
+  }
+
   private async dispatchInboundMessage(msg: SessionInboundMessage, source?: object): Promise<void> {
-    const promise =
-      this.dispatchSubscriptionMessage(msg, source) ??
-      this.dispatchVoiceAndControlMessage(msg) ??
-      this.dispatchAgentRewindMessage(msg, source) ??
-      this.dispatchAgentRelationshipMessage(msg) ??
-      this.dispatchAgentTimelineMessage(msg, source) ??
-      this.dispatchHubExecutionMessage(msg) ??
-      this.dispatchCreationMessage(msg, source) ??
-      this.dispatchAgentLifecycleMessage(msg) ??
-      this.dispatchAgentConfigMessage(msg) ??
-      this.dispatchCheckoutMessage(msg) ??
-      this.dispatchWorkspaceLifecycleMessage(msg) ??
-      this.dispatchWorkspaceFileMessage(msg, source) ??
-      this.dispatchProviderMessage(msg) ??
-      this.dispatchOrchestrationSkillsMessage(msg) ??
-      this.dispatchPluginDirectoryMessage(msg) ??
-      this.dispatchPluginMessage(msg) ??
-      this.dispatchTerminalMessage(msg) ??
-      this.dispatchScheduleMessage(msg) ??
-      this.dispatchMiscMessage(msg);
+    const entry = inboundEntry(msg.type);
+    const promise = entry ? this.inboundHandlers()[entry.handler](msg, source) : undefined;
     if (promise) await promise;
+    else this.replyUnimplemented(msg);
   }
 
   private dispatchWorkspaceLifecycleMessage(msg: SessionInboundMessage): Promise<void> | undefined {
@@ -3400,6 +3498,7 @@ export class Session {
       this.sessionLogger.error({ err: error, agentId }, `Failed to fully delete agent ${agentId}`);
     }
 
+    existingHeadsLog(this.agentManager)?.touch(agentId);
     this.emit({
       type: "agent_deleted",
       payload: {
@@ -3441,6 +3540,7 @@ export class Session {
       },
       agentId,
     );
+    existingHeadsLog(this.agentManager)?.touch(agentId);
 
     if (archivedRecord && this.agentUpdates.hasSubscription()) {
       const payload = await this.agentUpdates.emitStoredRecord(archivedRecord);
@@ -5161,6 +5261,7 @@ export class Session {
     lastActivityAt: string;
     appVisible: boolean;
     appVisibilityChangedAt?: string;
+    linkConstrained?: boolean;
   }): void {
     const focusedTerminalId = msg.focusedTerminalId?.trim() || null;
     const appVisibilityChangedAt = msg.appVisibilityChangedAt
@@ -5174,6 +5275,7 @@ export class Session {
       lastActivityAt: new Date(msg.lastActivityAt),
       appVisible: msg.appVisible,
       appVisibilityChangedAt,
+      linkConstrained: msg.linkConstrained === true,
     };
     if (msg.appVisible && focusedTerminalId) {
       void this.clearFocusedTerminalAttention(focusedTerminalId);
@@ -9394,6 +9496,8 @@ export class Session {
     this.sessionLogger.trace({}, "agent.session.lifecycle.cleanup");
     this.isCleanedUp = true;
     this.chatSearchAbort?.abort();
+    for (const sync of this.headsSyncs.values()) sync.dispose();
+    this.headsSyncs.clear();
     await this.delivery.close();
 
     if (this.unsubscribeAgentEvents) {

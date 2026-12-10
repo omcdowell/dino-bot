@@ -20,6 +20,7 @@ import { GroupSidebarRow, openGroupId } from "./group-rows";
 import { openGroupScreen } from "./group-nav";
 import type { RoomSummary } from "./group-types";
 import { rowWorkerCount, showWorkerCount, statusText, type BotStatus } from "./status";
+import { pausedLabel } from "../shared/paused";
 import { accentText } from "./accent";
 import { maybeOpenDmsForNewBot, seedSeenBots, seenStore } from "./dms-default";
 
@@ -107,6 +108,15 @@ export function LastUsed({ at, now, theme }: { at: string | null; now: number; t
   );
 }
 
+/** A rate limit paused the bot (or its workers): a muted dot, not the red error one; the label says when it resumes. */
+function PausedDot({ until, theme }: { until: string; theme: PluginTheme }) {
+  return (
+    <View accessibilityLabel={pausedLabel(until)} style={{ marginRight: 8 }}>
+      <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: theme.colors.foregroundMuted, opacity: 0.6 }} />
+    </View>
+  );
+}
+
 function BotRow({
   bot,
   theme,
@@ -118,10 +128,13 @@ function BotRow({
   now,
   onOpen,
   onAgentActivity,
+  paused = null,
 }: {
   bot: Bot;
   theme: PluginTheme;
   active: boolean;
+  /** A rate limit paused it: when it resumes (server/limits.ts). */
+  paused?: string | null;
   /** Herdr workers the bot launched that are still running or blocked. */
   workers: number;
   /** Herdr workers it launched that stopped on an error without reporting. */
@@ -150,7 +163,11 @@ function BotRow({
       onPress={() => onOpen(bot)}
       trailing={
         <View style={{ flexDirection: "row", alignItems: "center", flexShrink: 0 }}>
-          <Dot status={status} workers={rowWorkerCount(status, workers, stalled)} theme={theme} />
+          {paused && status !== "working" && status !== "needs-you" ? (
+            <PausedDot until={paused} theme={theme} />
+          ) : (
+            <Dot status={status} workers={rowWorkerCount(status, workers, stalled)} theme={theme} />
+          )}
           <LastUsed at={lastUsed} now={now} theme={theme} />
         </View>
       }
@@ -185,7 +202,7 @@ function DmsRow({
 
 export function BotsSidebarItem({ theme, layout, currentScreen, openScreen, navigation }: BotsSidebarItemProps) {
   const dmsRows = !explorerHostsPanels(layout);
-  const { bots, workerCounts, stalledCounts, quiet } = useBotsData();
+  const { bots, workerCounts, stalledCounts, pausedUntil, quiet } = useBotsData();
   const dmsSummary = useRpc(dmsSummaryRpc);
   const openChat = useRpc(botsOpenRpc);
   const queryClient = useQueryClient();
@@ -253,6 +270,7 @@ export function BotsSidebarItem({ theme, layout, currentScreen, openScreen, navi
           active={bot.id === openBotId}
           workers={workerCounts.get(bot.id) ?? 0}
           stalled={stalledCounts.get(bot.id) ?? 0}
+          paused={pausedUntil.get(bot.id) ?? null}
           quiet={quiet}
           lastUsed={recency(bot)}
           now={now}

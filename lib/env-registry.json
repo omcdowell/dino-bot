@@ -1,0 +1,1140 @@
+{
+  "$comment": "Every environment variable the product code reads (build/env-scan.mjs), by kind. Variables that became config.json keys are not here: lib/config-schema.mjs lists them (env, daemonEnv). docs/config.md is generated from both (node build/config-doc.mjs); test/config-schema.test.mjs checks coverage.",
+  "vars": {
+    "ANTHROPIC_API_KEY": {
+      "kind": "external"
+    },
+    "ANTHROPIC_BASE_URL": {
+      "kind": "external"
+    },
+    "ANTIGRAVITY_HOME": {
+      "kind": "external"
+    },
+    "APPIMAGE": {
+      "kind": "external"
+    },
+    "APP_VARIANT": {
+      "kind": "build"
+    },
+    "AVATAR_CHARS_JS": {
+      "kind": "dev"
+    },
+    "BENCH_INCLUDE_L3": {
+      "kind": "dev"
+    },
+    "BENCH_USER_DATA": {
+      "kind": "dev"
+    },
+    "BOT": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "BOTS_ESCALATE_TO": {
+      "kind": "internal",
+      "note": "Set by the bots plugin for optchat bots from its settings file (user name, aliases, escalation bot); not a setting of its own."
+    },
+    "BOTS_USER_ALIASES": {
+      "kind": "internal",
+      "note": "Set by the bots plugin for optchat bots from its settings file (user name, aliases, escalation bot); not a setting of its own."
+    },
+    "BOTS_USER_NAME": {
+      "kind": "internal",
+      "note": "Set by the bots plugin for optchat bots from its settings file (user name, aliases, escalation bot); not a setting of its own."
+    },
+    "BOTS_WORKER_MODEL": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "BOT_DM_FC": {
+      "kind": "override",
+      "note": "bot-dm: escalation bot for one run. Default: the bots settings file (escalation)."
+    },
+    "BOT_DM_OPERATOR": {
+      "kind": "override",
+      "note": "bot-dm / bot-room: =1 for one run lets an operator post as a bot from outside an agent."
+    },
+    "BOT_DM_RECIPIENT_PREFIX": {
+      "kind": "override",
+      "note": "bot-dm: one run only delivers to bots with this name prefix (the smoke test)."
+    },
+    "BOT_ROOM_OPERATOR": {
+      "kind": "override",
+      "note": "bot-dm / bot-room: =1 for one run lets an operator post as a bot from outside an agent."
+    },
+    "CC_SMOKE_BASE_URL": {
+      "kind": "dev"
+    },
+    "CC_SMOKE_DEBUG": {
+      "kind": "dev"
+    },
+    "CC_SMOKE_KEEP": {
+      "kind": "dev"
+    },
+    "CC_SMOKE_MODEL": {
+      "kind": "dev"
+    },
+    "CC_WORKER_BASE_URL": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "CC_WORKER_CONFIG_DIR": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "CDP_URL": {
+      "kind": "dev"
+    },
+    "CI": {
+      "kind": "external"
+    },
+    "CLAUDE_CONFIG_DIR": {
+      "kind": "external"
+    },
+    "COLUMNS": {
+      "kind": "external"
+    },
+    "COMSPEC": {
+      "kind": "external"
+    },
+    "CORE_PACKS": {
+      "kind": "build"
+    },
+    "DICTATION_AUDIO_PATH": {
+      "kind": "dev"
+    },
+    "DICTATION_OUT_PATH": {
+      "kind": "dev"
+    },
+    "DINOBOT_ALLOW_UNSIGNED": {
+      "kind": "override",
+      "note": "Accept a release without a signature (unsafe; mirrors without signatures)."
+    },
+    "DINOBOT_ALLOW_UNVERIFIED": {
+      "kind": "override",
+      "note": "Accept a release whose signature cannot be checked (unsafe)."
+    },
+    "DINOBOT_BASE_URL": {
+      "kind": "override",
+      "note": "Download releases from this URL (a mirror)."
+    },
+    "DINOBOT_CC_AUTH_TOKEN": {
+      "kind": "internal",
+      "note": "Claude Code session launch."
+    },
+    "DINOBOT_CC_BASE_URL": {
+      "kind": "internal",
+      "note": "Claude Code session launch."
+    },
+    "DINOBOT_CC_RESUMED": {
+      "kind": "internal",
+      "note": "Claude Code session launch."
+    },
+    "DINOBOT_CC_VIEW_CACHE": {
+      "kind": "internal",
+      "note": "Claude Code session launch."
+    },
+    "DINOBOT_COSIGN": {
+      "kind": "override",
+      "note": "The verifier binary to use."
+    },
+    "DINOBOT_COSIGN_BASE_URL": {
+      "kind": "test"
+    },
+    "DINOBOT_FETCH_MS": {
+      "kind": "internal",
+      "note": "install.sh -> wizard hand-over."
+    },
+    "DINOBOT_FORMAT": {
+      "kind": "override",
+      "note": "Tarball format to download: zst or gz."
+    },
+    "DINOBOT_HOME": {
+      "kind": "override",
+      "note": "Where this install's data lives (lib/data-root.mjs). Must be known before config.json can be read."
+    },
+    "DINOBOT_IMPORT_RUN": {
+      "kind": "test"
+    },
+    "DINOBOT_LAUNCHD_LABEL": {
+      "kind": "override",
+      "note": "macOS: launchd label of the service (a second install)."
+    },
+    "DINOBOT_NPM_REGISTRY": {
+      "kind": "override",
+      "note": "npm registry for the Claude Agent SDK download."
+    },
+    "DINOBOT_PACK_BASE_URL": {
+      "kind": "override",
+      "note": "Where pack files are downloaded from. Default: beside the core tarball."
+    },
+    "DINOBOT_PRIVATE_GUARD": {
+      "kind": "dev"
+    },
+    "DINOBOT_PRIVATE_GUARD_FILE": {
+      "kind": "dev"
+    },
+    "DINOBOT_PRIVATE_PATTERNS": {
+      "kind": "dev"
+    },
+    "DINOBOT_PROC_VERSION": {
+      "kind": "test"
+    },
+    "DINOBOT_PUBLIC_CHECK_ALLOW": {
+      "kind": "dev"
+    },
+    "DINOBOT_PUBLIC_CHECK_LOCAL": {
+      "kind": "dev"
+    },
+    "DINOBOT_QR_REAPER": {
+      "kind": "test"
+    },
+    "DINOBOT_QR_TTL_MS": {
+      "kind": "test"
+    },
+    "DINOBOT_RELEASE": {
+      "kind": "override",
+      "note": "Install or update to this release instead of the latest."
+    },
+    "DINOBOT_REQUIRE_GUARD": {
+      "kind": "dev"
+    },
+    "DINOBOT_SOURCE_MODE": {
+      "kind": "internal",
+      "note": "install.sh -> wizard hand-over."
+    },
+    "DINOBOT_T0_MS": {
+      "kind": "internal",
+      "note": "install.sh -> wizard hand-over."
+    },
+    "DINOBOT_TARBALL": {
+      "kind": "override",
+      "note": "Install from this local release tarball."
+    },
+    "DINOBOT_TARBALL_FORMAT": {
+      "kind": "internal",
+      "note": "install.sh -> wizard hand-over."
+    },
+    "DINOBOT_TARBALL_SHA": {
+      "kind": "internal",
+      "note": "install.sh -> wizard hand-over."
+    },
+    "DINOBOT_VERIFY": {
+      "kind": "override",
+      "note": "Signature check: auto, minisign, cosign, ssh."
+    },
+    "DINOBOT_WSL_WINHOME": {
+      "kind": "test"
+    },
+    "DISPLAY": {
+      "kind": "external"
+    },
+    "EAS_BUILD": {
+      "kind": "build"
+    },
+    "ELECTRON_NO_ATTACH_CONSOLE": {
+      "kind": "external"
+    },
+    "ELECTRON_RUN_AS_NODE": {
+      "kind": "external"
+    },
+    "ELECTRON_VERIFY_APP_URL_FRAGMENT": {
+      "kind": "dev"
+    },
+    "ELECTRON_VERIFY_OUTPUT_DIR": {
+      "kind": "dev"
+    },
+    "ESBUILD_BINARY_PATH": {
+      "kind": "external"
+    },
+    "EXPO_DEV_URL": {
+      "kind": "build"
+    },
+    "EXPO_PORT": {
+      "kind": "build"
+    },
+    "EXPO_PUBLIC_LOCAL_DAEMON": {
+      "kind": "build"
+    },
+    "EXPO_PUBLIC_PASEO_DEV_BUILD_LABEL": {
+      "kind": "build"
+    },
+    "EXPO_PUBLIC_PASEO_PHONE_STORE": {
+      "kind": "flag",
+      "note": "Rollback flag (R10): =0 at app build time turns the phone store off (outbox and drafts back in AsyncStorage, sync cursors off). Runtime switch: AsyncStorage `paseo-phone-store` = \"off\" (app build)."
+    },
+    "EXPO_PUBLIC_SPEECHMATICS_API_KEY": {
+      "kind": "build"
+    },
+    "FORCE_COLOR": {
+      "kind": "external"
+    },
+    "GITHUB_REPOSITORY": {
+      "kind": "external"
+    },
+    "GIT_CONFIG_COUNT": {
+      "kind": "external"
+    },
+    "HERDR_SESSION": {
+      "kind": "internal",
+      "note": "herdr wiring."
+    },
+    "HERDR_SOCKET_PATH": {
+      "kind": "internal",
+      "note": "herdr wiring."
+    },
+    "HOME": {
+      "kind": "external"
+    },
+    "LD_LIBRARY_PATH": {
+      "kind": "external"
+    },
+    "LEFTHOOK": {
+      "kind": "external"
+    },
+    "LINES": {
+      "kind": "external"
+    },
+    "LOCALAPPDATA": {
+      "kind": "external"
+    },
+    "MCP_DEBUG": {
+      "kind": "external"
+    },
+    "NODE_ENV": {
+      "kind": "external"
+    },
+    "NO_COLOR": {
+      "kind": "external"
+    },
+    "OPENAI_API_KEY": {
+      "kind": "daemon",
+      "key": "providers.openai.apiKey"
+    },
+    "OPENAI_BASE_URL": {
+      "kind": "daemon",
+      "key": "providers.openai.baseUrl"
+    },
+    "OPENAI_STT_API_KEY": {
+      "kind": "daemon",
+      "key": "providers.openai.stt.apiKey"
+    },
+    "OPENAI_STT_BASE_URL": {
+      "kind": "daemon",
+      "key": "providers.openai.stt.baseUrl"
+    },
+    "OPENAI_TTS_API_KEY": {
+      "kind": "daemon",
+      "key": "providers.openai.tts.apiKey"
+    },
+    "OPENAI_TTS_BASE_URL": {
+      "kind": "daemon",
+      "key": "providers.openai.tts.baseUrl"
+    },
+    "OPENROUTER_API_KEY": {
+      "kind": "external"
+    },
+    "OPTCHAT_BOT_PROMPT": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ENGINE_FILE": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_HOME": {
+      "kind": "override",
+      "note": "optchat's data folder. Setup sets it under DINOBOT_HOME."
+    },
+    "OPTCHAT_ID": {
+      "kind": "dev"
+    },
+    "OPTCHAT_MCP_TOKEN": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_MCP_URL": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_PROFILE": {
+      "kind": "dev"
+    },
+    "OPTCHAT_REFS": {
+      "kind": "dev"
+    },
+    "OPTCHAT_REPO": {
+      "kind": "dev"
+    },
+    "OPTCHAT_ROOM": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ROOM_BOTS": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ROOM_DIR": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ROOM_MAIN": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ROOM_MEMBER": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_ROOM_SETTINGS": {
+      "kind": "internal",
+      "note": "optchat session wiring."
+    },
+    "OPTCHAT_TREE": {
+      "kind": "dev"
+    },
+    "PASEO_ACTIVITY_TOKEN": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_AGENT_CWD": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_AGENT_ID": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_ALLOWED_HOSTS": {
+      "kind": "daemon",
+      "key": "daemon.hostnames"
+    },
+    "PASEO_APNS_DIR": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_APNS_ENVIRONMENT": {
+      "kind": "build"
+    },
+    "PASEO_APNS_URL": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_APPLE_TEAM_ID": {
+      "kind": "build"
+    },
+    "PASEO_APP_BASE_URL": {
+      "kind": "daemon",
+      "key": "app.baseUrl"
+    },
+    "PASEO_APP_GROUP": {
+      "kind": "build"
+    },
+    "PASEO_APP_URL": {
+      "kind": "dev"
+    },
+    "PASEO_BENCHMARK_FROZEN_HOME_ROOT": {
+      "kind": "dev"
+    },
+    "PASEO_BENCHMARK_REUSE_FROZEN_HOME": {
+      "kind": "dev"
+    },
+    "PASEO_BENCHMARK_SCENARIO": {
+      "kind": "dev"
+    },
+    "PASEO_BENCHMARK_SOURCE_HOME": {
+      "kind": "dev"
+    },
+    "PASEO_BOTS_BOT_DM": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_BOTS_CC_DIR": {
+      "kind": "internal",
+      "note": "Claude Code session launch."
+    },
+    "PASEO_BOTS_HERDR": {
+      "kind": "internal",
+      "note": "herdr wiring."
+    },
+    "PASEO_BOTS_HERDR_MANAGED": {
+      "kind": "internal",
+      "note": "herdr wiring."
+    },
+    "PASEO_BOTS_ROOMS": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_BOTS_ROOT": {
+      "kind": "override",
+      "note": "The bots folder. Default ~/bots."
+    },
+    "PASEO_BOTS_SETTINGS": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_BRANCH_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_BUNDLED_AVATARS_DIR": {
+      "kind": "build"
+    },
+    "PASEO_BUNDLE_ID": {
+      "kind": "build"
+    },
+    "PASEO_CAPTURE_HARNESS_GROUP": {
+      "kind": "dev"
+    },
+    "PASEO_CAPTURE_HARNESS_OUT_DIR": {
+      "kind": "dev"
+    },
+    "PASEO_CAPTURE_HARNESS_PHASE": {
+      "kind": "dev"
+    },
+    "PASEO_CAPTURE_HARNESS_SOAK_MS": {
+      "kind": "dev"
+    },
+    "PASEO_CAPTURE_HARNESS_STATES": {
+      "kind": "dev"
+    },
+    "PASEO_CAPTURE_HARNESS_VARIANTS": {
+      "kind": "dev"
+    },
+    "PASEO_CLI": {
+      "kind": "override",
+      "note": "The paseo CLI used inside terminals."
+    },
+    "PASEO_CLI_DIST": {
+      "kind": "internal",
+      "note": "Bots plugin wiring."
+    },
+    "PASEO_CORS_ORIGINS": {
+      "kind": "daemon",
+      "key": "daemon.cors.allowedOrigins"
+    },
+    "PASEO_DAEMON_PUBLIC_KEY_B64": {
+      "kind": "dev"
+    },
+    "PASEO_DAEMON_URL": {
+      "kind": "dev"
+    },
+    "PASEO_DEBUG": {
+      "kind": "dev"
+    },
+    "PASEO_DESKTOP_CLI": {
+      "kind": "internal",
+      "note": "Set by the supervisor or the desktop app."
+    },
+    "PASEO_DESKTOP_EXECUTABLE_NAME": {
+      "kind": "build"
+    },
+    "PASEO_DESKTOP_MANAGED": {
+      "kind": "internal",
+      "note": "Set by the supervisor or the desktop app."
+    },
+    "PASEO_DESKTOP_SANDBOX_REASON": {
+      "kind": "internal",
+      "note": "Set by the supervisor or the desktop app."
+    },
+    "PASEO_DESKTOP_SMOKE": {
+      "kind": "build"
+    },
+    "PASEO_DESKTOP_TEST_RESUME_SIGNAL": {
+      "kind": "test"
+    },
+    "PASEO_DESKTOP_WINDOW_CONTROLS": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_DAEMON_ENDPOINT": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_MANAGED_HOME": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_RESET_HOME": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_ROOT": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_RUNTIME_FALLBACK_ROOT": {
+      "kind": "dev"
+    },
+    "PASEO_DEV_SEED_HOME": {
+      "kind": "dev"
+    },
+    "PASEO_DICTATION_DEBUG": {
+      "kind": "dev"
+    },
+    "PASEO_DICTATION_ENABLED": {
+      "kind": "daemon",
+      "key": "features.dictation.enabled"
+    },
+    "PASEO_DICTATION_LANGUAGE": {
+      "kind": "daemon",
+      "key": "features.dictation.stt.language"
+    },
+    "PASEO_DICTATION_LOCAL_STT_MODEL": {
+      "kind": "daemon",
+      "key": "features.dictation.stt.model"
+    },
+    "PASEO_DICTATION_STT_PROVIDER": {
+      "kind": "daemon",
+      "key": "features.dictation.stt.provider"
+    },
+    "PASEO_DIR": {
+      "kind": "dev"
+    },
+    "PASEO_DIRECT_ENDPOINTS": {
+      "kind": "override",
+      "note": "Extra direct addresses put in the pairing offer (daemon.env)."
+    },
+    "PASEO_DISABLE_SINGLE_INSTANCE_LOCK": {
+      "kind": "dev"
+    },
+    "PASEO_EAS_OWNER": {
+      "kind": "build"
+    },
+    "PASEO_EAS_PROJECT_ID": {
+      "kind": "build"
+    },
+    "PASEO_ELECTRON_FLAGS": {
+      "kind": "dev"
+    },
+    "PASEO_ELECTRON_REMOTE_DEBUGGING_PORT": {
+      "kind": "dev"
+    },
+    "PASEO_ELECTRON_USER_DATA_DIR": {
+      "kind": "dev"
+    },
+    "PASEO_ENABLE_MOCK_SLOW": {
+      "kind": "test"
+    },
+    "PASEO_FDROID_BUILD": {
+      "kind": "build"
+    },
+    "PASEO_FLAVOUR": {
+      "kind": "build"
+    },
+    "PASEO_GIT_CONCURRENCY": {
+      "kind": "daemon",
+      "key": "daemon.git.maxProcessConcurrency"
+    },
+    "PASEO_GIT_MAX_PROCESSES_PER_SECOND": {
+      "kind": "daemon",
+      "key": "daemon.git.maxProcessesPerSecond"
+    },
+    "PASEO_GIT_MAX_PROCESS_CONCURRENCY": {
+      "kind": "daemon",
+      "key": "daemon.git.maxProcessConcurrency"
+    },
+    "PASEO_GIT_OBSERVATION_REPORT": {
+      "kind": "dev"
+    },
+    "PASEO_GIT_TRACE_FILE": {
+      "kind": "dev"
+    },
+    "PASEO_HOME": {
+      "kind": "override",
+      "note": "The daemon's data folder. Setup sets it to DINOBOT_HOME/paseo."
+    },
+    "PASEO_HOST": {
+      "kind": "override",
+      "note": "The daemon the paseo CLI talks to."
+    },
+    "PASEO_HOSTNAMES": {
+      "kind": "daemon",
+      "key": "daemon.hostnames"
+    },
+    "PASEO_HUB_API_KEY": {
+      "kind": "override",
+      "note": "Paseo hub CLI commands."
+    },
+    "PASEO_HUB_URL": {
+      "kind": "override",
+      "note": "Paseo hub CLI commands."
+    },
+    "PASEO_IOS_DEVICE_TYPE": {
+      "kind": "dev"
+    },
+    "PASEO_IOS_SIMULATOR_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_LISTEN": {
+      "kind": "daemon",
+      "key": "daemon.listen",
+      "note": "Setup writes it to daemon.env from network.port / network.tailnetAddress."
+    },
+    "PASEO_LOCAL_MODELS_DIR": {
+      "kind": "daemon",
+      "key": "providers.local.modelsDir"
+    },
+    "PASEO_LOG": {
+      "kind": "daemon",
+      "key": "log.level"
+    },
+    "PASEO_LOG_CONSOLE_FORMAT": {
+      "kind": "daemon",
+      "key": "log.console.format"
+    },
+    "PASEO_LOG_CONSOLE_LEVEL": {
+      "kind": "daemon",
+      "key": "log.console.level"
+    },
+    "PASEO_LOG_FILE_LEVEL": {
+      "kind": "daemon",
+      "key": "log.file.level"
+    },
+    "PASEO_LOG_FILE_PATH": {
+      "kind": "daemon",
+      "key": "log.file.path"
+    },
+    "PASEO_LOG_FILE_ROTATE_COUNT": {
+      "kind": "daemon",
+      "key": "log.file.rotate.maxFiles"
+    },
+    "PASEO_LOG_FILE_ROTATE_SIZE": {
+      "kind": "daemon",
+      "key": "log.file.rotate.maxSize"
+    },
+    "PASEO_LOG_FORMAT": {
+      "kind": "daemon",
+      "key": "log.format"
+    },
+    "PASEO_LOG_LEVEL": {
+      "kind": "daemon",
+      "key": "log.level"
+    },
+    "PASEO_LOG_ROTATE_COUNT": {
+      "kind": "daemon",
+      "key": "log.file.rotate.maxFiles"
+    },
+    "PASEO_LOG_ROTATE_SIZE": {
+      "kind": "daemon",
+      "key": "log.file.rotate.maxSize"
+    },
+    "PASEO_MAESTRO_APP_ID": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DAEMON_HEALTH_URL": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DAEMON_WS_URL": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DIRECT_ENDPOINT": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DRAG_A_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DRAG_B_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_DRAG_Z_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_IOS_UDID": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_PROJECT_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_MAESTRO_PROJECT_PATH": {
+      "kind": "dev"
+    },
+    "PASEO_MOBILE_E2E_ARTIFACTS_DIR": {
+      "kind": "dev"
+    },
+    "PASEO_MOBILE_E2E_METRO_PORT": {
+      "kind": "dev"
+    },
+    "PASEO_MOBILE_E2E_STATE_DIR": {
+      "kind": "dev"
+    },
+    "PASEO_MOCK_PROVIDERS": {
+      "kind": "test"
+    },
+    "PASEO_NODE_ENV": {
+      "kind": "dev"
+    },
+    "PASEO_NODE_INSPECT": {
+      "kind": "dev"
+    },
+    "PASEO_OTA_CERT": {
+      "kind": "build",
+      "note": "Phone app build: the OTA code-signing certificate (PEM). Unset: over-the-air updates off."
+    },
+    "PASEO_OUTBOUND_CONTRACT": {
+      "kind": "test"
+    },
+    "PASEO_OWN_BUNDLE_ID": {
+      "kind": "build"
+    },
+    "PASEO_PACK_COMMAND": {
+      "kind": "internal",
+      "note": "The command the daemon runs to add a pack (`dinobot pack add <name>`); set in daemon.env."
+    },
+    "PASEO_PAIR_LINK_SCHEME": {
+      "kind": "override",
+      "note": "Scheme of the pairing link in the QR (app flavours)."
+    },
+    "PASEO_PASSWORD": {
+      "kind": "override",
+      "note": "Daemon password (secret: daemon.env, mode 600; never config.json)."
+    },
+    "PASEO_PLUGIN_REGISTRY": {
+      "kind": "override",
+      "note": "Plugin registry URL (daemon)."
+    },
+    "PASEO_PROFILE_APP_URL": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_BUILD": {
+      "kind": "build"
+    },
+    "PASEO_PROFILE_CPU_PATH": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_DAEMON_PORT": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_DUMP_COMMITS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_FINAL_WAIT_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_HEADLESS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_IDLE_WAIT_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_RETAINED_REPEATS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_SERVER_ID": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_SWITCH_COUNT": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_SWITCH_WAIT_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TERMINAL_ID": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TRACE_FOCUS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TRACE_INVALIDATIONS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TRACE_PATH": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TYPING_CADENCE_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TYPING_KEYS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TYPING_REPEATS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_TYPING_SCENARIO": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WARM_QUIET_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_CWD": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_DIGIT": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_DIGITS": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_ID": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_LRU_SIZE": {
+      "kind": "dev"
+    },
+    "PASEO_PROFILE_WORKSPACE_NAME": {
+      "kind": "dev"
+    },
+    "PASEO_PROVE_STABILITY_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PROVE_TIMEOUT_MS": {
+      "kind": "dev"
+    },
+    "PASEO_PUSH_TRANSPORT": {
+      "kind": "build"
+    },
+    "PASEO_REF": {
+      "kind": "dev"
+    },
+    "PASEO_RELAY_ENABLED": {
+      "kind": "daemon",
+      "key": "daemon.relay.enabled"
+    },
+    "PASEO_RELAY_ENDPOINT": {
+      "kind": "daemon",
+      "key": "daemon.relay.endpoint"
+    },
+    "PASEO_RELAY_PUBLIC_ENDPOINT": {
+      "kind": "daemon",
+      "key": "daemon.relay.publicEndpoint"
+    },
+    "PASEO_RELAY_PUBLIC_USE_TLS": {
+      "kind": "daemon",
+      "key": "daemon.relay.publicUseTls"
+    },
+    "PASEO_RELAY_USE_TLS": {
+      "kind": "daemon",
+      "key": "daemon.relay.useTls"
+    },
+    "PASEO_REPO": {
+      "kind": "dev"
+    },
+    "PASEO_SECRETS_DIR": {
+      "kind": "internal",
+      "note": "Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Unset: PASEO_HOME."
+    },
+    "PASEO_SERVER_ID": {
+      "kind": "internal",
+      "note": "Daemon id override (tests)."
+    },
+    "PASEO_SERVE_SIM_DEVICE_UDID": {
+      "kind": "dev"
+    },
+    "PASEO_SERVE_SIM_PREVIEW": {
+      "kind": "dev"
+    },
+    "PASEO_SERVICE_DAEMON_PORT": {
+      "kind": "dev"
+    },
+    "PASEO_SERVICE_PROXY_ENABLED": {
+      "kind": "daemon",
+      "key": "daemon.serviceProxy.enabled"
+    },
+    "PASEO_SERVICE_PROXY_LISTEN": {
+      "kind": "daemon",
+      "key": "daemon.serviceProxy.listen"
+    },
+    "PASEO_SERVICE_PROXY_PUBLIC_BASE_URL": {
+      "kind": "daemon",
+      "key": "daemon.serviceProxy.publicBaseUrl"
+    },
+    "PASEO_SHELL_ENV_TIMEOUT_MS": {
+      "kind": "override",
+      "note": "Desktop app: how long to wait for the login shell's environment (default 30000 ms)."
+    },
+    "PASEO_SKIP_DEV_SERVER_BUILD": {
+      "kind": "dev"
+    },
+    "PASEO_SKIP_IOS_NATIVE_CACHE": {
+      "kind": "dev"
+    },
+    "PASEO_SOURCE_CHECKOUT_PATH": {
+      "kind": "dev"
+    },
+    "PASEO_SUPERVISED": {
+      "kind": "internal",
+      "note": "Set by the supervisor or the desktop app."
+    },
+    "PASEO_TERMINAL_ACTIVITY_URL": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_TERMINAL_ID": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_TEST_APP_NAME": {
+      "kind": "test"
+    },
+    "PASEO_TRACE_DESKTOP": {
+      "kind": "dev"
+    },
+    "PASEO_TREE": {
+      "kind": "dev"
+    },
+    "PASEO_TRUSTED_PROXIES": {
+      "kind": "daemon",
+      "key": "daemon.trustedProxies"
+    },
+    "PASEO_URL": {
+      "kind": "override",
+      "note": "The daemon the paseo CLI talks to."
+    },
+    "PASEO_VOICE_E2E_TIMEOUT_MS": {
+      "kind": "dev"
+    },
+    "PASEO_VOICE_LANGUAGE": {
+      "kind": "daemon",
+      "key": "features.voiceMode.stt.language"
+    },
+    "PASEO_VOICE_LLM_PROVIDER": {
+      "kind": "daemon",
+      "key": "features.voiceMode.llm.provider"
+    },
+    "PASEO_VOICE_LOCAL_STT_MODEL": {
+      "kind": "daemon",
+      "key": "features.voiceMode.stt.model"
+    },
+    "PASEO_VOICE_LOCAL_TTS_MODEL": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.model"
+    },
+    "PASEO_VOICE_LOCAL_TTS_SPEAKER_ID": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.speakerId"
+    },
+    "PASEO_VOICE_LOCAL_TTS_SPEED": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.speed"
+    },
+    "PASEO_VOICE_MODE_ENABLED": {
+      "kind": "daemon",
+      "key": "features.voiceMode.enabled"
+    },
+    "PASEO_VOICE_STT_PROVIDER": {
+      "kind": "daemon",
+      "key": "features.voiceMode.stt.provider"
+    },
+    "PASEO_VOICE_TTS_PROVIDER": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.provider"
+    },
+    "PASEO_VOICE_TURN_DETECTION_PROVIDER": {
+      "kind": "daemon",
+      "key": "features.voiceMode.turnDetection.provider"
+    },
+    "PASEO_WATCH_BENCH_MODE": {
+      "kind": "dev"
+    },
+    "PASEO_WEB_PLATFORM": {
+      "kind": "build"
+    },
+    "PASEO_WEB_UI_DIST_DIR": {
+      "kind": "daemon",
+      "key": "features.webUi.distDir"
+    },
+    "PASEO_WEB_UI_ENABLED": {
+      "kind": "daemon",
+      "key": "features.webUi.enabled"
+    },
+    "PASEO_WEB_UI_MAX_WORKERS": {
+      "kind": "dev"
+    },
+    "PASEO_WIDGET_BUNDLE_ID": {
+      "kind": "build"
+    },
+    "PASEO_WORKSPACE_ID": {
+      "kind": "internal",
+      "note": "Set by the daemon in agent and terminal processes."
+    },
+    "PASEO_WORKTREE_PATH": {
+      "kind": "dev"
+    },
+    "PATH": {
+      "kind": "external"
+    },
+    "PATHEXT": {
+      "kind": "external"
+    },
+    "PI_CODING_AGENT_DIR": {
+      "kind": "internal",
+      "note": "pi's folder; set from engines.pi.dir."
+    },
+    "PI_CODING_AGENT_SESSION_DIR": {
+      "kind": "external"
+    },
+    "PI_COMMAND": {
+      "kind": "override",
+      "note": "The pi command the daemon itself runs (Paseo). Bots: engines.pi.bin."
+    },
+    "PI_REAL_TEST_MODEL": {
+      "kind": "test"
+    },
+    "PI_WORKER_COMPACT_AT": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "PORT": {
+      "kind": "dev"
+    },
+    "PRUNE_VERBOSE": {
+      "kind": "dev"
+    },
+    "RESTART_GUARD_FIXTURE": {
+      "kind": "test"
+    },
+    "SHELL": {
+      "kind": "external"
+    },
+    "SSH_CONNECTION": {
+      "kind": "external"
+    },
+    "SSH_TTY": {
+      "kind": "external"
+    },
+    "STT_CONFIDENCE_THRESHOLD": {
+      "kind": "daemon",
+      "key": "features.dictation.stt.confidenceThreshold"
+    },
+    "STT_MODEL": {
+      "kind": "daemon",
+      "key": "features.dictation.stt.model"
+    },
+    "TERM": {
+      "kind": "external"
+    },
+    "TTS_DEBUG_AUDIO_DIR": {
+      "kind": "dev"
+    },
+    "TTS_MODEL": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.model"
+    },
+    "TTS_VOICE": {
+      "kind": "daemon",
+      "key": "features.voiceMode.tts.voice"
+    },
+    "USER": {
+      "kind": "external"
+    },
+    "VITEST": {
+      "kind": "external"
+    },
+    "WAYLAND_DISPLAY": {
+      "kind": "external"
+    },
+    "WORKER_ENGINE": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "WORKER_MODEL": {
+      "kind": "override",
+      "note": "Worker defaults for one run (bot-worker)."
+    },
+    "WSL_DISTRO_NAME": {
+      "kind": "external"
+    },
+    "XDG_CONFIG_HOME": {
+      "kind": "external"
+    },
+    "XDG_RUNTIME_DIR": {
+      "kind": "external"
+    },
+    "XDG_STATE_HOME": {
+      "kind": "external"
+    }
+  }
+}

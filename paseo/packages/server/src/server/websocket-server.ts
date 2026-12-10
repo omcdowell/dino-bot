@@ -1,3 +1,4 @@
+import { uploadAcksEnabled } from "./file-upload/index.js";
 import { stat } from "node:fs/promises";
 import type { CreationSnapshot } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
@@ -84,6 +85,7 @@ import { snapshotGitCommandRuntimeMetrics } from "../utils/run-git-command.js";
 import { createPluginClientId, isPluginClientId } from "./plugins/plugin-session-identity.js";
 import type { WorkspaceAutoName } from "./workspace-auto-name.js";
 import { deriveProjectSlug } from "./workspace-git-metadata.js";
+import { Notifier } from "./notifier/notifier.js";
 import {
   createPushNotifications,
   type PushNotifications,
@@ -130,11 +132,13 @@ import {
 } from "./lifecycle-reasons.js";
 import { CLIENT_CAPS, decodeCompactCapabilities } from "@getpaseo/protocol/client-capabilities";
 import {
+  REVOKED_DEVICES_FILE_NAME,
   SESSION_TOKEN_FILE_NAME,
   SessionTokenStore,
   type SessionTokenBinding,
 } from "./session-tokens.js";
 import { PairingTicketVerifier } from "./pairing-tickets.js";
+import { secretFilePath } from "./secret-files.js";
 
 import {
   readUpgradeCarrier,
@@ -161,6 +165,7 @@ import {
 import { OWNER_PERMISSIONS, type DaemonPermission } from "./authorization/index.js";
 import type { WorkspaceLabelService } from "./workspace-labels/index.js";
 import { MAX_WS_FRAME_BYTES } from "@getpaseo/protocol/ws-frame-limit";
+import { checkOutboundContract } from "./outbound-contract.js";
 import {
   APPLICATION_SOCKET_LEASE_CHECK_INTERVAL_MS,
   ApplicationSocketLease,
@@ -580,6 +585,8 @@ interface ClosePhysicalSocketParams {
 }
 
 const SLOW_REQUEST_THRESHOLD_MS = 500;
+/** G8: a binary frame flushes queued JSON through this lane only (its stream's replies sit in 0–1). */
+const BINARY_ORDER_LANE = 1;
 const EXTERNAL_SESSION_DISCONNECT_GRACE_MS = 90_000;
 const HELLO_TIMEOUT_MS = 15_000;
 const WS_CLOSE_HELLO_TIMEOUT = 4001;
@@ -694,6 +701,8 @@ export class VoiceAssistantWebSocketServer {
   private readonly daemonConfigStore: DaemonConfigStore;
   private readonly pushNotifications: PushNotifications;
   private readonly pushNotificationSender: PushNotificationSender;
+  /** The daemon's one notifier (notifier/notifier.ts); plugins reach it through the plugin host. */
+  readonly notifier: Notifier;
   private readonly mcpBaseUrl: string | null;
   private speech!: SpeechService | null;
   private terminalManager!: TerminalManager | null;
@@ -847,7 +856,8 @@ export class VoiceAssistantWebSocketServer {
     this.passwordHash = auth?.password;
     this.sessionTokens = new SessionTokenStore({
       getPasswordHash: () => this.passwordHash,
-      persistPath: join(paseoHome, SESSION_TOKEN_FILE_NAME),
+      persistPath: secretFilePath(paseoHome, SESSION_TOKEN_FILE_NAME),
+      revocationsPath: secretFilePath(paseoHome, REVOKED_DEVICES_FILE_NAME),
       onPersistError: (err, action) =>
         this.logger.warn({ err, action }, "session_tokens.persist_failed"),
     });
@@ -898,9 +908,28 @@ export class VoiceAssistantWebSocketServer {
     const pushLogger = this.logger.child({ module: "push" });
     this.pushNotifications = createPushNotifications({
       logger: pushLogger,
-      filePath: join(paseoHome, "push-tokens.json"),
+      filePath: secretFilePath(paseoHome, "push-tokens.json"),
     });
     this.pushNotificationSender = pushNotificationSender ?? this.pushNotifications;
+    this.notifier = new Notifier({ logger: this.logger });
+    this.notifier.addTransport({
+      id: "expo",
+      // An injected sender (tests) holds its own devices: count it as one.
+      devices: () =>
+        this.pushNotificationSender === this.pushNotifications
+          ? this.pushNotifications.activeTokenCount()
+          : 1,
+      deliver: async (notification) => {
+        await this.pushNotificationSender.send({
+          title: notification.title,
+          body: notification.body,
+          data: notification.data,
+        });
+        return this.pushNotificationSender === this.pushNotifications
+          ? this.pushNotifications.activeTokenCount()
+          : 1;
+      },
+    });
 
     this.agentManager.setAgentAttentionCallback((params) => {
       void this.broadcastAgentAttention(params).catch((err) => {
@@ -992,8 +1021,15 @@ export class VoiceAssistantWebSocketServer {
         },
         ...(Number.isFinite(lowWater) && lowWater > 0 ? { lowWaterBytes: lowWater } : {}),
         ...(Number.isFinite(lingerMs) && lingerMs >= 0 ? { lingerMs } : {}),
+        constrained: () => this.linkConstrained(ws),
       }),
     );
+  }
+
+  /** R11: constrained mode (P0–P3 first) while the client says so; PASEO_CONSTRAINED_LANES=0 is off. */
+  private linkConstrained(ws: WebSocketLike): boolean {
+    if (process.env.PASEO_CONSTRAINED_LANES === "0") return false;
+    return this.sessions.get(ws)?.session.getClientActivity(ws)?.linkConstrained === true;
   }
 
   private laneContextFor(
@@ -1638,6 +1674,7 @@ export class VoiceAssistantWebSocketServer {
       return;
     }
 
+    checkOutboundContract(message);
     let sharedPayload: string | null = null;
     const serialize = (ws: WebSocketLike): string => {
       const compact = this.compactV2Sockets.get(ws);
@@ -1683,6 +1720,21 @@ export class VoiceAssistantWebSocketServer {
    * fetch_agent_timeline_request sent right after the hello, so the page follows server_info in the
    * same flight instead of one round trip later, ahead of the directory the client asks for next.
    */
+  /**
+   * sync_cursors (R9): resume{cursors} from the hello, answered right after server_info with no
+   * extra round trip (sync.heads, and a fetch_agent_timeline_response per chat cursor).
+   */
+  private answerHelloResume(
+    ws: WebSocketLike,
+    connection: SessionConnection,
+    hello: WSHelloMessage,
+  ): void {
+    if (!hello.rs) return;
+    void connection.session.resumeSync(hello.rs, ws).catch((error: unknown) => {
+      connection.connectionLogger.warn({ err: error }, "hello_resume_failed");
+    });
+  }
+
   private answerHelloPriorityChat(
     ws: WebSocketLike,
     connection: SessionConnection,
@@ -1773,8 +1825,9 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private sendBinaryToClient(ws: WebSocketLike, frame: Uint8Array, reportRejection = true): void {
-    // priority_sync: a binary frame (terminal, file) must not overtake JSON queued before it.
-    this.priorityQueues.get(ws)?.flushAll();
+    // priority_sync: a binary frame (terminal, file) must not overtake JSON of its own stream,
+    // which sits in lanes 0–1 (G8: flushing every lane dumped history pages onto the link).
+    this.priorityQueues.get(ws)?.flushThrough(BINARY_ORDER_LANE);
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
       if (reportRejection)
@@ -1787,7 +1840,7 @@ export class VoiceAssistantWebSocketServer {
   }
 
   private async sendBinaryToClientAndWait(ws: WebSocketLike, frame: Uint8Array): Promise<void> {
-    this.priorityQueues.get(ws)?.flushAll();
+    this.priorityQueues.get(ws)?.flushThrough(BINARY_ORDER_LANE);
     if (!this.sessions.get(ws)?.session.delivery.permitsBinary(ws, frame)) {
       this.incrementRuntimeCounter("applicationBinaryRejected");
       this.logger.warn({ bytes: frame.byteLength }, "ws_application_binary_delivery_denied");
@@ -2257,6 +2310,7 @@ export class VoiceAssistantWebSocketServer {
     this.sendSessionToken(ws, pending, admitted, connection.lifecycle);
     this.sendToClient(ws, this.createServerInfoMessage(connection.session));
     this.answerHelloPriorityChat(ws, connection, message);
+    this.answerHelloResume(ws, connection, message);
     connection.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -2528,6 +2582,7 @@ export class VoiceAssistantWebSocketServer {
       this.sendSessionToken(ws, pending, pending.admission, existing.lifecycle);
     this.sendToClient(ws, this.createServerInfoMessage(existing.session));
     this.answerHelloPriorityChat(ws, existing, message);
+    this.answerHelloResume(ws, existing, message);
     pending.connectionLogger.info(
       {
         ...toConnectionLogFields(pending.identity),
@@ -2566,6 +2621,9 @@ export class VoiceAssistantWebSocketServer {
         // slimDirectory (B3): fetch_agents/fetch_workspaces accept `slim`. Only priority_sync apps
         // read it, so older apps (builds 3/7) keep byte-identical server_info.
         ...(session.supports(CLIENT_CAPS.prioritySync) ? { slimDirectory: true } : {}),
+        // sync_cursors (R9): only clients that advertise it see the flag (older apps keep
+        // byte-identical server_info). PASEO_SYNC_CURSORS=0 turns it off.
+        ...(session.syncCursorsEnabled() ? { syncCursors: true } : {}),
         // COMPAT(workspaceLabels): added in v0.5.0, remove after 2027-08-14.
         ...(this.workspaceLabelService ? { workspaceLabels: true } : {}),
         // COMPAT(workspaceSetupRun): added in v0.7.3, remove gate after 2027-09-02.
@@ -2722,6 +2780,8 @@ export class VoiceAssistantWebSocketServer {
         chatImages: true,
         // COMPAT(imageUploads): added in v0.11.3, remove gate after 2027-05-20.
         imageUploads: true,
+        // R11: acknowledged upload window with offset resume; PASEO_UPLOAD_ACKS=0 is the rollback.
+        uploadAcks: uploadAcksEnabled(),
         agentMessageProvenance: true,
         // COMPAT(stableProjectIdentity): added in v0.1.109, remove gate after 2027-01-15.
         stableProjectIdentity: true,
@@ -3457,9 +3517,18 @@ export class VoiceAssistantWebSocketServer {
     });
 
     if (plan.shouldPush) {
-      void this.pushNotificationSender.send(notification).catch((err) => {
-        this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
-      });
+      void this.notifier
+        .notify({
+          source: "daemon",
+          sender: params.agentId,
+          urgency: "attention",
+          title: notification.title,
+          body: notification.body,
+          data: { ...notification.data },
+        })
+        .catch((err) => {
+          this.logger.warn({ err, agentId: params.agentId }, "Failed to send push notification");
+        });
     }
 
     for (const { ws } of clientEntries) {
@@ -3586,8 +3655,11 @@ export class VoiceAssistantWebSocketServer {
     const body = params.terminalName;
 
     if (plan.shouldPush) {
-      void this.pushNotificationSender
-        .send({
+      void this.notifier
+        .notify({
+          source: "daemon",
+          sender: params.terminalId,
+          urgency: "attention",
           title,
           body,
           data: {

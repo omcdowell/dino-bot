@@ -136,5 +136,5 @@ function readJsonFile(filePath: string): unknown {
 }
 
 function getProviderBinary(_provider: RealProvider): string {
-  return process.env.PI_COMMAND ?? process.env.PI_ACP_PI_COMMAND ?? "pi";
+  return process.env.PI_COMMAND ?? "pi";
 }

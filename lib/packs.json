@@ -1,0 +1,25 @@
+{
+  "_note": "Packs: parts of the app folder shipped as their own release file (<id>-<os>-<arch>-pack-<name>.tar.zst) and fetched when first needed (lib/packs.mjs). Paths are relative to the app folder; a trailing * matches by prefix. build/build-tarball.sh moves each pack's paths out of the core tarball unless build/sources.json corePacks (or CORE_PACKS) keeps it in core. The core tarball's MANIFEST.json lists each pack's file and sha256, so the core signature covers every pack.",
+  "packs": {
+    "pi": {
+      "label": "pi engine",
+      "paths": ["pi", "pi-packages", "tools", "node/lib/node_modules/npm"],
+      "why": "pi bots, pi sign-ins and herdr workers (pi, its packages, rg/fd, and the npm pi uses for provider plugins)"
+    },
+    "compiler": {
+      "label": "plugin compiler",
+      "paths": ["daemon/node_modules/typescript", "daemon/node_modules/esbuild", "daemon/node_modules/@esbuild"],
+      "why": "plugins you write yourself (the bundled bots plugin ships prebuilt)"
+    },
+    "voice": {
+      "label": "voice",
+      "paths": ["daemon/node_modules/sherpa-onnx-node", "daemon/node_modules/sherpa-onnx-*"],
+      "why": "dictation and spoken replies on this computer"
+    },
+    "image": {
+      "label": "HEIC photos",
+      "paths": ["daemon/node_modules/heic-decode", "daemon/node_modules/libheif-js"],
+      "why": "thumbnails of iPhone HEIC photos"
+    }
+  }
+}

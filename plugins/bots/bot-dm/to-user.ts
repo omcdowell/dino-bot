@@ -104,7 +104,7 @@ function refusalFor(outcome: Exclude<PushOutcome, { kind: "sent" } | { kind: "fa
     case "no_device":
       return {
         code: "no_device",
-        reason: "no phone is registered for pushes yet (paseo-apns has no device token)",
+        reason: "no phone is registered for pushes yet (paseo-apns has no APNs device token and no Expo push token)",
         advice: `Nothing was pushed. Leave it in your chat; ${userName()}'s phone registers when they open the Paseo app.`,
       };
     case "unavailable":
@@ -204,15 +204,18 @@ export async function sendToUser(input: ToUserInput): Promise<ToUserResult> {
   if (input.dryRun) {
     if (rule) return refuse(rule, false, true);
     const st = await input.push.status(limitKey ?? from);
+    // Same order as the add-on's /notify: it sends to raw-APNs devices and Expo tokens together,
+    // and refuses (not_configured / no_device) only when there are none of either.
+    const targets = st.reachable ? st.devices + st.expoDevices : 0;
     const predicted: Exclude<PushOutcome, { kind: "sent" } | { kind: "failed" }> | null = !st.reachable
       ? { kind: "unavailable", message: st.message }
-      : !st.configured
-        ? { kind: "unavailable", message: "the paseo-apns add-on is running but not configured (no config.json)" }
-        : st.devices === 0
+      : targets === 0
+        ? st.configured
           ? { kind: "no_device", message: "" }
-          : st.nextSlotAt && Date.parse(st.nextSlotAt) > now.getTime()
-            ? { kind: "rate_limited", retryAt: st.nextSlotAt, retryInSeconds: 0, message: "" }
-            : null;
+          : { kind: "unavailable", message: "the paseo-apns add-on is running but not configured (no config.json)" }
+        : st.nextSlotAt && Date.parse(st.nextSlotAt) > now.getTime()
+          ? { kind: "rate_limited", retryAt: st.nextSlotAt, retryInSeconds: 0, message: "" }
+          : null;
     if (predicted) return refuse(refusalFor(predicted, now, who), false, true);
     const output = { ok: true, dryRun: true, ...base, thread: id, push: request };
     input.out(JSON.stringify(output));

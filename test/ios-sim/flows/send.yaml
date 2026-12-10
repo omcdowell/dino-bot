@@ -1,0 +1,6 @@
+# Tap the send button for what is already in the composer (a restored draft).
+appId: ${APP_ID}
+---
+- tapOn:
+    text: "Send message|Send and steer|Queue message"
+- hideKeyboard

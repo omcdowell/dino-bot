@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { validateWSOutboundMessage as validateAot } from "../../src/validation/ws-outbound.js";
+import { validateWSOutboundMessage as validateEnvelope } from "../../src/validation/ws-outbound.js";
 import { validateWSOutboundMessage as validateNode } from "../../src/validation/ws-outbound-node.js";
 
 const protocolRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -51,14 +51,18 @@ const envelopes: Array<[string, unknown]> = [
 ];
 
 describe("Node WS outbound validator", () => {
-  it.each(envelopes)("agrees with the AOT validator: %s", (_name, envelope) => {
-    const aot = validateAot(structuredClone(envelope));
-    const node = validateNode(structuredClone(envelope));
-    expect(node.success).toBe(aot.success);
-    if (aot.success && node.success) expect(node.data).toEqual(aot.data);
-  });
+  it.each(envelopes)(
+    "gives the same message as the phone's envelope check: %s",
+    (name, envelope) => {
+      const phone = validateEnvelope(structuredClone(envelope));
+      const node = validateNode(structuredClone(envelope));
+      // The phone checks the envelope only, so it accepts at least what the full parse accepts.
+      if (node.success) expect(phone).toEqual(node);
+      if (name === "corrupted session payload") expect(node.success).toBe(false);
+    },
+  );
 
-  it("is what Node resolves for the package subpath; other runtimes keep the AOT build", () => {
+  it("is what Node resolves for the package subpath; other runtimes keep the envelope check", () => {
     const manifest = JSON.parse(readFileSync(resolve(protocolRoot, "package.json"), "utf8"));
     const entry = manifest.exports["./validation/ws-outbound"];
     expect(Object.keys(entry)).toEqual(["types", "node", "default"]);

@@ -148,6 +148,13 @@ export class FakeConn {
         this.agent.prompts.push({ sessionId: String(p.sessionId), blocks });
         const texts = blocks.filter((b) => b.type === "text");
         this.agent.received.push(texts.at(-1)?.text ?? "");
+        // As agy: a prompt to a session whose prompt runs steers that turn. The earlier prompt is answered at once
+        // (end_turn) and the turn goes on under this one.
+        const was = this.agent.current;
+        if (was && was.conn === this && was.sessionId === p.sessionId && was.promptId !== null) {
+          this.agent.superseded.push(was.promptId);
+          this.write({ jsonrpc: "2.0", id: was.promptId, result: { stopReason: "end_turn" } });
+        }
         this.agent.current = { conn: this, sessionId: String(p.sessionId), promptId: msg.id! };
         return;
       }
@@ -179,6 +186,8 @@ export class FakeAgent {
   readonly closedSessions: string[] = [];
   readonly log: string[] = [];
   readonly marks: string[] = [];
+  /** The prompts a later prompt to the same session steered (answered end_turn at once). */
+  readonly superseded: number[] = [];
   sessionCount = 0;
   deaf = false;
   current: { conn: FakeConn; sessionId: string; promptId: number | null } | null = null;
@@ -249,11 +258,11 @@ export class FakeAgent {
     this.toolEnd(id, result);
   }
   /** The prompt ends (end_turn, or `stopReason`); a turn the agent started by itself just goes quiet after a usage update. */
-  async finish(stopReason = "end_turn") {
+  async finish(stopReason = "end_turn", usage: Record<string, number> = { inputTokens: 100, outputTokens: 20, cachedReadTokens: 60, cachedWriteTokens: 5, totalTokens: 185 }) {
     const c = this.cur();
     c.conn.update(c.sessionId, { sessionUpdate: "usage_update", used: 1200, size: 200000 });
     if (c.promptId !== null) {
-      c.conn.write({ jsonrpc: "2.0", id: c.promptId, result: { stopReason, usage: { inputTokens: 100, outputTokens: 20, cachedReadTokens: 60, cachedWriteTokens: 5, totalTokens: 185 } } });
+      c.conn.write({ jsonrpc: "2.0", id: c.promptId, result: { stopReason, usage } });
       c.promptId = null;
     }
   }
@@ -311,7 +320,7 @@ export function waitingSend(session: AcpEngineSession, agent: FakeAgent, deliver
     caps: session.caps,
     async send(message: EngineMessage): Promise<EngineAccepted> {
       const r = await session.send(message);
-      if (r.accepted === "turn" && !delivered.has(message.id)) {
+      if ((r.accepted === "turn" || r.accepted === "into-turn") && !delivered.has(message.id)) {
         delivered.add(message.id);
         const k = counter.turns++;
         await until(() => agent.prompts.length > k, "the agent holding the message");
@@ -322,6 +331,7 @@ export function waitingSend(session: AcpEngineSession, agent: FakeAgent, deliver
     permission: (id, answer) => session.permission!(id, answer),
     configure: (c) => session.configure!(c),
     on: (l) => session.on(l),
+    park: () => session.park(),
     close: () => session.close(),
   };
 }
@@ -353,6 +363,7 @@ export async function acpBench(cleanup: Array<() => Promise<unknown>>, extra: Pa
       notice: (t: string) => agent.notice(t),
       deaf: () => void (agent.deaf = true),
       ask: (tool: string, input: Record<string, unknown>) => agent.ask(tool, input),
+      images: () => agent.prompts.flatMap((p) => p.blocks.flatMap((b) => (b.type === "image" ? [{ data: String((b as { data?: unknown }).data), mimeType: String((b as { mimeType?: unknown }).mimeType) }] : []))),
     },
     async reopen() {
       await raw.close();

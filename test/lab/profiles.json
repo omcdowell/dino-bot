@@ -1,0 +1,7 @@
+{
+  "$comment": "netem per direction, applied to both the daemon's and the client's veth, so RTT = 2 x delay and loss applies each way. See README.md.",
+  "lan": { "netem": "delay 2500us", "rttMs": 5 },
+  "mobile": { "netem": "delay 132500us loss 1%", "rttMs": 265 },
+  "bad3g": { "netem": "delay 150ms loss 5% rate 750kbit", "rttMs": 300 },
+  "loss5": { "netem": "delay 132500us loss 5%", "rttMs": 265 }
+}

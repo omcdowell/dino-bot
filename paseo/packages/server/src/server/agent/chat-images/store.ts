@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { Worker } from "node:worker_threads";
+import { hasPackage, ensurePack } from "../../packs.js";
 
 import type { AgentTimelineImage } from "../agent-sdk-types.js";
 import { readImageHeader, type ImageHeader } from "./image-header.js";
@@ -330,15 +331,19 @@ export class ChatImageStore {
     header: ImageHeader,
     outputs: WorkerOutput[],
   ): Promise<WorkerResult[]> {
-    const run = this.queue.then(() =>
-      runImageWorker({
+    const run = this.queue.then(async () => {
+      // HEIC decoding (libheif) is the image pack: fetched with the first HEIC photo.
+      if (header.format === "heic") {
+        await ensurePack("image", { present: () => hasPackage("heic-decode") });
+      }
+      return runImageWorker({
         path: source,
         format: header.format,
         orientation: header.orientation,
         maxPixels: THUMBNAIL_MAX_PIXELS,
         outputs,
-      }),
-    );
+      });
+    });
     this.queue = run.catch(() => undefined);
     return run;
   }

@@ -1,10 +1,23 @@
 {
-  "mode": "cosign",
+  "mode": "sigstore",
   "repo": "omcdowell/dino-bot",
   "workflow": ".github/workflows/release.yml",
   "tagPattern": "v[0-9]",
   "issuer": "https://token.actions.githubusercontent.com",
   "bundleSuffix": ".sigstore.json",
+  "verifier": {
+    "nodeVersion": "24.21.0",
+    "nodeSha256": {
+      "darwin-arm64": "e4b5a3af0e05c75de2eae013904145f40fe7fc2a6e6f17510128bf45cca4e79b",
+      "darwin-x64": "7abcf39bd37ab251015337ff75304d7555f0d8e88c6e0fbf04bce8ce34636f49",
+      "linux-arm64": "0f8949d1028f6d61506b2d5bc57e7e6fe893d7b1997509b7847294fc9c616584",
+      "linux-x64": "7fde7b8afa198da66257f42ee2001d874c7355631e6d1579a5fb5ef1f246df4c"
+    },
+    "files": [
+      "installer/lib/sigstore-verify.mjs",
+      "installer/lib/vendor/sigstore.mjs"
+    ]
+  },
   "cosign": {
     "version": "v3.1.4",
     "sha256": {
@@ -14,5 +27,5 @@
       "linux-x64": "424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa"
     }
   },
-  "_note": "THE one place for release signing (27 Oct: keyless signing in GitHub Actions). mode: 'cosign' = every tarball must carry <tarball>.sigstore.json, a keyless Sigstore bundle made by `workflow` in `repo` for a tag matching `tagPattern` (certificate issuer `issuer`), checked with cosign before anything is unpacked; no bundle or a bad one = nothing installed/changed. 'off' = checksum only (do not ship with 'off'). DINOBOT_ALLOW_UNSIGNED=1 skips the signature for local dev builds (checksum still required). cosign: the verifier, pinned (version + sha256 of sigstore/cosign's release binary per platform), cached in ~/.<id>/tools/cosign; a cosign v3+ already on PATH is used instead. install.sh carries stamped copies (build/stamp-signing.mjs); test/signing.test.mjs fails on drift. repo must equal lib/product.json releaseRepo where that exists."
+  "_note": "THE one place for release signing. mode: 'sigstore' (R3b, Dec 2026, the default) = every release file must carry <file>.sigstore.json, the keyless Sigstore bundle made by `workflow` in `repo` for a tag matching `tagPattern` (OIDC issuer `issuer`; certificate SAN, issuer and workflow-repository extension all checked), verified with Sigstore's JavaScript library (lib/sigstore-verify.mjs over the pinned lib/vendor/sigstore.mjs, build/vendor-sigstore.sh) before anything is unpacked; trust data over TUF cached in ~/.<id>/tools/sigstore-js; offline = refused. install.sh runs that verifier from the downloaded tarball only after checking node/bin/node against verifier.nodeSha256 (the nodejs.org binary of verifier.nodeVersion, which must equal build/sources.json node; the release job checks every tarball's node against it) and verifier.files against the sha256s stamped into install.sh. 'cosign' = the same bundle checked with the pinned cosign (version + sha256 per platform, cached in ~/.<id>/tools/cosign; a cosign v3+ on PATH is used instead), only with --verify=cosign (DINOBOT_VERIFY=cosign), kept for one release. 'off' = checksum only (do not ship with 'off'). DINOBOT_ALLOW_UNSIGNED=1 skips the signature for local dev builds (checksum still required). No secret signs a release: CI signs keyless with GitHub's OIDC token. install.sh carries stamped copies (build/stamp-signing.mjs); test/signing.test.mjs fails on drift. repo must equal lib/product.json releaseRepo where that exists."
 }

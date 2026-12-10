@@ -1,0 +1,32 @@
+# Pair the freshly installed app with the layer's daemon through the link proxy (loopback, so the
+# own flavour allows a direct loopback socket without a daemon key; the public flavour pairs
+# through Tailscale only). Run with -e PORT=<proxy port>.
+appId: ${APP_ID}
+---
+- launchApp:
+    clearState: true
+- extendedWaitUntil:
+    visible:
+      id: "welcome-screen"
+    timeout: 60000
+- tapOn:
+    id: "welcome-direct-connection"
+- extendedWaitUntil:
+    visible:
+      id: "add-host-modal"
+    timeout: 10000
+- tapOn:
+    id: "direct-host-input"
+- eraseText
+- inputText: "127.0.0.1"
+- tapOn:
+    id: "direct-port-input"
+- eraseText
+- inputText: ${PORT}
+- tapOn:
+    id: "direct-host-submit"
+- extendedWaitUntil:
+    notVisible:
+      id: "welcome-screen"
+    timeout: 60000
+- waitForAnimationToEnd

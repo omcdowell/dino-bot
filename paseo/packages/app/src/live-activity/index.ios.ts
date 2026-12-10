@@ -3,8 +3,11 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import Constants from "expo-constants";
 import { requireOptionalNativeModule } from "expo-modules-core";
 import { AppState } from "react-native";
-import { Skia } from "@shopify/react-native-skia";
-import * as LucideIcons from "lucide-react-native";
+// Only the JSI API: the package root also brings Skia's React renderer and react-reconciler, about
+// 0.35 MB of phone bundle this file never uses (R6). NativeSetup installs the global API.
+import "@shopify/react-native-skia/lib/module/skia/NativeSetup";
+import { Skia } from "@shopify/react-native-skia/lib/module/skia/Skia";
+import { lucideNodeByName } from "@/on-demand/lucide";
 import { ICON_INDEX_KEY, loadIconNames, syncBotIcons, type IconNative } from "./icons";
 import {
   readIconStatus,
@@ -17,24 +20,6 @@ import { tileSvg, type LucideNode } from "./tile";
 import { pluginAvailable } from "@/plugins/plugin-available";
 
 const ICON_PX = 96;
-
-/**
- * The icon's drawing (Lucide's [tag, attrs] list). lucide-react-native keeps it inside each icon
- * component (forwardRef around <Icon icon={data} />), so render the component once and read the prop.
- */
-function lucideNode(name: string): LucideNode | null {
-  const candidate = Reflect.get(LucideIcons, name) as { render?: unknown } | undefined;
-  if (!candidate || typeof candidate.render !== "function") return null;
-  try {
-    const element = (candidate.render as (props: object, ref: null) => unknown)({}, null) as {
-      props?: { icon?: { node?: unknown } };
-    } | null;
-    const node = element?.props?.icon?.node;
-    return Array.isArray(node) ? (node as LucideNode) : null;
-  } catch {
-    return null;
-  }
-}
 
 /** SVG markup as a 96 px base64 PNG, drawn with Skia on the CPU; null when Skia cannot draw it. */
 function rasterize(svgText: string | null): string | null {
@@ -49,7 +34,7 @@ function rasterize(svgText: string | null): string | null {
 
 /** The bot's Lucide icon on its tile (tile.ts), as base64 PNG. */
 async function renderLucide(name: string): Promise<string | null> {
-  const node = lucideNode(name);
+  const node = (await lucideNodeByName(name).catch(() => null)) as LucideNode | null;
   return rasterize(node ? tileSvg(node, ICON_PX) : null);
 }
 

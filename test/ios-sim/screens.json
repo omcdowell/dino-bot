@@ -1,0 +1,7 @@
+{
+  "$comment": "Screenshot comparison settings. Masks are rectangles in fractions of the screen ({x,y,w,h}, 0..1) left out of the comparison: '*' for every screen, or per screen name. The status bar is fixed by simctl status_bar override, so it is compared too.",
+  "defaults": { "threshold": 32, "maxDiffRatio": 0.004 },
+  "masks": {
+    "*": []
+  }
+}

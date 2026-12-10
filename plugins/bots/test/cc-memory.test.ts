@@ -1,8 +1,9 @@
 // A Claude Code bot's memory as a pi bot's (pi-optchat): every turn is logged, stopped and failed ones too.
 import { strict as assert } from "node:assert";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { execFileSync } from "node:child_process";
 import { after, describe, it } from "node:test";
 import { CcEngine, CcHost } from "../server/cc/engine";
@@ -217,5 +218,52 @@ describe("L9: the profile's Tool digest setting, as pi-optchat's RunLog", () => 
       { kind: "tool", text: 'Bash {"command":"ls"}', name: "Bash", input: { command: "ls" }, call: "t1" },
       { kind: "echo", text: "Bash: a b", name: "Bash", call: "t1", result: "a b", isError: false },
     ]);
+  });
+});
+
+describe("a resumed session (SDK runtime, DINOBOT_CC_RESUMED): the last compaction's hand-back is not logged again", () => {
+  let fresh = 0;
+  after(() => rmSync(".test-tmp-cc-memory", { recursive: true, force: true }));
+  // A new Claude Code process: a fresh copy of the view mod, its first compaction.
+  async function firstCompaction(resumed: boolean, messages: object[]) {
+    const dir = join(".test-tmp-cc-memory", `view-${process.pid}-${++fresh}`);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "register.mjs"), readFileSync("claude-code/view/hooks/register.js", "utf8"));
+    const mod = await import(pathToFileURL(join(process.cwd(), dir, "register.mjs")).href);
+    const hooks = new Map<string, Function>();
+    mod.register((event: string, fn: Function) => hooks.set(event, fn));
+    let appended: any;
+    const env: Record<string, string> = { OPTCHAT_ENGINE_FILE: "/engine.json", DINOBOT_CC_RESUMED: resumed ? "1" : "" };
+    const $ = {
+      env: { get: async (k: string) => env[k] ?? "" },
+      fs: { read: async () => JSON.stringify({ url: "http://engine/b/kit", token: "t" }), write: async () => {} },
+      http: {
+        fetch: async (url: string, init: { method: string; body?: string }) => {
+          if (url.endsWith("/append")) appended = JSON.parse(init.body!);
+          return { status: 200, text: JSON.stringify(url.includes("/view") ? { view: "<chat>v2</chat>", bytes: 1, total: 1 } : { ids: [] }) };
+        },
+      },
+      ui: { log: () => {} },
+    };
+    await hooks.get("session.compact")!($, { trigger: "manual", messages }, async (x: unknown) => x);
+    return appended.messages.map((m: { kind: string; text: string }) => `${m.kind}: ${m.text}`);
+  }
+  const turn = [
+    { role: "user", text: "what did I ask?", handle: "n1" },
+    { role: "assistant", text: "pong, twice", handle: "n2" },
+  ];
+  it("the view with the previous exchange (two messages) is skipped", async () => {
+    const handBack = [
+      { role: "user", text: "<chat>v1</chat>\n\nsay pong" },
+      { role: "assistant", text: "pong" },
+    ];
+    assert.deepEqual(await firstCompaction(true, [...handBack, ...turn]), ["user: what did I ask?", "talk: pong, twice"]);
+  });
+  it("the view alone (one message) is skipped", async () => {
+    assert.deepEqual(await firstCompaction(true, [{ role: "user", text: "<chat>v1</chat>" }, ...turn]), ["user: what did I ask?", "talk: pong, twice"]);
+  });
+  it("a new session's first prompt, with the view in front of it, is still logged", async () => {
+    const first = [{ role: "user", text: "<chat>v1</chat>\n\nwhat did I ask?", handle: "n1" }, turn[1]];
+    assert.deepEqual(await firstCompaction(false, first), ["user: what did I ask?", "talk: pong, twice"]);
   });
 });

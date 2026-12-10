@@ -15,10 +15,10 @@
  *       "compaction": { "provider": "openai-codex", "model": "gpt-5.6-terra", "thinking": "low" },
  *       "workers":    { "provider": "openai-codex", "model": "gpt-6-sol", "thinking": "high" }
  *     },
- *     "workerEngine": "cc",                 // herdr workers: "cc" (Claude Code) or "pi"; absent = automatic
+ *     "workerEngine": "cc",                 // herdr workers: "cc" (Claude Code), "pi" or "agy" (Antigravity); absent = automatic
  *                                           // (Claude Code when signed in, else pi). A bot's own default:
  *                                           // .bot.json "workers" (skills/workers/worker-default.mjs)
- *     "compactorRunner": "pi",              // Claude Code bots' summaries: "in-session" | "pi"; absent = automatic
+ *     "compactorRunner": "pi",              // Claude Code bots' summaries: "in-session" | "pi"; absent = automatic (Antigravity bots: see docs)
  *     "herdr": { "session": "paseo-bots" }, // own herdr instance; null = the user's default server
  *     "workerNotify": true,                 // one DM to a bot about a worker stuck without reporting (server/worker-notify.ts)
  *     "rooms": { "fullTools": false },      // group chats: false = read-only lookups (A), true = main chat tools (B)
@@ -31,10 +31,10 @@
  * from `api.settings.addons` (server/extensions.ts). See docs/settings.md.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { isAbsolute, join, resolve, dirname } from "node:path";
+import { botsRoot } from "./data-root.mjs";
 import { USER, setUserAliases } from "../shared/party.ts";
-import { parseRunner, type CompactorRunner } from "../shared/compactor-runner.ts";
+import { parseHostRunner, type CompactorRunner } from "../shared/compactor-runner.ts";
 
 export { USER };
 /** Herdr session the plugin starts for workers when the settings name none. */
@@ -43,8 +43,8 @@ export const DEFAULT_HERDR_SESSION = "paseo-bots";
 /** A pi model with its effort (thinking level; null when the model has none). */
 export type ModelPick = { provider: string; model: string; thinking: string | null };
 /** The three roles setup asks about (27 Oct): bot chats, OptChat compaction, herdr workers. */
-export type WorkerEngine = "cc" | "pi";
-export const WORKER_ENGINES: readonly WorkerEngine[] = ["cc", "pi"];
+export type WorkerEngine = "cc" | "pi" | "agy";
+export const WORKER_ENGINES: readonly WorkerEngine[] = ["cc", "pi", "agy"];
 export type HostModels = { bots: ModelPick | null; compaction: ModelPick | null; workers: ModelPick | null };
 export const MODEL_ROLES = ["bots", "compaction", "workers"] as const;
 
@@ -70,9 +70,10 @@ export type BotsSettings = {
   /**
    * Where Claude Code bots' memory summaries run by default (FF1, server/cc/compactor-runner.ts): "in-session" (the
    * bot's own Claude Code session) or "pi" (the host's pi sign-in). null: automatic (in-session, or pi when a bot's
-   * compaction model is not a Claude one). A bot's profile config.json `compactorRunner` overrides it.
+   * compaction model is not a Claude one). A bot's profile config.json `compactorRunner` overrides it. Bots whose
+   * engine has its own completion (Antigravity) summarise on it and do not read this (shared/compactor-runner.ts).
    */
-  compactorRunner: CompactorRunner | null;
+  compactorRunner: Exclude<CompactorRunner, "engine"> | null;
   /** Herdr named session for workers. null: the user's own default herdr server (opt-in). */
   herdr: { session: string | null };
   /** One system DM to a bot about a worker stuck without reporting (server/worker-notify.ts). Default on. */
@@ -147,8 +148,8 @@ export function parseSettings(raw: unknown, baseDir = process.cwd()): BotsSettin
     escalation,
     defaultModel: str(obj.defaultModel),
     models: { bots: parseModelPick(models.bots), compaction: parseModelPick(models.compaction), workers: parseModelPick(models.workers) },
-    workerEngine: obj.workerEngine === "cc" || obj.workerEngine === "pi" ? obj.workerEngine : null,
-    compactorRunner: parseRunner(obj.compactorRunner),
+    workerEngine: (WORKER_ENGINES as readonly unknown[]).includes(obj.workerEngine) ? (obj.workerEngine as WorkerEngine) : null,
+    compactorRunner: parseHostRunner(obj.compactorRunner),
     herdr: { session },
     workerNotify: obj.workerNotify !== false,
     rooms: { fullTools: rooms.fullTools === true },
@@ -159,7 +160,7 @@ export function parseSettings(raw: unknown, baseDir = process.cwd()): BotsSettin
 
 export function settingsPath(env: NodeJS.ProcessEnv = process.env): string {
   if (env.PASEO_BOTS_SETTINGS) return env.PASEO_BOTS_SETTINGS;
-  return join(env.PASEO_BOTS_ROOT ?? join(homedir(), "bots"), ".settings.json");
+  return join(botsRoot(env), ".settings.json");
 }
 
 /** Settings for a given bots root (PASEO_BOTS_SETTINGS still wins), e.g. BotFiles' root. */
@@ -200,7 +201,7 @@ export function writeRoomFullTools(root: string, fullTools: boolean, env: NodeJS
 }
 
 /**
- * Sets `workerEngine` in the settings file for `root` ("cc", "pi", or null: automatic, the key removed), keeping every
+ * Sets `workerEngine` in the settings file for `root` ("cc", "pi", "agy", or null: automatic, the key removed), keeping every
  * other key as written. Atomic; a file that is not a JSON object is refused rather than overwritten.
  */
 export function writeWorkerEngine(root: string, engine: WorkerEngine | null, env: NodeJS.ProcessEnv = process.env): { engine: WorkerEngine | null } {

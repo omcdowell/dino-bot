@@ -4,7 +4,7 @@ import * as Clipboard from "expo-clipboard";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
-import { Copy } from "lucide-react-native";
+import Copy from "lucide-react-native/icons/copy";
 import type { Theme } from "@/styles/theme";
 import { BackHeader } from "@/components/headers/back-header";
 import { Button } from "@/components/ui/button";

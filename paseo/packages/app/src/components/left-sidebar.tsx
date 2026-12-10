@@ -1,5 +1,9 @@
 import { router } from "expo-router";
-import { CircleGauge, GitBranch, Server, Settings, X } from "lucide-react-native";
+import CircleGauge from "lucide-react-native/icons/circle-gauge";
+import GitBranch from "lucide-react-native/icons/git-branch";
+import Server from "lucide-react-native/icons/server";
+import Settings from "lucide-react-native/icons/settings";
+import X from "lucide-react-native/icons/x";
 import { useTranslation } from "react-i18next";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {

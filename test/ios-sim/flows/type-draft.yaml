@@ -1,0 +1,10 @@
+# Type into the composer and leave it unsent (a draft). Run with -e TEXT=<draft>.
+appId: ${APP_ID}
+---
+# The text field itself (its label is "Message agent..."; unique on the chat screen): the root's
+# centre falls between the field and the toolbar, so a tap on the root does not focus it. Not
+# `childOf: message-input-root`: the field is a grandchild of it, and Maestro finds no match.
+- tapOn:
+    text: "Message agent.*"
+- inputText: ${TEXT}
+# No hideKeyboard: it fails on iOS 26.5 with the text typed, and the check kills the app next.

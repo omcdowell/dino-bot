@@ -16,6 +16,17 @@ export interface EngineCaps {
    *   none           the engine keeps its own history (OptChat cannot run on it).
    */
   context: "replace" | "compact" | "fresh-session" | "none";
+  /**
+   * How a turn is given the turn context (server/engine/turn-context.ts: the view, the standing instructions, the
+   * previous exchange, the message), which the memory side builds from the memory for every engine:
+   *   messages  the previous exchange as history messages (the requests, then the answer as the model's own) after
+   *             the view: pi's context hook, Claude Code's turn-end compaction (a new session's first prompt as text);
+   *   text      all of it as one prompt of text blocks (turnBlocks): an engine with a fresh session per turn;
+   *   none      not given: OptChat cannot run on it.
+   * Required: an engine cannot leave it out, and test/turn-context.test.ts fails for an engine in shared/engines.ts that
+   * it does not run.
+   */
+  turnContext: "messages" | "text" | "none";
   /** Who sets the system prompt: the host each turn, the host once per session, or only the engine's own rules files. */
   systemPrompt: "turn" | "session" | "engine";
   /** How the engine says it took a message: by the message's id, or only by its text (a typed terminal). */

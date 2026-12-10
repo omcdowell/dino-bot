@@ -7,6 +7,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
+import { botsRoot as resolveBotsRoot, realDir } from "../server/data-root.mjs";
 import { parseArgs } from "node:util";
 import { exitAfterFlush } from "../server/cli-exit.ts";
 import {
@@ -188,7 +189,7 @@ export function ulid(now = Date.now()): string {
 }
 
 function botsRoot(env: NodeJS.ProcessEnv): string {
-  return env.PASEO_BOTS_ROOT ?? join(homedir(), "bots");
+  return resolveBotsRoot(env);
 }
 
 function stateRoot(env: NodeJS.ProcessEnv): string {
@@ -232,7 +233,7 @@ async function launchingBot(name: string, agents: AgentInfo[], root: string, env
 /** Bot name of a Paseo agent: its bot= label, else its folder under the bots root. */
 export function botNameOf(agent: AgentInfo, root: string): string | null {
   if (agent.labels.bot) return agent.labels.bot;
-  if (isOptChatProvider(agent.provider) && dirname(agent.cwd) === root && profileName(agent.cwd)) return basename(agent.cwd);
+  if (isOptChatProvider(agent.provider) && dirname(realDir(agent.cwd)) === realDir(root) && profileName(agent.cwd)) return basename(agent.cwd);
   return null;
 }
 

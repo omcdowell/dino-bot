@@ -3,3 +3,4 @@ scratch/
 *.log
 *.p8
 .env
+dist/

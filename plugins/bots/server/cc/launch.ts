@@ -307,6 +307,27 @@ export class CcLauncher {
    * idle or done, the engine quiet). -> true when no TUI runs now; false while a busy one is kept (asked again later).
    */
   async retire(bot: string, opts: CcEnsureOpts): Promise<boolean> {
+    return this.closeIdle(bot, opts, {
+      busy: (st) => `cc ${bot}: moving to the SDK runtime; its Claude Code TUI is kept until it is idle (herdr: ${st})`,
+      failed: (code) => `cc ${bot}: could not close its Claude Code TUI for the SDK runtime (herdr tab close: exit ${code})`,
+      closed: `cc ${bot}: its Claude Code TUI was closed; the SDK runtime runs it now`,
+    });
+  }
+
+  /**
+   * Idle-stop (engine/idle.ts): the bot's TUI is closed when it is idle, as `retire` does, with nothing said while it
+   * is busy (asked again later). Its next ensure starts a fresh TUI, whose /hello takes the inbox back (MemoryHost
+   * restarted) and whose first turn gets the memory's view. -> true when no TUI runs now.
+   */
+  async parkTab(bot: string, opts: CcEnsureOpts): Promise<boolean> {
+    if (this.starting.has(bot) || this.restarting.has(bot) || this.typing.has(bot)) return false;
+    return this.closeIdle(bot, opts, {
+      failed: (code) => `cc ${bot}: could not stop its idle Claude Code TUI (herdr tab close: exit ${code})`,
+      closed: `cc ${bot}: idle; its Claude Code TUI was closed until the next message`,
+    });
+  }
+
+  private async closeIdle(bot: string, opts: CcEnsureOpts, say: { busy?: (status: string) => string; failed: (code: number) => string; closed: string }): Promise<boolean> {
     const r = await this.herdr(["agent", "get", `cc-${bot}`]);
     let a: { tab_id?: unknown; agent_status?: unknown } | undefined;
     try {
@@ -314,17 +335,17 @@ export class CcLauncher {
     } catch {}
     if (r.code !== 0 || !a) return true;
     if (!RESTARTABLE.has(String(a.agent_status)) || !opts.quiet?.() || typeof a.tab_id !== "string") {
-      opts.note?.(`cc ${bot}: moving to the SDK runtime; its Claude Code TUI is kept until it is idle (herdr: ${String(a.agent_status)})`);
+      if (say.busy) opts.note?.(say.busy(String(a.agent_status)));
       return false;
     }
     await this.typing.get(bot)?.catch(() => {});
     const closed = await this.herdr(["tab", "close", a.tab_id]);
     if (closed.code !== 0) {
-      opts.note?.(`cc ${bot}: could not close its Claude Code TUI for the SDK runtime (herdr tab close: exit ${closed.code})`);
+      opts.note?.(say.failed(closed.code));
       return false;
     }
     for (let i = 0; i < 25 && (await this.running(bot)); i++) await new Promise((res) => setTimeout(res, 200));
-    opts.note?.(`cc ${bot}: its Claude Code TUI was closed; the SDK runtime runs it now`);
+    opts.note?.(say.closed);
     return !(await this.running(bot));
   }
 

@@ -9,7 +9,7 @@ import {
   FileTransferOpcode,
   type FileTransferFrame,
 } from "@getpaseo/protocol/binary-frames/index";
-import { FileUploadStore, readImageUploads } from "./index.js";
+import { FileUploadStore, readImageUploads, uploadAcksEnabled } from "./index.js";
 
 const tempDirs: string[] = [];
 
@@ -323,6 +323,149 @@ describe("readImageUploads (photos sent ahead of the message)", () => {
         },
       ]),
     ).rejects.toThrow("Uploaded photo is no longer on the host: IMG_0001.jpg");
+  });
+});
+
+describe("R11 acknowledged window and offset resume", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    for (const dir of tempDirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  function request(requestId: string, extra: { ack?: boolean; resumeKey?: string } = {}) {
+    return {
+      type: "file.upload.request" as const,
+      fileName: "notes.txt",
+      mimeType: "text/plain",
+      size: 11,
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+      requestId,
+      ...extra,
+    };
+  }
+
+  it("acks the begin with offset 0 and every chunk with the bytes held", async () => {
+    const uploads = new FileUploadStore({ paseoHome: makePaseoHome() });
+    const acks: number[] = [];
+    uploads.beginUpload(request("r1", { ack: true }), undefined, undefined, (o) => acks.push(o));
+    await uploads.receiveFrame(uploadBegins("r1"));
+    await uploads.receiveFrame(uploadChunk("r1", "hello"));
+    await uploads.receiveFrame(uploadChunk("r1", " world"));
+    expect(acks).toEqual([0, 5, 11]);
+  });
+
+  it("does not ack a request that did not ask for acks (older clients)", async () => {
+    const uploads = new FileUploadStore({ paseoHome: makePaseoHome() });
+    const acks: number[] = [];
+    uploads.beginUpload(request("r1"), undefined, undefined, (o) => acks.push(o));
+    await uploads.receiveFrame(uploadBegins("r1"));
+    await uploads.receiveFrame(uploadChunk("r1", "hello"));
+    expect(acks).toEqual([]);
+  });
+
+  it("resumes on a new socket from the bytes the dropped socket delivered", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    const oldSocket = {};
+    const newSocket = {};
+    const cancel = uploads.beginUpload(
+      request("r1", { ack: true, resumeKey: "msg-1:photo-1" }),
+      oldSocket,
+    );
+    await uploads.receiveFrame(uploadBegins("r1"), oldSocket);
+    await uploads.receiveFrame(uploadChunk("r1", "hello"), oldSocket);
+    await cancel(); // the socket went away
+
+    const acks: number[] = [];
+    let response: unknown = null;
+    uploads.beginUpload(
+      request("r2", { ack: true, resumeKey: "msg-1:photo-1" }),
+      newSocket,
+      (r) => (response = r),
+      (o) => acks.push(o),
+    );
+    await uploads.receiveFrame(uploadBegins("r2"), newSocket);
+    expect(acks).toEqual([5]);
+    await uploads.receiveFrame(uploadChunk("r2", " world"), newSocket);
+    await uploads.receiveFrame(uploadEnds("r2"), newSocket);
+    expect(acks).toEqual([5, 11]);
+    expect(response).toMatchObject({ payload: { requestId: "r2", error: null } });
+    expect(readFileSync(uploadedPath(paseoHome, "notes.txt"), "utf8")).toBe("hello world");
+    expect(readdirSync(join(paseoHome, "uploads"))).toHaveLength(1);
+  });
+
+  it("takes over a live upload whose socket has not been noticed dead yet", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    const halfOpen = {};
+    const fresh = {};
+    let oldFinished = false;
+    uploads.beginUpload(
+      request("r1", { ack: true, resumeKey: "k" }),
+      halfOpen,
+      () => (oldFinished = true),
+    );
+    await uploads.receiveFrame(uploadBegins("r1"), halfOpen);
+    await uploads.receiveFrame(uploadChunk("r1", "hel"), halfOpen);
+    const acks: number[] = [];
+    uploads.beginUpload(request("r2", { ack: true, resumeKey: "k" }), fresh, undefined, (o) =>
+      acks.push(o),
+    );
+    await uploads.receiveFrame(uploadBegins("r2"), fresh);
+    expect(oldFinished).toBe(true);
+    expect(acks).toEqual([3]);
+    // Late frames of the old socket are ignored.
+    await expect(uploads.receiveFrame(uploadChunk("r1", "XX"), halfOpen)).resolves.toBeNull();
+    await uploads.receiveFrame(uploadChunk("r2", "lo world"), fresh);
+    const done = await uploads.receiveFrame(uploadEnds("r2"), fresh);
+    expect(done?.payload.error).toBeNull();
+    expect(readFileSync(uploadedPath(paseoHome, "notes.txt"), "utf8")).toBe("hello world");
+  });
+
+  it("starts from 0 when the parked bytes are for a different file", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    const socket = {};
+    const first = uploads.beginUpload(request("r1", { ack: true, resumeKey: "k" }), socket);
+    await uploads.receiveFrame(uploadBegins("r1"), socket);
+    await uploads.receiveFrame(uploadChunk("r1", "abc"), socket);
+    await first();
+    const acks: number[] = [];
+    const other = { ...request("r2", { ack: true, resumeKey: "k" }), size: 4 };
+    uploads.beginUpload(other, socket, undefined, (o) => acks.push(o));
+    await uploads.receiveFrame(uploadBegins("r2"), socket);
+    expect(acks).toEqual([0]);
+    expect(readdirSync(join(paseoHome, "uploads"))).toHaveLength(1);
+  });
+
+  it("deletes parked bytes after the stale timeout", async () => {
+    vi.useFakeTimers();
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome, staleUploadTimeoutMs: 1_000 });
+    const socket = {};
+    const cancel = uploads.beginUpload(request("r1", { ack: true, resumeKey: "k" }), socket);
+    await uploads.receiveFrame(uploadBegins("r1"), socket);
+    await uploads.receiveFrame(uploadChunk("r1", "hello"), socket);
+    await cancel();
+    expect(readdirSync(join(paseoHome, "uploads"))).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1_001);
+    await vi.waitFor(() => expect(readdirSync(join(paseoHome, "uploads"))).toHaveLength(0));
+  });
+
+  it("still deletes the partial file of an upload without a resumeKey", async () => {
+    const paseoHome = makePaseoHome();
+    const uploads = new FileUploadStore({ paseoHome });
+    const socket = {};
+    const cancel = uploads.beginUpload(request("r1", { ack: true }), socket);
+    await uploads.receiveFrame(uploadBegins("r1"), socket);
+    await uploads.receiveFrame(uploadChunk("r1", "hello"), socket);
+    await cancel();
+    expect(readdirSync(join(paseoHome, "uploads"))).toHaveLength(0);
+  });
+
+  it("PASEO_UPLOAD_ACKS=0 turns the feature off", () => {
+    expect(uploadAcksEnabled({})).toBe(true);
+    expect(uploadAcksEnabled({ PASEO_UPLOAD_ACKS: "0" })).toBe(false);
   });
 });
 

@@ -156,3 +156,34 @@ test('add rejects a record that a reload would reject, so totals match after a r
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('with a DinoBot data root, compaction lines go to the shared ledger and the page reads the daemon lines too', async () => {
+  const { sharedLedger } = await import('../src/usage.ts');
+  const { mkdirSync, readFileSync } = await import('node:fs');
+  const home = mkdtempSync(join(tmpdir(), 'optchat-shared-'));
+  try {
+    const bot = join(home, 'data', 'bots', 'ada');
+    mkdirSync(bot, { recursive: true });
+    assert.equal(sharedLedger(bot, { DINOBOT_HOME: home }), null, 'off without the chat id');
+    const shared = sharedLedger(bot, { DINOBOT_HOME: home, PASEO_AGENT_ID: 'c1' });
+    assert.deepEqual(shared, { dir: join(home, 'data', 'ledger'), chat: 'c1', bot: 'ada' });
+    const now = new Date();
+    const month = now.toISOString().slice(0, 7);
+    mkdirSync(shared!.dir, { recursive: true });
+    // The daemon's line for a main turn.
+    writeFileSync(
+      join(shared!.dir, `usage-${month}.jsonl`),
+      JSON.stringify({ v: 1, id: 'd1', ts: now.toISOString(), chat: 'c1', bot: 'ada', engine: 'pi', model: 'm', role: 'main', session: 's1', input: 10, output: 5, cacheRead: 0, cacheWrite: 0, costUsd: 0.5, source: 'daemon' }) + '\n',
+    );
+    const ledger = new UsageLedger(join(home, 'profile'), shared);
+    mkdirSync(join(home, 'profile'), { recursive: true });
+    ledger.add({ id: 'k1', date: now.toISOString(), role: 'compactor', session: 's1', model: 'm', usage: { ...emptyUsage(), input: 3, output: 1, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.25 } } });
+    ledger.add({ id: 'm1', date: now.toISOString(), role: 'main', session: 's1', model: 'm', usage: { ...emptyUsage(), input: 10, output: 5, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.5 } } });
+    const rows = readFileSync(join(shared!.dir, `usage-${month}.jsonl`), 'utf8').trim().split('\n').map(l => JSON.parse(l));
+    assert.deepEqual(rows.map(r => [r.role, r.source]), [['main', 'daemon'], ['compactor', 'optchat']], 'main replies are not written twice');
+    const picked = ledger.select('All time', 's1');
+    assert.deepEqual(picked.map(e => [e.role, e.usage.cost.total]), [['main', 0.5], ['compactor', 0.25]]);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});

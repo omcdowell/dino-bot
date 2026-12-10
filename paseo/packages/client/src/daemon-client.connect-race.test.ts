@@ -133,6 +133,8 @@ afterEach(async () => {
 function setup(
   options: {
     race?: boolean;
+    verifyByPong?: boolean;
+    verifyPingTimeoutMs?: number;
     pathProbe?: (input: { url: string; timeoutMs: number }) => Promise<boolean>;
   } = {},
 ) {
@@ -142,6 +144,10 @@ function setup(
     clientId: "clsk_phone",
     logger: noopLogger,
     reconnect: { pathProbe: options.pathProbe ?? false, race: options.race ?? true },
+    ...(options.verifyByPong === undefined ? {} : { verifyByPong: options.verifyByPong }),
+    ...(options.verifyPingTimeoutMs === undefined
+      ? {}
+      : { verifyPingTimeoutMs: options.verifyPingTimeoutMs }),
     transportFactory: () => {
       const socket = new FakeSocket();
       sockets.push(socket);
@@ -418,8 +424,58 @@ test("the path probe leaves the choice to a race in progress", async () => {
   expect(client.getConnectionState().status).toBe("connected");
 });
 
-test("old socket wins on any frame: a stream frame closes the second socket before its hello", async () => {
+test("R11: a stream frame does not end the verification race; the second socket takes over", async () => {
+  // The 3.3 s stall: the daemon's direction comes back first (TCP retransmits) while the uplink
+  // still sits in retransmit backoff. Only the verify pong proves the old socket both ways.
   const { client, sockets, statuses } = setup();
+  const first = await stuckAfterDeadSpot(client, sockets);
+  client.ensureConnected({ verify: true });
+  const second = sockets[1]!;
+  first.status("stream_chunk");
+  expect(statuses.filter((s) => s === "stream_chunk")).toHaveLength(1);
+  expect(second.closes).toEqual([]);
+  second.open();
+  expect(first.closes).toEqual([{ code: 1001, reason: "Replaced by a faster connection" }]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(second.hellos()).toBe(1);
+  expect(client.getConnectionRaceStats()).toMatchObject({ started: 1, oldWon: 0, newWon: 1 });
+});
+
+test("R11: the verify pong still ends the race at once", async () => {
+  const { client, sockets } = setup();
+  const first = await stuckAfterDeadSpot(client, sockets);
+  client.ensureConnected({ verify: true });
+  first.revive();
+  expect(sockets[1]!.closes).toEqual([{ code: 1000, reason: "Not needed" }]);
+});
+
+test("R11: the verify ping deadline is max(2 x smoothed RTT, 1.5 s)", async () => {
+  const { client, sockets } = setup({ race: false });
+  const first = await connectFirst(client, sockets);
+  // A heartbeat answered at once: a smoothed RTT near 0, so the 1.5 s floor applies.
+  await vi.advanceTimersByTimeAsync(10_500);
+  first.silent = true;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(1_499);
+  expect(first.closes).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closes).toEqual([{ code: 1001, reason: "Connection verification failed" }]);
+});
+
+test("R11 rollback: verifyPingTimeoutMs 3000 restores the fixed deadline", async () => {
+  const { client, sockets } = setup({ race: false, verifyPingTimeoutMs: 3_000 });
+  const first = await connectFirst(client, sockets);
+  await vi.advanceTimersByTimeAsync(10_500);
+  first.silent = true;
+  client.ensureConnected({ verify: true });
+  await vi.advanceTimersByTimeAsync(2_999);
+  expect(first.closes).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closes).toEqual([{ code: 1001, reason: "Connection verification failed" }]);
+});
+
+test("R11 rollback: verifyByPong false lets any frame end the race (before R11)", async () => {
+  const { client, sockets, statuses } = setup({ verifyByPong: false });
   const first = await stuckAfterDeadSpot(client, sockets);
   client.ensureConnected({ verify: true });
   const second = sockets[1]!;

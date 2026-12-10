@@ -7,16 +7,19 @@ function trimOrNull(value: string | null | undefined): string | null {
 
 /**
  * The app version as people quote it: "0.11.2 (21)", marketing version plus the native build
- * number (CFBundleVersion / versionCode). Without a native build (web, desktop) it stays the plain
- * "v0.11.2" the About row always showed.
+ * number (CFBundleVersion / versionCode), plus " · update 1a2b3c4d" when an over-the-air JS update
+ * is running (ota/ota-entry). Without a native build (web, desktop) it stays the plain "v0.11.2"
+ * the About row always showed.
  */
 export function formatAppVersionLabel(
   version: string | null | undefined,
   buildNumber: string | null | undefined,
+  otaUpdate: string | null = null,
 ): string {
   const v = trimOrNull(version);
   const build = trimOrNull(buildNumber);
-  if (v && build) return `${v} (${build})`;
+  const ota = trimOrNull(otaUpdate);
+  if (v && build) return ota ? `${v} (${build}) · update ${ota}` : `${v} (${build})`;
   return formatVersionWithPrefix(v);
 }
 

@@ -10,21 +10,29 @@
  *   systemPrompt, the same text, systemPromptText) and the trigger mod's compaction ($.session.compact() is refused
  *   headless: a `/compact` message after each turn, which runs the view mod's session.compact as the TUI's does).
  *
- * Delivery is data: each inbox item goes as an SDK user message whose uuid this runtime keeps; Claude Code's
- * command_lifecycle `started` for that uuid is the ack, by the item's id (no typing, no text match, no paste wrap).
+ * Delivery is data, and this runtime's own (attach): the engine's inbox journals each message (pending-inputs.json,
+ * for restarts), and this sends each item once as an SDK user message whose uuid it keeps. Claude Code's
+ * command_lifecycle for that uuid is the answer, by the item's id: `started` with no turn running is the ack (the item
+ * starts its turn), `started` while a turn runs is its fold into that turn (Claude Code takes a queued message at the
+ * running turn's next tool call's end: caps.steer "into-turn"), `cancelled` before any start is a drop (undelivered).
+ * There is no typing, ack deadline, retype or requeue: an item sent to a Claude Code process that ends before taking
+ * it goes to the next process (it never ran); one taken whose turn died is logged unanswered (MemoryHost.restarted).
  * Status comes from session_state_changed (CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS): running is working, requires_action
  * blocked. A tool call outside the allow list asks the owner in the app (canUseTool -> engine permission event).
  *
- * The session lives as long as the daemon: a daemon restart ends it (a TUI in herdr outlives one). The next start is a
- * fresh session that says /hello and gets the OptChat view on its first prompt, as a restarted TUI does.
+ * A daemon restart ends the session's process (a TUI in herdr outlives one), and a running turn with it. The next
+ * start resumes the same Claude Code session (its id kept in sdk-session.json) when the system prompt is unchanged, so
+ * Claude Code goes on from its last compaction; the view mod does not put the view in front again (DINOBOT_CC_RESUMED).
+ * A changed prompt, or a resume Claude Code refuses, starts a fresh session that gets the view on its first prompt.
  */
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
-import { chmodSync, mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { delimiter, dirname, join } from "node:path";
 import type { SdkCanUseTool as CanUseTool, SdkMessage as SDKMessage, SdkOptions as Options, SdkPermissionResult as PermissionResult, SdkQuery as Query, SdkUserMessage as SDKUserMessage } from "./sdk-types";
 import type { CcDelivery, CcDeliveryEvent } from "./deliver";
 import { botEnv, ccRoute, envScript, findClaude, type CcEnsureOpts, type CcLaunchDeps } from "./launch";
+import type { MemoryHost } from "./memory-host";
 import { loadSdk, type ClaudeSdk } from "./sdk-load";
 
 /** start-bot.sh's plan (CC_RUNTIME=sdk): claude's arguments and its config folder. */
@@ -137,11 +145,28 @@ class BotSession {
   readonly pending = new Map<string, string | null>();
   /** A command (message) started and its turn's result not yet come. */
   inTurn = false;
+  /** The daemon's /compact started and its result not yet come: nothing is sent into it. */
+  compacting = false;
+  /**
+   * The running turn's latest tool call (its tool_use id): a message folded into the turn now goes in at that call's
+   * end, as Claude Code adds it after the call's result. Where the memory log puts it (InboxItem.after).
+   */
+  lastCall = "";
+  /** Claude Code's session id (the init message's): resumed after a daemon restart. */
+  sessionId = "";
+  /** Started with `resume`. */
+  resumed = false;
+  /** The config folder it runs in (a resume needs the same one: the transcript is there). */
+  configDir = "";
   readonly permissions = new Map<string, (r: PermissionResult) => void>();
   readonly listeners = new Set<(e: CcDeliveryEvent) => void>();
   /** The system prompt it started with (a change starts a fresh session when it is quiet). */
   prompt = "";
   stopped = false;
+  /** The bot's settings file, on Claude Code's command line: how its process is found (killCli). */
+  settings = "";
+  /** Called when the running turn may have ended (a result, the session's end): interrupt's waits. */
+  readonly ends = new Set<() => void>();
   constructor(readonly bot: string, readonly opts: CcEnsureOpts) {}
   emit(e: CcDeliveryEvent) {
     for (const l of this.listeners) l(e);
@@ -157,7 +182,47 @@ export interface SdkRuntimeDeps extends Pick<CcLaunchDeps, "script" | "viewCache
   warn?: (text: string) => void;
   /** The env CLAUDE_CODE_* switches this runtime needs (tests may add more). */
   extraEnv?: Record<string, string>;
+  /** Resume the bot's Claude Code session after a daemon restart (default true; false: a fresh session each start). */
+  resume?: boolean;
+  /** How long interrupt waits for the turn's end before each next step (tests: short). */
+  stopMs?: number;
+  /** The computer's processes (tests: a fake); default `ps`. */
+  processes?: () => Promise<ProcessInfo[]>;
+  /** Sends a signal (tests: a fake); default process.kill. */
+  kill?: (pid: number, signal: NodeJS.Signals) => void;
 }
+
+/** interrupt's wait for the turn's end before it ends the session (and kills the running tool). */
+const STOP_MS = 4_000;
+
+export interface ProcessInfo {
+  pid: number;
+  ppid: number;
+  args: string;
+}
+
+/** Every process with its parent and command line (`ps`, the same on Linux and macOS). */
+export function listProcesses(): Promise<ProcessInfo[]> {
+  return new Promise((resolve, reject) => {
+    execFile("ps", ["-A", "-o", "pid=,ppid=,args="], { maxBuffer: 16 * 1024 * 1024 }, (error, stdout) => {
+      if (error) return reject(error);
+      const out: ProcessInfo[] = [];
+      for (const line of String(stdout).split("\n")) {
+        const m = /^\s*(\d+)\s+(\d+)\s+(.*)$/.exec(line);
+        if (m) out.push({ pid: Number(m[1]), ppid: Number(m[2]), args: m[3]! });
+      }
+      resolve(out);
+    });
+  });
+}
+
+/** What is kept to resume a bot's session: its id, and what it started with (a change starts a fresh one). */
+interface SavedSession {
+  id: string;
+  prompt: string;
+  configDir: string;
+}
+const promptHash = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 function runFile(bin: string, args: string[], env: NodeJS.ProcessEnv, timeoutMs: number) {
   return new Promise<{ code: number; stdout: string; stderr: string }>((resolve) => {
@@ -173,6 +238,8 @@ export class SdkRuntime {
   private readonly starting = new Map<string, Promise<void>>();
   /** Listeners per bot: the engine subscribes once (setDelivery), sessions come and go. */
   private readonly listeners = new Map<string, Set<(e: CcDeliveryEvent) => void>>();
+  /** Each bot's engine (its inbox journal and turn state), attached by the engine (CcDelivery.attach). */
+  private readonly hosts = new Map<string, MemoryHost>();
   private readonly run;
   constructor(private readonly deps: SdkRuntimeDeps) {
     this.run = deps.run ?? runFile;
@@ -244,6 +311,16 @@ export class SdkRuntime {
     };
     const s = new BotSession(bot, opts);
     s.prompt = systemPromptText(opts.systemPrompt?.() ?? "", opts.cwd);
+    s.configDir = plan.configDir ?? "";
+    // The session of the daemon before, if it started with the same prompt and config folder: resumed.
+    const saved = this.deps.resume === false ? null : this.loadSaved(opts.stateDir);
+    const resume = saved && saved.prompt === promptHash(s.prompt) && saved.configDir === (plan.configDir ?? "") ? saved.id : "";
+    if (resume) {
+      s.resumed = true;
+      env.DINOBOT_CC_RESUMED = "1";
+    }
+    const planned = planOptions(plan.args);
+    s.settings = typeof planned.settings === "string" ? planned.settings : "";
     const canUseTool: CanUseTool = (tool, input, o) =>
       new Promise<PermissionResult>((resolve) => {
         const id = o.toolUseID || randomUUID();
@@ -258,8 +335,10 @@ export class SdkRuntime {
         s.state = "blocked";
         s.emit({ type: "permission", id, tool, input, ...(o.title ? { title: o.title } : {}), ...(o.description ? { description: o.description } : {}) });
       });
+    if (resume) delete planned.sessionId;
     const options: Options = {
-      ...planOptions(plan.args),
+      ...planned,
+      ...(resume ? { resume } : {}),
       pathToClaudeCodeExecutable: claude,
       cwd: opts.cwd,
       env,
@@ -271,6 +350,7 @@ export class SdkRuntime {
       },
     };
     s.q = sdk.query({ prompt: s.input, options });
+    if (resume) opts.note?.(`cc ${bot}: resuming its Claude Code session ${resume}`);
     // Messages sent from now on wait in Claude Code's queue until it is ready: the session takes them.
     s.state = "idle";
     this.sessions.set(bot, s);
@@ -289,30 +369,79 @@ export class SdkRuntime {
       error = (e as Error).message;
     }
     s.state = "gone";
+    for (const end of [...s.ends]) end();
     for (const done of [...s.permissions.values()]) done({ behavior: "deny", message: "The session ended." });
     if (this.sessions.get(s.bot) === s) this.sessions.delete(s.bot);
+    // A resume Claude Code refused (no such conversation): the next start is a fresh session.
+    if (s.resumed && !s.sessionId) this.forget(s.opts.stateDir);
+    const h = this.hosts.get(s.bot);
+    // Sent and never taken: it never ran, so it goes to the next process (not twice: this one is gone).
+    if (h && !h.closed) {
+      let back = false;
+      for (const id of s.pending.values()) {
+        const item = id === null ? undefined : h.items.find((i) => i.id === id && i.state === "delivering");
+        if (item) {
+          item.state = "queued";
+          back = true;
+        }
+      }
+      if (back) h.saveInbox();
+    }
+    s.pending.clear();
     if (!s.stopped) {
       this.warn(`cc ${s.bot}: its Claude Code (SDK) session ended${error ? `: ${error}` : ""}`);
       s.opts.note?.(`cc ${s.bot}: its Claude Code session ended${error ? `: ${error}` : ""}; it starts again with the next message`);
+      // Its running turn died with it (contract rule 6): logged unanswered, and the turn ends.
+      if (h && !h.closed) h.restarted();
     }
   }
 
   private onMessage(s: BotSession, m: SDKMessage) {
+    if (m.type === "system" && m.subtype === "init" && typeof m.session_id === "string" && m.session_id && m.session_id !== s.sessionId) {
+      s.sessionId = m.session_id;
+      if (this.deps.resume !== false) this.save(s);
+      return;
+    }
     if (m.type === "command_lifecycle") {
       const uuid = typeof m.command_uuid === "string" ? m.command_uuid : "";
-      if (m.state !== "started") return;
-      // Started while a command's turn runs (no result yet): Claude Code put it into that turn. Any command counts
-      // (a background task's notification too), ours or not.
-      const into = s.inTurn;
-      s.inTurn = true;
-      if (!s.pending.has(uuid)) return;
-      const id = s.pending.get(uuid)!;
-      s.pending.delete(uuid);
-      if (id !== null) s.emit({ type: "ack", id, into });
+      if (m.state === "started") {
+        const ours = s.pending.has(uuid);
+        const id = ours ? s.pending.get(uuid)! : undefined;
+        if (ours) s.pending.delete(uuid);
+        if (id === null) {
+          // The daemon's /compact: no turn of the bot's, nothing is sent into it.
+          s.compacting = true;
+          return;
+        }
+        // Started while a command's turn runs (no result yet): Claude Code put it into that turn. Any command counts
+        // (a background task's notification too), ours or not.
+        const into = s.inTurn && !s.compacting;
+        s.inTurn = true;
+        if (id !== undefined) this.taken(s, id, into);
+        return;
+      }
+      if (m.state === "cancelled" || m.state === "canceled") {
+        // Dropped before it ever started (a started one's turn ends with its result): undelivered.
+        if (!s.pending.has(uuid)) return;
+        const id = s.pending.get(uuid)!;
+        s.pending.delete(uuid);
+        if (id !== null) this.dropped(s, id);
+        void this.flush(s.bot);
+      }
+      return;
+    }
+    if (m.type === "assistant") {
+      const content = (m as { message?: { content?: unknown } }).message?.content;
+      if (Array.isArray(content))
+        for (const b of content as { type?: unknown; id?: unknown }[]) if (b?.type === "tool_use" && typeof b.id === "string") s.lastCall = b.id;
       return;
     }
     if (m.type === "result") {
       s.inTurn = false;
+      s.lastCall = "";
+      s.compacting = false;
+      void this.flush(s.bot);
+      for (const end of [...s.ends]) end();
       return;
     }
     if (m.type === "rate_limit_event") {
@@ -329,6 +458,123 @@ export class SdkRuntime {
     }
   }
 
+  /**
+   * Claude Code took the item (command_lifecycle `started`): it starts its turn, or (`into`) it went into the running
+   * turn, which answers it. Either way it is in that turn's compaction (MemoryHost.append: `folded` if it is not).
+   */
+  private taken(s: BotSession, id: string, into: boolean) {
+    const h = this.hosts.get(s.bot);
+    if (!h || h.closed) return;
+    const item = h.items.find((i) => i.id === id && i.state !== "submitted");
+    if (!item) return;
+    item.state = "submitted";
+    if (into) {
+      item.folded = true;
+      // In at the end of the call that runs now: logged there (MemoryHost.append), when Claude Code took it.
+      if (s.lastCall) item.after = s.lastCall;
+      item.takenAt = new Date().toISOString();
+    }
+    else Object.assign(h.turn, { running: true, since: Date.now() });
+    h.saveInbox();
+    h.deliveryLog({ ev: into ? "merged" : "acked", id, how: "id" });
+    h.emit(into ? { type: "merged", id, text: item.text } : { type: "started", id, text: item.text });
+    void this.flush(s.bot);
+  }
+
+  /** Claude Code dropped the item before it ever ran (command_lifecycle `cancelled`): undelivered, never sent again. */
+  private dropped(s: BotSession, id: string) {
+    const h = this.hosts.get(s.bot);
+    if (!h || h.closed) return;
+    const item = h.items.find((i) => i.id === id && i.state === "delivering");
+    if (!item) return;
+    h.items = h.items.filter((i) => i !== item);
+    h.saveInbox();
+    const reason = "Claude Code dropped it before it ran";
+    h.deliveryLog({ ev: "undelivered", id, reason });
+    h.emit({ type: "undelivered", id, reason });
+  }
+
+  /**
+   * The bot's engine hands this runtime its inbox (CcDelivery.attach). A fresh process's /hello
+   * (MemoryHost.restarted) puts every item not yet taken back in the queue: those this live process has been sent stay
+   * sent, so none goes twice.
+   */
+  attach(bot: string, host: MemoryHost): () => void {
+    this.hosts.set(bot, host);
+    const off = host.onEvent((e) => {
+      if (e.type !== "session" || !e.restarted) return;
+      const s = this.sessions.get(bot);
+      if (!s) return;
+      const live = new Set([...s.pending.values()].filter((id): id is string => id !== null));
+      let kept = false;
+      for (const i of host.items)
+        if (live.has(i.id) && i.state === "queued") {
+          i.state = "delivering";
+          kept = true;
+        }
+      if (kept) host.saveInbox();
+    });
+    return () => {
+      off();
+      if (this.hosts.get(bot) === host) this.hosts.delete(bot);
+    };
+  }
+
+  private readonly flushing = new Set<string>();
+  /**
+   * Sends the bot's next queued item when Claude Code can take it: no compaction due or running, no permission
+   * waiting, none of ours still queued in Claude Code (one at a time, in order). While a turn runs the item goes at
+   * once: Claude Code folds it into that turn at its next tool call's end, or runs it as the next turn. The engine's
+   * pump (every tick) and this runtime's own events call it.
+   */
+  async flush(bot: string): Promise<void> {
+    const h = this.hosts.get(bot);
+    const s = this.sessions.get(bot);
+    if (!h || h.closed || !s || s.state === "gone" || this.starting.has(bot) || this.flushing.has(bot)) return;
+    this.flushing.add(bot);
+    try {
+      const now = Date.now();
+      const busy = !h.idle(now);
+      if (h.turn.compactDue || s.compacting || s.permissions.size) return;
+      // The turn ended in Claude Code and its end is not reported yet (the inbox mod's turn.complete): its compaction first.
+      if (h.turn.running && !s.inTurn) return;
+      if ([...s.pending.values()].some((id) => id !== null)) return;
+      const item = h.items.find((i) => i.state === "queued");
+      if (!item) return;
+      if (!busy && !s.inTurn && s.state === "idle" && (await this.refreshIfStale(s))) return;
+      if (this.sessions.get(bot) !== s || item.state !== "queued" || !h.items.includes(item) || h.closed) return;
+      item.state = "delivering";
+      h.saveInbox();
+      h.deliveryLog({ ev: "sent", id: item.id, into: s.inTurn });
+      this.send(s, item.text, item.id);
+    } finally {
+      this.flushing.delete(bot);
+    }
+  }
+
+  private loadSaved(stateDir: string): SavedSession | null {
+    try {
+      const v = JSON.parse(readFileSync(join(stateDir, "sdk-session.json"), "utf8"));
+      return v && typeof v.id === "string" && v.id && typeof v.prompt === "string" ? { id: v.id, prompt: v.prompt, configDir: typeof v.configDir === "string" ? v.configDir : "" } : null;
+    } catch {
+      return null;
+    }
+  }
+  private save(s: BotSession) {
+    const file = join(s.opts.stateDir, "sdk-session.json");
+    try {
+      const saved: SavedSession = { id: s.sessionId, prompt: promptHash(s.prompt), configDir: s.configDir };
+      writeFileSync(`${file}.tmp`, JSON.stringify(saved), { mode: 0o600 });
+      renameSync(`${file}.tmp`, file);
+    } catch (error) {
+      this.warn(`cc ${s.bot}: cannot keep its session id: ${(error as Error).message}`);
+    }
+  }
+  private forget(stateDir: string) {
+    const file = join(stateDir, "sdk-session.json");
+    if (existsSync(file)) rmSync(file, { force: true });
+  }
+
   /** Sends a user message (the SDK's streaming input), tracked by a uuid of its own. */
   private send(s: BotSession, text: string, id: string | null) {
     const uuid = randomUUID();
@@ -336,9 +582,109 @@ export class SdkRuntime {
     s.input.push({ type: "user", message: { role: "user", content: text }, parent_tool_use_id: null, session_id: "", uuid } as SDKUserMessage);
   }
 
-  /** Stops the running turn (the SDK's interrupt, as Esc in the TUI). */
+  /**
+   * Stops the running turn (the SDK's interrupt, as Esc in the TUI), always within a few seconds. The interrupt is
+   * sent and the turn's result awaited for `stopMs`. With none, Claude Code is not acting on the interrupt (it acts in
+   * well under a second when it does, whatever the tool), so the session is ended: Claude Code is killed, then the
+   * running tool's processes (its children, which outlive it otherwise). Killing only the tool would not do: Claude
+   * Code takes the killed tool as a failed call and the model goes on. The next message starts Claude Code
+   * again on the same session (resumed, as after a restart). Never throws.
+   */
   async interrupt(bot: string): Promise<void> {
-    await this.sessions.get(bot)?.q?.interrupt();
+    const s = this.sessions.get(bot);
+    if (!s?.q || s.state === "gone") return;
+    const ms = this.deps.stopMs ?? STOP_MS;
+    const ended = this.turnEnd(s);
+    s.q.interrupt().catch((error: Error) => this.warn(`cc ${bot}: interrupt: ${error.message}`));
+    if (!s.inTurn || (await ended.within(ms))) return ended.off();
+    ended.off();
+    if (this.sessions.get(bot) !== s) return;
+    const killed = await this.killCli(s).catch((error: Error) => {
+      this.warn(`cc ${bot}: could not kill Claude Code: ${error.message}`);
+      return 0;
+    });
+    this.warn(`cc ${bot}: the turn did not stop in ${ms} ms; ${killed ? `killed ${killed} tool process(es) and ` : ""}ending its Claude Code session (the next message resumes it)`);
+    s.opts.note?.(`cc ${bot}: the turn did not stop, so its Claude Code session was ended; the next message resumes it`);
+    await this.stop(bot);
+  }
+
+  /** The end of the session's running turn (its result, or the session's end) as a wait with a limit. */
+  private turnEnd(s: BotSession): { within(ms: number): Promise<boolean>; off(): void } {
+    let done = !s.inTurn || s.state === "gone";
+    const wakes = new Set<() => void>();
+    const check = () => {
+      if (done || (s.inTurn && s.state !== "gone")) return;
+      done = true;
+      for (const w of wakes) w();
+    };
+    s.ends.add(check);
+    return {
+      within: (ms) =>
+        new Promise<boolean>((resolve) => {
+          if (done) return resolve(true);
+          const wake = () => {
+            clearTimeout(timer);
+            wakes.delete(wake);
+            resolve(true);
+          };
+          const timer = setTimeout(() => {
+            wakes.delete(wake);
+            resolve(done);
+          }, ms);
+          wakes.add(wake);
+        }),
+      off: () => void s.ends.delete(check),
+    };
+  }
+
+  /**
+   * Kills Claude Code at once, then the processes it started (the running tool's, found first: once Claude Code is
+   * gone they are no longer its children). Claude Code first, so it never sees its tool fail and goes on. -> how many
+   * tool processes.
+   */
+  /**
+   * This daemon's Claude Code of the bot among the computer's processes: started with the bot's own settings file
+   * (start-bot.sh's plan). A `claude` that is a shim (a script starting the real CLI with the same arguments): the CLI
+   * is the last of them.
+   */
+  private cliOf(s: BotSession, list: ProcessInfo[]): ProcessInfo | null {
+    const marker = s.settings;
+    const runs = (p: ProcessInfo) => !!marker && p.args.includes(marker);
+    let cli = list.find((p) => p.ppid === process.pid && runs(p));
+    if (!cli) return null;
+    for (;;) {
+      const outer: ProcessInfo = cli;
+      const inner = list.find((p) => p.ppid === outer.pid && runs(p));
+      if (!inner) return cli;
+      cli = inner;
+    }
+  }
+
+  private async killCli(s: BotSession): Promise<number> {
+    const list = await (this.deps.processes ?? listProcesses)();
+    const cli = this.cliOf(s, list);
+    if (!cli) return 0;
+    const tree: number[] = [];
+    const walk = (pid: number) => {
+      for (const p of list) {
+        if (p.ppid !== pid || tree.includes(p.pid)) continue;
+        tree.push(p.pid);
+        walk(p.pid);
+      }
+    };
+    walk(cli.pid);
+    const kill = this.deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+    try {
+      kill(cli.pid, "SIGKILL");
+    } catch {}
+    let n = 0;
+    for (const pid of tree) {
+      try {
+        kill(pid, "SIGKILL");
+        n++;
+      } catch {}
+    }
+    return n;
   }
 
   /** The owner's answer to a tool call waiting for permission (provider.ts, the app's card). -> false when it is no longer waiting. */
@@ -359,6 +705,31 @@ export class SdkRuntime {
     this.sessions.delete(bot);
   }
 
+  /**
+   * Idle-stop (engine/idle.ts): ends the bot's Claude Code process when nothing is unfinished in it (no turn, no
+   * compaction, nothing sent and not yet taken, no permission waiting, the engine idle with nothing queued) and it
+   * runs no process of its own (a background task: its notice would start a turn). The session id is kept, so the
+   * next message's ensure resumes the same Claude Code session. -> true when no session of the bot runs now.
+   */
+  async park(bot: string): Promise<boolean> {
+    if (this.starting.has(bot)) return false;
+    const s = this.sessions.get(bot);
+    if (!s || s.state === "gone") return true;
+    const h = this.hosts.get(bot);
+    const quiet = () =>
+      this.sessions.get(bot) === s && !this.starting.has(bot) && s.state === "idle" && !s.inTurn && !s.compacting && !s.pending.size && !s.permissions.size && !this.flushing.has(bot) && (!h || (h.idle() && !h.queued));
+    if (!quiet()) return false;
+    // A background task (a `run_in_background` command, a sub-agent's shell) lives under the CLI: kept running.
+    const list = await (this.deps.processes ?? listProcesses)().catch(() => null);
+    if (!list) return false;
+    const cli = this.cliOf(s, list);
+    if (cli && list.some((p) => p.ppid === cli.pid)) return false;
+    if (!quiet()) return false;
+    s.opts.note?.(`cc ${bot}: idle; its Claude Code process stops until the next message (the session is kept)`);
+    await this.stop(bot);
+    return true;
+  }
+
   async close(): Promise<void> {
     await Promise.all([...this.sessions.keys()].map((b) => this.stop(b)));
   }
@@ -372,9 +743,8 @@ export class SdkRuntime {
         const s = session();
         if (!s || s.state === "gone") return "gone";
         if (s.permissions.size) return "blocked";
-        // A message sent and not yet taken: Claude Code has it queued (the engine waits for its ack, never sends again).
+        // A message sent and not yet taken: Claude Code has it queued.
         if (s.pending.size) return "working";
-        if (s.state === "idle" && (await this.refreshIfStale(s))) return "restarting";
         return s.state;
       },
       prompt: async (text, id) => {
@@ -397,10 +767,16 @@ export class SdkRuntime {
           session()?.listeners.delete(listener);
         };
       },
+      attach: (host) => this.attach(bot, host),
       selfAck: () => true,
+      flush: () => this.flush(bot),
       startCompaction: async () => {
         const s = session();
-        if (s && s.state !== "gone") this.send(s, "/compact", null);
+        if (!s || s.state === "gone") return;
+        // One of ours still queued in Claude Code (sent mid-turn, not folded in): it runs first as its own turn, and
+        // the compaction follows that turn's end.
+        if ([...s.pending.values()].some((id) => id !== null)) return;
+        this.send(s, "/compact", null);
       },
     };
   }
@@ -415,6 +791,7 @@ export class SdkRuntime {
     if (!want || want === s.prompt || !s.opts.quiet?.()) return false;
     s.opts.note?.(`cc ${s.bot}: its system prompt changed; a fresh Claude Code session starts with it`);
     await this.stop(s.bot);
+    this.forget(s.opts.stateDir);
     void this.ensure(s.bot, s.opts).catch((error: Error) => this.warn(`cc ${s.bot}: ${error.message}`));
     return true;
   }

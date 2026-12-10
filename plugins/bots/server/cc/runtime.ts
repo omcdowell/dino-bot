@@ -22,14 +22,20 @@ export interface CcLaunch {
   answer?(bot: string, id: string, response: CcPermissionAnswer): boolean;
   /** The runtime the bot runs on now (null: not started by this daemon). */
   runtimeOf?(bot: string): CcRuntime | null;
+  /** Idle-stop (engine/idle.ts): stops the bot's Claude Code while it is idle. -> true when none runs now. */
+  park?(bot: string): Promise<boolean>;
+  /** Starts the bot's Claude Code again as its last ensure did (after a park); no-op before any ensure. */
+  wake?(bot: string): Promise<void>;
 }
 
 export class CcRuntimes implements CcLaunch {
   /** The runtime each bot runs on now. */
   private readonly current = new Map<string, CcRuntime>();
+  /** Each bot's last ensure: what a wake after an idle-stop starts it with. */
+  private readonly last = new Map<string, CcEnsureOpts>();
   constructor(
-    private readonly tui: Pick<CcLauncher, "ensure" | "interrupt" | "delivery" | "retire">,
-    private readonly sdk: Pick<SdkRuntime, "ensure" | "interrupt" | "delivery" | "answer" | "running" | "stop">,
+    private readonly tui: Pick<CcLauncher, "ensure" | "interrupt" | "delivery" | "retire" | "parkTab">,
+    private readonly sdk: Pick<SdkRuntime, "ensure" | "interrupt" | "delivery" | "answer" | "running" | "stop" | "park">,
     private readonly pick: (cwd: string, env: Record<string, string | undefined>) => CcRuntime = ccRuntimeFor,
   ) {}
 
@@ -38,6 +44,7 @@ export class CcRuntimes implements CcLaunch {
   }
 
   async ensure(bot: string, opts: CcEnsureOpts): Promise<void> {
+    this.last.set(bot, opts);
     const want = this.pick(opts.cwd, opts.env);
     if (want === "sdk") {
       // A TUI still running: closed when quiet; while it is busy it keeps the bot.
@@ -62,6 +69,19 @@ export class CcRuntimes implements CcLaunch {
     return this.current.get(bot) === "sdk" ? this.sdk.interrupt(bot) : this.tui.interrupt(bot);
   }
 
+  async park(bot: string): Promise<boolean> {
+    const runtime = this.current.get(bot);
+    if (!runtime) return true;
+    if (runtime === "sdk") return this.sdk.park(bot);
+    const opts = this.last.get(bot);
+    return opts ? this.tui.parkTab(bot, opts) : false;
+  }
+
+  async wake(bot: string): Promise<void> {
+    const opts = this.last.get(bot);
+    if (opts) await this.ensure(bot, opts);
+  }
+
   answer(bot: string, id: string, response: CcPermissionAnswer): boolean {
     return this.sdk.answer(bot, id, response);
   }
@@ -78,7 +98,12 @@ export class CcRuntimes implements CcLaunch {
       sessionFile: () => on().sessionFile(),
       // The SDK's events only ever come from an SDK session.
       subscribe: (listener: (e: CcDeliveryEvent) => void) => sdk.subscribe!(listener),
+      // The SDK runtime holds the inbox while the bot runs on it (it acts only for a session of its own).
+      attach: (host) => sdk.attach!(host),
       selfAck: () => on() === sdk,
+      flush: async () => {
+        if (on() === sdk) await sdk.flush?.();
+      },
       startCompaction: async () => {
         if (on() === sdk) await sdk.startCompaction?.();
       },

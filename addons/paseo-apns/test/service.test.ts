@@ -226,3 +226,64 @@ test("loadSettings: no config.json means local mode; config.json without mode st
   writeFileSync(join(dir, "config.json"), JSON.stringify({ keyPath: "/k.p8", keyId: "KEYID12345", teamId: "TEAMID1234", topic: "com.example.app" }));
   assert.equal(loadSettings({ PASEO_APNS_DIR: dir, PASEO_HOME: dir }).mode, "apns");
 });
+
+// ---- On a host with the daemon's notifier (server.notify) -----------------------------------
+
+test("with the host notifier: /notify asks the notifier, the add-on only delivers raw APNs", async (t) => {
+  const dir = tempDir(t);
+  const { keyPath } = throwawayKey(dir);
+  const fake = await fakeApns(t);
+  const asked: unknown[] = [];
+  const outcomes = [
+    { kind: "sent" as const, sent: 2, nextSlotAt: "2026-10-10T08:10:00.000Z" },
+    { kind: "rate_limited" as const, retryAt: "2026-10-10T08:10:00.000Z", retryInSeconds: 600, message: "one per 10 min" },
+  ];
+  const svc = new ApnsService({
+    settings: settings(join(dir, "state"), keyPath),
+    transport: fake.transport,
+    now: () => Date.parse("2026-10-10T08:00:00Z"),
+    retryDelayMs: () => 1,
+    hostNotify: async (notification) => {
+      asked.push(notification);
+      return outcomes.shift()!;
+    },
+  });
+  t.after(() => svc.stop());
+  svc.register({ token: TOKEN_A, environment: "development", topic: "com.example.app" });
+  svc.registerExpo({ token: "ExponentPushToken[aaaaaaaaaaaaaaaaaaaaaa]" });
+
+  const sent = await svc.notify({ ...msg, limitKey: "rex", collapseId: "dm-X" });
+  assert.equal(sent.code, "sent");
+  assert.equal(fake.seen.length, 0, "the add-on sends nothing itself: the notifier's transports do");
+  assert.deepEqual(asked[0], {
+    sender: "helper",
+    limitKey: "rex",
+    urgency: "message",
+    title: "Helper",
+    body: "OAuth token expires in 2 h",
+    data: { kind: "bot-dm", serverId: "srv_test", dmId: "X", source: "paseo-apns" },
+    collapseId: "dm-X",
+  });
+  assert.equal(svc.status("rex").nextSlotAt, "2026-10-10T08:10:00.000Z", "/status mirrors the slot the notifier took");
+  assert.equal((await svc.notify(msg)).code, "rate_limited");
+
+  // The notifier then calls the add-on's transport: raw APNs only, never the Expo token.
+  assert.equal(svc.apnsDevices(), 1);
+  const delivered = await svc.deliverApns({ ...(asked[0] as typeof msg & { urgency: "message" }), source: "paseo-apns" });
+  assert.equal(delivered, 1);
+  assert.equal(fake.seen.length, 1);
+  assert.equal(JSON.parse(fake.seen[0]!.body).body.source, "paseo-apns");
+});
+
+test("with the host notifier: an agent-attention push reaches raw-APNs devices too", async (t) => {
+  const dir = tempDir(t);
+  const { keyPath } = throwawayKey(dir);
+  const fake = await fakeApns(t);
+  const svc = new ApnsService({ settings: settings(join(dir, "state"), keyPath), transport: fake.transport, retryDelayMs: () => 1, hostNotify: async () => ({ kind: "duplicate" }) });
+  t.after(() => svc.stop());
+  svc.register({ token: TOKEN_A, environment: "development", topic: "com.example.app" });
+  const n = await svc.deliverApns({ source: "daemon", sender: "agent-1", urgency: "attention", title: "Agent needs permission", body: "Run npm test?", data: { agentId: "agent-1" } });
+  assert.equal(n, 1);
+  assert.equal(JSON.parse(fake.seen[0]!.body).body.agentId, "agent-1");
+  assert.equal(logOf(join(dir, "state")).at(-1).source, "daemon");
+});

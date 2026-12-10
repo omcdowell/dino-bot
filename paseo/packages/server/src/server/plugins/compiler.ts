@@ -379,7 +379,23 @@ function checkSharedDependencies(inputs: Metafile["inputs"], pluginDirectory: st
   }
 }
 
-async function compileTarget(entryPath: string, target: PluginBuildTarget): Promise<string> {
+interface CompiledTarget {
+  code: string;
+  /** Absolute paths of the source files the bundle was built from. */
+  inputs: string[];
+}
+
+function sourceInputs(inputs: Metafile["inputs"]): string[] {
+  return Object.keys(inputs)
+    .filter((file) => !file.includes(":") || path.isAbsolute(file))
+    .map((file) => path.resolve(file))
+    .filter((file) => existsSync(file));
+}
+
+async function compileTarget(
+  entryPath: string,
+  target: PluginBuildTarget,
+): Promise<CompiledTarget> {
   const { build } = loadEsbuild();
   // Use native canonical paths throughout: TypeScript expands Windows short names
   // when resolving type references, while the JS realpath implementation retains them.
@@ -418,7 +434,10 @@ async function compileTarget(entryPath: string, target: PluginBuildTarget): Prom
   checkSharedDependencies(result.metafile.inputs, pluginDirectory);
   const output = result.outputFiles[0]?.text;
   if (!output) throw new Error(`Plugin ${target} compilation produced no output`);
-  return wrapCommonJsBundle(makeHermesInteropEager(output));
+  return {
+    code: wrapCommonJsBundle(makeHermesInteropEager(output)),
+    inputs: sourceInputs(result.metafile.inputs),
+  };
 }
 
 export async function compilePlugin(entryPaths: {
@@ -427,10 +446,15 @@ export async function compilePlugin(entryPaths: {
 }): Promise<{
   clientBundle: string | null;
   serverBundle: string | null;
+  inputFiles: string[];
 }> {
-  const [clientBundle, serverBundle] = await Promise.all([
+  const [client, server] = await Promise.all([
     entryPaths.client ? compileTarget(entryPaths.client, "client") : null,
     entryPaths.server ? compileTarget(entryPaths.server, "server") : null,
   ]);
-  return { clientBundle, serverBundle };
+  return {
+    clientBundle: client?.code ?? null,
+    serverBundle: server?.code ?? null,
+    inputFiles: [...new Set([...(client?.inputs ?? []), ...(server?.inputs ?? [])])],
+  };
 }

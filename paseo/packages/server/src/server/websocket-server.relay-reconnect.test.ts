@@ -58,6 +58,8 @@ const sessionMock = vi.hoisted(() => {
     handleMessage = vi.fn(async () => {});
     handleBinaryFrame = vi.fn((_frame: unknown) => {});
     supports = vi.fn((capability: string) => this.args.clientCapabilities?.[capability] === true);
+    syncCursorsEnabled = vi.fn(() => false);
+    resumeSync = vi.fn(async () => {});
     updateClientCapabilities = vi.fn(
       (capabilities: Record<string, unknown> | null, source: object) => {
         this.args.clientCapabilities = capabilities;

@@ -35,7 +35,9 @@
     "profile:side-pane": "playwright test --config playwright.profile.config.ts side-pane-performance.spec.ts",
     "profile:workspace-switching": "node ./scripts/profile-workspace-switching.mjs",
     "profile:workspace-tabs": "node ./scripts/profile-workspace-tabs.mjs",
-    "build:mermaid-runtime": "node ./src/components/markdown/fence/mermaid/build-runtime.mjs"
+    "build:mermaid-runtime": "node ./src/components/markdown/fence/mermaid/build-runtime.mjs",
+    "build:locales": "node ./scripts/build-locale-assets.mjs",
+    "build:lucide-table": "node ./scripts/build-lucide-table.mjs"
   },
   "dependencies": {
     "@bacons/apple-targets": "^4.0.7",
@@ -94,6 +96,7 @@
     "expo-splash-screen": "~31.0.10",
     "expo-sqlite": "~16.0.10",
     "expo-system-ui": "~6.0.7",
+    "expo-updates": "~29.0.20",
     "fast-deep-equal": "^3.1.3",
     "htmlparser2": "^12.0.0",
     "i18next": "^26.3.0",
@@ -154,6 +157,7 @@
     "material-icon-theme": "^5.32.0",
     "playwright": "^1.56.1",
     "serve-sim": "^0.1.40",
+    "tsx": "^4.6.0",
     "typescript": "~5.9.2",
     "vitest": "^4.1.12",
     "ws": "^8.20.0"
