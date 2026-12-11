@@ -160,7 +160,7 @@
     "tsx": "^4.6.0",
     "typescript": "~5.9.2",
     "vitest": "^4.1.12",
-    "ws": "^8.20.0"
+    "ws": "^8.23.0"
   },
   "reanimated": {
     "staticFeatureFlags": {

@@ -132,7 +132,7 @@
     "oxlint-tsgolint": "^0.22.1",
     "playwright": "^1.56.1",
     "typescript": "^5.9.3",
-    "ws": "^8.20.0"
+    "ws": "^8.23.0"
   },
   "packageManager": "pnpm@9.15.0",
   "pnpm": {
