@@ -193,9 +193,12 @@ arrived() {
     herdr agent get "$NAME" 2>/dev/null | grep -qE '"agent_status": *"(working|blocked)"'
     return
   fi
+  [ "$ENGINE" != cc ] || SESSION_FILE=$(cc_session_file)
   [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ] && grep -qF "$BRIEF" "$SESSION_FILE"
 }
-if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked --timeout 60000 >/dev/null; then
+# herdr's error stays off the console unless the prompt is really not confirmed (a first turn that ends at once never
+# shows "working": agent_prompt_stalled with the prompt safely in).
+if ! PROMPT_ERR=$(herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked --timeout 60000 2>&1 >/dev/null); then
   # agent_prompt_stalled / timeout: the prompt may still have arrived (the session file is the
   # record). If not, the text can be sitting unsent in pi's input box (pi was still drawing its
   # start-up notices): one Enter submits it.
@@ -205,8 +208,11 @@ if ! herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked
     herdr agent wait "$NAME" --until working --until blocked --timeout 20000 >/dev/null 2>&1 || true
     sleep 2
   fi
-  arrived || fail "first prompt not confirmed; check with: herdr agent read $NAME --source recent-unwrapped --lines 40"
+  arrived || fail "first prompt not confirmed (herdr: $PROMPT_ERR); check with: herdr agent read $NAME --source recent-unwrapped --lines 40"
 fi
+
+# cc: the transcript where Claude Code really wrote it (launch-cc.sh), now that the first prompt is in.
+[ "$ENGINE" != cc ] || SESSION_FILE=$(cc_session_file)
 
 # agy: its conversation id (agy --conversation <id> resumes it); empty when its log did not name one.
 [ "$ENGINE" != agy ] || SESSION_ID=$(agy_conversation)

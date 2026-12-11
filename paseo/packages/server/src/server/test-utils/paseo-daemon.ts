@@ -16,6 +16,8 @@ import type { PushNotificationSender } from "../push/index.js";
 import type { AgentProfile } from "@getpaseo/protocol/messages";
 
 interface TestPaseoDaemonOptions {
+  /** Who may ask for sudo (default: the real /proc check, sudo/sudo-asker.ts). */
+  sudoAskerCheck?: import("../sudo/sudo-asker.js").SudoAskerChecker;
   daemonVersion?: string;
   desktopManaged?: boolean;
   downloadTokenTtlMs?: number;
@@ -110,6 +112,7 @@ export async function createTestPaseoDaemon(
         daemonStatusRpc: options.daemonStatusRpcCapability,
         relayConfig: options.relayConfigCapability,
       },
+      ...(options.sudoAskerCheck ? { sudoAskerCheck: options.sudoAskerCheck } : {}),
     });
     try {
       await startDaemonWithTimeout(daemon, TEST_DAEMON_START_TIMEOUT_MS);

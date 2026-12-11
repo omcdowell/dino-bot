@@ -17,7 +17,8 @@ function portOpen(port) {
 }
 
 /**
- * @param {{ tree: string, home: string, port: number, plugins?: Record<string,string>, log?: string, serverId?: string }} o
+ * @param {{ tree: string, home: string, port: number, plugins?: Record<string,string>, env?: Record<string,string>, log?: string, serverId?: string }} o
+ *   env: extra variables for the daemon (a plugin's own roots under the run folder)
  */
 export async function startDaemon(o) {
   if (o.port === 6767) throw new Error("port 6767 is the live daemon's; the layer uses its own");
@@ -42,6 +43,7 @@ export async function startDaemon(o) {
     PASEO_DICTATION_ENABLED: "0",
     PASEO_VOICE_MODE_ENABLED: "0",
     PASEO_SERVER_ID: o.serverId ?? "srv_iossim",
+    ...(o.env ?? {}),
   };
   const out = o.log ? openSync(o.log, "a") : "ignore";
   const child = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {

@@ -8,7 +8,7 @@
  */
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { BG_CAP_DEFAULT_MIN, liveBackgroundTask, readLiveBackgroundTask } from "../server/worker-bg-task";
 import { sessionErrorReader } from "../server/worker-errors";
@@ -123,6 +123,28 @@ test("bg-task: idle/done Claude Code worker with a live background task is runni
   const r = await resolveWorker(launch({ session: live }), ctx(now, { reportAt: T0 + 6 * MIN }));
   assert.equal(r.state, "finished");
   assert.equal(r.reason, "reported");
+});
+
+// 2026-12-11 (synthetic transcript, shaped like a real one): the worker started a long and a short job in the
+// background, sent a progress report 6 s later (bot-dm, status done by default), then carried on (a Bash, a Read, and a
+// turn on the short job's notification) while the long job ran. The long job started before the report, so it was taken
+// for the reported job's leftover and the worker showed finished("reported"). A worker that calls tools after its report
+// is still on the job: its live background task counts. One that stops at the report (text only after it) does not.
+test("bg-task: a task started before a mid-job report still counts when the worker carried on after the report", async () => {
+  const lines = readFileSync(join(import.meta.dirname, "fixtures", "cc-transcripts", "worker-mid-job-report.jsonl"), "utf8").trim().split("\n");
+  const worker = (extra: Partial<LaunchRecord> = {}) =>
+    launch({ worker: "test-worker", pane: "w1:p1", since: "2026-12-10T17:43:52.920Z", ts: "2026-12-10T17:43:57.936Z", minutes: 240, ...extra });
+  const agents = [{ name: "test-worker", pane_id: "w1:p1", agent_status: "done", agent_session: null }];
+  const reportAt = Date.parse("2026-12-11T00:56:34.537Z");
+  const now = Date.parse("2026-12-11T01:09:14.969Z");
+  const view = await resolveWorker(worker({ session: ccConfig("mid-job", lines) }), ctx(now, { reportAt, agents }));
+  assert.equal(view.state, "running");
+  assert.equal(view.background?.id, "bglong001");
+  // Cut after the report and the worker's last words: it stopped there, so the task is the reported job's.
+  const upToReport = lines.slice(0, lines.findIndex((l) => l.includes("Progress report sent.")) + 1);
+  const stopped = await resolveWorker(worker({ session: ccConfig("mid-job-stopped", upToReport) }), ctx(now, { reportAt, agents }));
+  assert.equal(stopped.state, "finished");
+  assert.equal(stopped.reason, "reported");
 });
 
 test("bg-task cap: running under the launch's minutes (else 30), stalled past it", async () => {

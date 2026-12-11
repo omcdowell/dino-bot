@@ -104,4 +104,23 @@ describe("withIosSceneLifecycle", () => {
       expect(SCENE_DELEGATE_SOURCE).toContain(call);
     }
   });
+
+  it("hands a cold-start link to the AppDelegate's open URL before React Native starts", () => {
+    // expo-router starts at expo-linking's initial URL, which is only set by
+    // application(_:open:); launchOptions alone left a cold start by link on /.
+    const connect = SCENE_DELEGATE_SOURCE.slice(
+      SCENE_DELEGATE_SOURCE.indexOf("willConnectTo session"),
+      SCENE_DELEGATE_SOURCE.indexOf("openURLContexts URLContexts"),
+    );
+    const handOver = connect.indexOf("openURLs(connectionOptions.urlContexts, in: appDelegate)");
+    const activity = connect.indexOf("continue: activity");
+    const start = connect.indexOf("appDelegate.startReactNative(");
+    expect(handOver).toBeGreaterThan(-1);
+    expect(activity).toBeGreaterThan(-1);
+    expect(handOver).toBeLessThan(start);
+    expect(activity).toBeLessThan(start);
+    expect(SCENE_DELEGATE_SOURCE).toMatch(
+      /private func openURLs\([^)]*\) \{\n {4}for context in URLContexts \{[\s\S]*?appDelegate\.application\(UIApplication\.shared, open: context\.url/,
+    );
+  });
 });

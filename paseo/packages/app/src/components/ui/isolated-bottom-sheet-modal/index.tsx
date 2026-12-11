@@ -4,6 +4,7 @@ import {
   type BottomSheetBackdropProps,
 } from "@gorhom/bottom-sheet";
 import React from "react";
+import { Keyboard } from "react-native";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef } from "react";
 import type { ElementRef, ReactNode } from "react";
 import { systemBackPress } from "./back-press";
@@ -68,7 +69,14 @@ export const IsolatedBottomSheetModal = forwardRef<
   useImperativeHandle(
     ref,
     () => ({
-      present: (...args) => modalRef.current?.present(...args),
+      // Every sheet takes input from the keyboard's owner when it opens. A keyboard left up by
+      // whatever opened it (the composer, a sheet below) covers the new sheet's body, and the
+      // focused field keeps its text, so the draft survives. A sheet with its own field focuses
+      // it after presenting, which brings the keyboard back for that field.
+      present: (...args) => {
+        Keyboard.dismiss();
+        modalRef.current?.present(...args);
+      },
       dismiss: (...args) => modalRef.current?.dismiss(...args),
       snapToIndex: (...args) => modalRef.current?.snapToIndex(...args),
       snapToPosition: (...args) => modalRef.current?.snapToPosition(...args),

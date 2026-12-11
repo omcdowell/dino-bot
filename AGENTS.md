@@ -26,10 +26,18 @@ The root has no dependencies: `npm test` works on a fresh clone with no `npm ins
 npm test                                   # root suite = node --test test/*.test.mjs (~25 s)
 node --test test/release.test.mjs          # one file
 node --test --test-name-pattern "rich look" test/tui-install.test.mjs   # matching tests only
-(cd optchat && CI=true npm ci && npm test)
-(cd paseo && CI=true npm ci && npm run build:server-deps)   # once: the SDK the bots plugin links
-(cd plugins/bots && npm ci && npm test && npm run typecheck)
+(cd optchat && CI=true ../build/pnpm.sh install --frozen-lockfile && npm test)
+(cd paseo && CI=true ../build/pnpm.sh install --frozen-lockfile && npm run build:server-deps)   # once: the SDK the bots plugin links
+(cd plugins/bots && ../../build/pnpm.sh install --frozen-lockfile && npm test && npm run typecheck)
 ```
+
+Installs use pnpm (`pnpm-lock.yaml` in `paseo/`, `optchat/`, `plugins/bots/`, `addons/paseo-apns/`;
+`build/pnpm.sh` runs the version pinned in `paseo/package.json` `packageManager`, through npm when
+it is not on PATH). Every checkout's `node_modules` are hard links into the one pnpm store, so
+worktrees cost little disk. The layout is npm's flat one (`node-linker=hoisted` in each `.npmrc`:
+Expo, Metro and Electron need it); `npm run` and `npm pack` work as before. Add or change a
+dependency with `pnpm add`/`pnpm install` in that folder, never `npm install` (it would write a
+`package-lock.json`). `build/sigstore/` stays on npm (`npm ci`; see `build/vendor-sigstore.sh`).
 
 The release workflow (`.github/workflows/release.yml`) runs the same `npm test`, on `v*` tags only
 (no push or PR runs: Actions minutes; `build/workflow-check.py` enforces it). Do not run

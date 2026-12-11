@@ -1,5 +1,28 @@
 # Changelog
 
+## v0.1.23
+
+### Daemon and bots
+
+- Sudo approval: `dinobot sudo -- <command>` (and `paseo sudo`) asks the paired app for the sudo password through
+  sudo's askpass helper; the app shows a card with Approve and Deny. `daemon.sudoApproval` (`PASEO_SUDO_APPROVAL`)
+  turns it off.
+- Plain Send queues the message until the current turn ends; "Send now" steers the running turn. Bot DMs still steer.
+- `bot-worker add` merges into the record `launch.sh` wrote instead of replacing it; a mid-job report no longer hides
+  a live background task.
+
+### Build
+
+- The repo is built and installed with pnpm 9.15 (hoisted linker, one shared store) instead of npm.
+
+### Fixed
+
+- Group chat screen no longer blank on iOS (the composer's swipe controller runs under Hermes); a plugin screen that
+  fails shows its error below the header with Retry.
+- iOS: a cold-start link reaches the app under the UIScene lifecycle.
+- Every bottom sheet puts the keyboard away when it opens; the usage sheet opened from the composer keeps the draft.
+- iOS simulator gate: one fixed tree path, follow a run still in progress, steadier clock.
+
 ## v0.1.22
 
 ### Install and update

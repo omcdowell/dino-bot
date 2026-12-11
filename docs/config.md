@@ -93,6 +93,7 @@ file in advance. Provider sign-in still happens on the phone (or with `setup.sig
 | `daemon.sync.constrainedLanes` | true / false | `true` | `PASEO_CONSTRAINED_LANES` | Constrained mode (R11): urgent lanes first while the phone reports a poor link. Rollback: false, then restart. *daemon.env* `PASEO_CONSTRAINED_LANES` (only when set) |
 | `daemon.uploads.acks` | true / false | `true` | `PASEO_UPLOAD_ACKS` | Acknowledged uploads with offset resume (R11). Rollback: false, then restart. *daemon.env* `PASEO_UPLOAD_ACKS` (only when set) |
 | `daemon.dictation.opus` | true / false | `true` | `PASEO_DICTATION_OPUS` | Opus-compressed dictation audio from the phone. Rollback: false, then restart. *daemon.env* `PASEO_DICTATION_OPUS` (only when set) |
+| `daemon.sudoApproval` | true / false | `true` | `PASEO_SUDO_APPROVAL` | Sudo approval: `dinobot sudo -- <command>` asks the paired app for the sudo password (a card with Approve and Deny). Rollback: false, then restart. *daemon.env* `PASEO_SUDO_APPROVAL` (only when set) |
 | `daemon.pluginHost` | `inprocess` / `child` | `inprocess` | `PASEO_PLUGIN_HOST` | Where prebuilt plugins run (R13). child: every plugin compiled and run in a child process (the rollback). *daemon.env* `PASEO_PLUGIN_HOST` (only when set) |
 | `daemon.priority.lingerMs` | whole number ≥ 0 |  | `PASEO_PRIORITY_LINGER_MS` | Priority sync: how long a stream frame may wait to be merged (0: never merged). *daemon.env* `PASEO_PRIORITY_LINGER_MS` (only when set) |
 | `daemon.priority.lowWaterBytes` | whole number ≥ 0 |  | `PASEO_PRIORITY_LOW_WATER_BYTES` | Priority sync: socket buffer below which the next lane is sent. *daemon.env* `PASEO_PRIORITY_LOW_WATER_BYTES` (only when set) |
@@ -191,6 +192,7 @@ is written (setup, update, `dinobot config set`). Rollback flags were `=0`; the 
 | `PASEO_STT_BATCH_COMMIT_EVERY_SECONDS` | `dictation.batchCommitEverySeconds` |
 | `PASEO_STT_CUDA_LIBRARY_PATH` | `dictation.cudaLibraryPath` |
 | `PASEO_STT_PROVIDER` | `dictation.localDevice` |
+| `PASEO_SUDO_APPROVAL` | `daemon.sudoApproval` |
 | `PASEO_SYNC_CURSORS` | `daemon.sync.cursors` |
 | `PASEO_UPLOAD_ACKS` | `daemon.uploads.acks` |
 | `PASEO_ZSTD_FRAMES` | `daemon.sync.zstdFrames` |
@@ -210,6 +212,7 @@ Written by DinoBot into daemon.env from config (edit the key, not the file):
 | `PASEO_CONSTRAINED_LANES` | `daemon.sync.constrainedLanes` |
 | `PASEO_UPLOAD_ACKS` | `daemon.uploads.acks` |
 | `PASEO_DICTATION_OPUS` | `daemon.dictation.opus` |
+| `PASEO_SUDO_APPROVAL` | `daemon.sudoApproval` |
 | `PASEO_PLUGIN_HOST` | `daemon.pluginHost` |
 | `PASEO_PRIORITY_LINGER_MS` | `daemon.priority.lingerMs` |
 | `PASEO_PRIORITY_LOW_WATER_BYTES` | `daemon.priority.lowWaterBytes` |
@@ -357,7 +360,7 @@ The daemon (Paseo) reads these; each one overrides a key of the daemon's own con
 | `TTS_MODEL` | `features.voiceMode.tts.model` |
 | `TTS_VOICE` | `features.voiceMode.tts.voice` |
 
-### Internal (48)
+### Internal (51)
 
 Set by DinoBot, the daemon or the bots plugin for their own child processes. Do not set them.
 
@@ -406,6 +409,9 @@ Set by DinoBot, the daemon or the bots plugin for their own child processes. Do 
 | `PASEO_PACK_COMMAND` | The command the daemon runs to add a pack (`dinobot pack add <name>`); set in daemon.env. |
 | `PASEO_SECRETS_DIR` | Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Unset: PASEO_HOME. |
 | `PASEO_SERVER_ID` | Daemon id override (tests). |
+| `PASEO_SUDO_CLI` | Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting. |
+| `PASEO_SUDO_NODE` | Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting. |
+| `PASEO_SUDO_REQUEST` | Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting. |
 | `PASEO_SUPERVISED` | Set by the supervisor or the desktop app. |
 | `PASEO_TERMINAL_ACTIVITY_URL` | Set by the daemon in agent and terminal processes. |
 | `PASEO_TERMINAL_ID` | Set by the daemon in agent and terminal processes. |

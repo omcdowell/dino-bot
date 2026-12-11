@@ -217,3 +217,42 @@ test("add --engine agy --session-id records an Antigravity worker and its conver
   assert.equal(await run(["list", "--all"], h.deps), 0);
   assert.ok(h.out.some((l) => l.includes("agy-w")), h.out.join("\n"));
 });
+
+// 2026-12-11 (two workers seen in use): launch.sh's full record, then 0.15 s later the bot's own bare
+// `bot-worker add <name>` (SKILL.md and the bot prompt told it to): the bare record became the latest launch, without
+// session, engine or minutes, so the background-task and stall checks had nothing to read.
+const FULL = [
+  "--pane", "w1:p1", "--bot", "test-bot", "--session", "/home/user/.claude/projects/-tmp-wt/sess-0001.jsonl",
+  "--launch-id", "test-worker-0001", "--since", "2026-10-08T06:59:55.000Z", "--engine", "cc", "--session-id", "sess-0001", "--minutes", "240",
+];
+
+test("add: a bare add after launch.sh's full record for the same pane keeps the launch's fields", async () => {
+  const h = harness({ PASEO_AGENT_ID: "agent-1" }, [{ name: "test-worker", pane_id: "w1:p1", agent_status: "working" }]);
+  assert.equal(await run(["add", "test-worker", ...FULL], h.deps), 0);
+  h.tick(150);
+  assert.equal(await run(["add", "test-worker"], h.deps), 0);
+  const [full, bare] = h.registry();
+  assert.deepEqual(bare, { ...full, ts: "2026-10-08T07:00:00.150Z" });
+  // Hours later, again: still the same launch.
+  h.tick(7 * 3600_000);
+  assert.equal(await run(["add", "test-worker"], h.deps), 0);
+  assert.equal(h.registry()[2].minutes, 240);
+  assert.equal(h.registry()[2].since, "2026-10-08T06:59:55.000Z");
+});
+
+test("add: no merge across a done, another pane or another launch id", async () => {
+  const h = harness({ PASEO_AGENT_ID: "agent-1" }, [{ name: "test-worker", pane_id: "w1:p1", agent_status: "working" }]);
+  assert.equal(await run(["add", "test-worker", ...FULL], h.deps), 0);
+  assert.equal(await run(["add", "test-worker", "--pane", "w1:p2"], h.deps), 0);
+  assert.equal(h.registry()[1].minutes, undefined);
+  assert.equal(await run(["add", "test-worker", ...FULL], h.deps), 0);
+  assert.equal(await run(["done", "test-worker"], h.deps), 0);
+  h.tick(1);
+  assert.equal(await run(["add", "test-worker"], h.deps), 0);
+  assert.equal(h.registry()[4].minutes, undefined);
+  h.tick(1);
+  assert.equal(await run(["add", "test-worker", ...FULL], h.deps), 0);
+  assert.equal(await run(["add", "test-worker", "--pane", "w1:p1", "--launch-id", "test-worker-new", "--bot", "test-bot"], h.deps), 0);
+  assert.equal(h.registry()[6].minutes, undefined);
+  assert.equal(h.registry()[6].id, "test-worker-new");
+});

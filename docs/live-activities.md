@@ -58,7 +58,7 @@ On the Mac:
 ```sh
 git clone --depth 1 https://github.com/omcdowell/dino-bot.git dinobot
 cd dinobot/paseo
-npm ci
+../build/pnpm.sh install --frozen-lockfile   # pnpm at the pinned version (through npm if you have no pnpm)
 cd packages/app
 export PASEO_BUNDLE_ID=com.yourname.dinobot       # your bundle ID
 export PASEO_APPLE_TEAM_ID=<TEAM_ID>             # your Team ID

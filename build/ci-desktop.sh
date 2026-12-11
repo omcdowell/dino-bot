@@ -36,17 +36,17 @@ want_node=v$(q s.node)
 P=$SRC/paseo
 [ -z "$(git -C "$SRC" status --porcelain --untracked-files=no -- paseo)" ] || { echo "ci-desktop: $P has uncommitted changes; commit first" >&2; exit 2; }
 
-# lefthook's npm postinstall runs `lefthook install -f` unless CI is set; inside this monorepo (or on a
-# host with a global core.hooksPath) that overwrites someone else's git hooks. paseo/package.json
-# blocks it for npm 12 (allowScripts lefthook: false); CI=true covers npm 11. GitHub sets CI anyway.
+# lefthook's postinstall runs `lefthook install -f` unless CI is set; inside this monorepo (or on a
+# host with a global core.hooksPath) that overwrites someone else's git hooks. pnpm never runs it
+# (not in paseo/package.json pnpm.onlyBuiltDependencies); CI=true covers it anyway.
 export CI=${CI:-true}
 export PASEO_FLAVOUR=public LEFTHOOK=0 EXPO_NO_TELEMETRY=1 CSC_IDENTITY_AUTO_DISCOVERY=false
 export NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=4096}
 cd "$P"
-say "npm ci"
-npm ci --no-audit --no-fund
-# Electron's binary (and the licence files electron-builder.dinobot.cjs insists on); npm 12 skips
-# install scripts it was not told to allow, so fetch it explicitly. Idempotent.
+say "pnpm install (frozen lockfile)"
+"$HERE/build/pnpm.sh" install --frozen-lockfile
+# Electron's binary (and the licence files electron-builder.dinobot.cjs insists on); install scripts
+# run only when approved by name (electron's is not), so fetch it explicitly. Idempotent.
 node node_modules/electron/install.js
 say "app deps + server (the desktop bundle packs the server's built-in plugins)"
 npm run build:app-deps

@@ -1,7 +1,7 @@
-diff --git a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
+diff --git a/lib/commonjs/web/registry.js b/lib/commonjs/web/registry.js
 index 120ff60..d1ff102 100644
---- a/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
-+++ b/node_modules/react-native-unistyles/lib/commonjs/web/registry.js
+--- a/lib/commonjs/web/registry.js
++++ b/lib/commonjs/web/registry.js
 @@ -10,6 +10,17 @@ class UnistylesRegistry {
    stylesheets = new Map();
    stylesCache = new Set();
@@ -97,10 +97,10 @@ index 120ff60..d1ff102 100644
      this.stylesCache.clear();
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
-diff --git a/node_modules/react-native-unistyles/lib/module/web/registry.js b/node_modules/react-native-unistyles/lib/module/web/registry.js
+diff --git a/lib/module/web/registry.js b/lib/module/web/registry.js
 index 6362f43..8e769f8 100644
---- a/node_modules/react-native-unistyles/lib/module/web/registry.js
-+++ b/node_modules/react-native-unistyles/lib/module/web/registry.js
+--- a/lib/module/web/registry.js
++++ b/lib/module/web/registry.js
 @@ -6,6 +6,17 @@ export class UnistylesRegistry {
    stylesheets = new Map();
    stylesCache = new Set();
@@ -196,10 +196,10 @@ index 6362f43..8e769f8 100644
      this.stylesCache.clear();
      this.dependenciesMap.clear();
      this.disposeListenersMap.clear();
-diff --git a/node_modules/react-native-unistyles/src/web/registry.ts b/node_modules/react-native-unistyles/src/web/registry.ts
+diff --git a/src/web/registry.ts b/src/web/registry.ts
 index 39e0d9d..a21ba95 100644
---- a/node_modules/react-native-unistyles/src/web/registry.ts
-+++ b/node_modules/react-native-unistyles/src/web/registry.ts
+--- a/src/web/registry.ts
++++ b/src/web/registry.ts
 @@ -9,7 +9,24 @@ import { error, extractUnistyleDependencies, generateHash } from './utils'
  export class UnistylesRegistry {
      private readonly stylesheets = new Map<StyleSheetWithSuperPowers<StyleSheet>, StyleSheet>()

@@ -40,43 +40,48 @@ export function isDismissSwipe(g: SwipeGesture, intent: SwipeIntent): boolean {
  * then the text wrapper's start capture when the touch lands on the text, then move captures.
  * Selection changes and blur come from the input at any time. Every handler answers false.
  */
-export class SwipeDismissController {
-  private startedOnText = false;
-  private done = false;
-  private hasRange = false;
-  private selectionMoved = false;
+export interface SwipeDismissController {
+  onBoxStart(): boolean;
+  onTextStart(): boolean;
+  onBoxMove(g: SwipeGesture): boolean;
+  onSelectionChange(sel: { start: number; end: number }): void;
+  onBlur(): void;
+}
 
-  constructor(private readonly dismiss: () => void) {}
-
-  onBoxStart = (): boolean => {
-    this.startedOnText = false;
-    this.done = false;
-    this.selectionMoved = false;
-    return false;
-  };
-
-  onTextStart = (): boolean => {
-    this.startedOnText = true;
-    return false;
-  };
-
-  onBoxMove = (g: SwipeGesture): boolean => {
-    if (this.done) return false;
-    const selecting = this.hasRange || this.selectionMoved;
-    if (isDismissSwipe(g, { startedOnText: this.startedOnText, selecting })) {
-      this.done = true;
-      this.dismiss();
-    }
-    return false;
-  };
-
-  onSelectionChange = (sel: { start: number; end: number }): void => {
-    this.hasRange = sel.end !== sel.start;
-    this.selectionMoved = true;
-  };
-
-  onBlur = (): void => {
-    this.hasRange = false;
-    this.selectionMoved = false;
+// A closure, not a class: the phone's Hermes evaluates plugin bundles from source and has no ES
+// classes (Metro lowers them for app code; plugin bundles skip Metro). A class here made the group
+// composer throw on its first render. test/plugin-compile.test.ts runs the bundle through hermesc.
+export function createSwipeDismissController(dismiss: () => void): SwipeDismissController {
+  let startedOnText = false;
+  let done = false;
+  let hasRange = false;
+  let selectionMoved = false;
+  return {
+    onBoxStart: () => {
+      startedOnText = false;
+      done = false;
+      selectionMoved = false;
+      return false;
+    },
+    onTextStart: () => {
+      startedOnText = true;
+      return false;
+    },
+    onBoxMove: (g) => {
+      if (done) return false;
+      if (isDismissSwipe(g, { startedOnText, selecting: hasRange || selectionMoved })) {
+        done = true;
+        dismiss();
+      }
+      return false;
+    },
+    onSelectionChange: (sel) => {
+      hasRange = sel.end !== sel.start;
+      selectionMoved = true;
+    },
+    onBlur: () => {
+      hasRange = false;
+      selectionMoved = false;
+    },
   };
 }

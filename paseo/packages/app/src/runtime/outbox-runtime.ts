@@ -17,8 +17,10 @@ export function startOutboxRuntime(store: HostRuntimeStore): () => void {
     getClient: (serverId) => store.getClient(serverId) as OutboxSendClient | null,
     isOnline: (serverId) => store.getSnapshot(serverId)?.connectionStatus === "online",
     features: (serverId) => {
-      const features = useSessionStore.getState().sessions[serverId]?.serverInfo?.features;
+      const serverInfo = useSessionStore.getState().sessions[serverId]?.serverInfo;
+      const features = serverInfo?.features;
       return {
+        handshaken: Boolean(serverInfo),
         messageReceivedAck: features?.messageReceivedAck === true,
         agentMessageQueue: features?.agentMessageQueue === true,
         imageUploads: features?.imageUploads === true,

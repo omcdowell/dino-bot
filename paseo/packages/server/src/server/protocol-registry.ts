@@ -34,6 +34,7 @@ export type InboundHandlerGroup =
   | "provider"
   | "schedule"
   | "subscription"
+  | "sudo"
   | "sync"
   | "terminal"
   | "voiceAndControl"
@@ -124,6 +125,9 @@ export const INBOUND_REGISTRY: { readonly [T in InboundType]: InboundEntry } = {
   "plugin.disable.request": { handler: "plugin", since: 1 },
   "plugin.remove.request": { handler: "plugin", since: 1 },
   "plugin.rpc.invoke.request": { handler: "plugin", since: 1 },
+  "sudo.ask.request": { handler: "sudo", since: 1 },
+  "sudo.list_requests.request": { handler: "sudo", since: 1 },
+  "sudo.answer.request": { handler: "sudo", since: 1 },
   "agent.timeline.append.request": { handler: "agentTimeline", since: 1 },
   "agent.skills.get_status.request": { handler: "orchestrationSkills", since: 1 },
   "agent.skills.reconcile.request": { handler: "orchestrationSkills", since: 1 },
@@ -296,6 +300,9 @@ export const OUTBOUND_REGISTRY: { readonly [T in OutboundType]: OutboundEntry } 
   "plugin.disable.response": { lane: 1, since: 1 },
   "plugin.remove.response": { lane: 1, since: 1 },
   "plugin.rpc.invoke.response": { lane: 1, since: 1 },
+  "sudo.ask.response": { lane: 1, since: 1 },
+  "sudo.list_requests.response": { lane: 1, since: 1 },
+  "sudo.answer.response": { lane: 1, since: 1 },
   "agent.timeline.append.response": { lane: 1, since: 1 },
   "agent.skills.get_status.response": { lane: 1, since: 1 },
   "agent.skills.reconcile.response": { lane: 1, since: 1 },
@@ -320,6 +327,7 @@ export const OUTBOUND_REGISTRY: { readonly [T in OutboundType]: OutboundEntry } 
   agent_patch: { lane: 2, since: 1 },
   "sync.heads": { lane: 2, since: 1, capability: CLIENT_CAPS.syncCursors },
   "plugin.event": { lane: 1, since: 1 },
+  "sudo.requests.update": { lane: 1, since: 1 },
   workspace_update: { lane: 2, since: 1 },
   "workspace.label.list.response": { lane: 1, since: 1 },
   "workspace.label.update": { lane: 1, since: 1 },

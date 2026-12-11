@@ -354,6 +354,26 @@ function SystemLine({ text, icon, c }: { text: string; icon: keyof typeof SYSTEM
   );
 }
 
+/** A failed load: the reason and a Retry, never a blank screen. */
+function LoadError({ text, onRetry, c, testID }: { text: string; onRetry?: () => void; c: Colors; testID: string }) {
+  return (
+    <View testID={testID} style={{ gap: 10, alignItems: "flex-start" }}>
+      <Text style={{ color: c.statusDanger }}>{text}</Text>
+      {onRetry ? (
+        <Pressable
+          testID={`${testID}-retry`}
+          accessibilityRole="button"
+          onPress={onRetry}
+          hitSlop={8}
+          style={{ paddingVertical: 6, paddingHorizontal: 14, borderRadius: 8, borderWidth: 1, borderColor: c.border }}
+        >
+          <Text style={{ color: c.foreground }}>Retry</Text>
+        </Pressable>
+      ) : null}
+    </View>
+  );
+}
+
 function Transcript({
   ctx,
   messages,
@@ -363,6 +383,7 @@ function Transcript({
   error,
   now,
   headerInset,
+  onRetry,
 }: {
   ctx: Ctx;
   messages: RoomMessage[];
@@ -373,6 +394,8 @@ function Transcript({
   now: number;
   /** Header D's height (`floatingHeaderInset`); the host's ScrollView already leaves it free. */
   headerInset?: number;
+  /** Load the thread again after an error. */
+  onRetry?: () => void;
 }) {
   const { c } = ctx;
   const items = useMemo(() => threadItems(messages, ctx.group, ctx.names), [messages, ctx.group, ctx.names]);
@@ -418,7 +441,7 @@ function Transcript({
     >
       <View style={{ paddingTop: 16, gap: 14 }}>
       {isLoading ? <ActivityIndicator color={c.foregroundMuted} /> : null}
-      {error ? <Text style={{ color: c.statusDanger }}>{errorText(error)}</Text> : null}
+      {error ? <LoadError testID="group-thread-error" text={errorText(error)} onRetry={onRetry} c={c} /> : null}
       {!isLoading && !error && !items.length && !pending.length ? (
         <Text style={{ color: c.foregroundMuted, textAlign: "center", marginTop: 24, fontSize: 14 }}>
           No messages yet. Every message goes to {leadsLabel(ctx.group, ctx.names)}; @name wakes others too.
@@ -1320,7 +1343,7 @@ export function GroupScreen({
 }: PluginScreenProps & { floatingHeaderInset?: number }) {
   const c = theme.colors;
   const groupId = params.groupId ?? "";
-  const { groups, isLoading: listLoading, error: listError } = useRoomsList();
+  const { groups, isLoading: listLoading, error: listError, refetch: refetchList } = useRoomsList();
   const { bots } = useBotsData();
   const summary = groups.find((g) => g.id === groupId);
   const toast = useToast();
@@ -1374,10 +1397,15 @@ export function GroupScreen({
       <View style={{ flex: 1, backgroundColor: c.surface0, padding: 24, paddingTop: 24 + (floatingHeaderInset ?? 0) }}>
         {listLoading ? (
           <ActivityIndicator color={c.foregroundMuted} />
+        ) : listError ? (
+          <LoadError
+            testID="group-list-error"
+            text={`Groups are not available on this host (${errorText(listError)}).`}
+            onRetry={() => void refetchList()}
+            c={c}
+          />
         ) : (
-          <Text style={{ color: listError ? c.statusDanger : c.foregroundMuted }}>
-            {listError ? `Groups are not available on this host (${errorText(listError)}).` : `No group "${groupId}".`}
-          </Text>
+          <Text style={{ color: c.foregroundMuted }}>{`No group "${groupId}".`}</Text>
         )}
       </View>
     );
@@ -1455,6 +1483,7 @@ export function GroupScreen({
         error={thread.error}
         now={now}
         headerInset={floatingHeaderInset}
+        onRetry={() => void thread.refetch()}
       />
       <TypingLine ctx={ctx} members={thread.members} />
       <Composer

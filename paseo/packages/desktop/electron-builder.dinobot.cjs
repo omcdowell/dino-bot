@@ -32,7 +32,7 @@ const { win: _win, nsis: _nsis, ...shared } = base;
 // Electron's licence and Chromium's notices, where Settings > About > Licences opens them
 // (resources/licences/, the same on macOS and Linux).
 // electron-builder skips a missing extraResources file silently, so check them here: a build
-// without Electron's own download (npm ci with the binary download skipped) must not ship without
+// without Electron's own download (an install with the binary download skipped) must not ship without
 // the notices. Fix: node node_modules/electron/install.js
 const electronDist = path.join(path.dirname(require.resolve("electron/package.json")), "dist");
 const licenceResources = [

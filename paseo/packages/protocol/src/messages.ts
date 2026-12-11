@@ -28,6 +28,16 @@ import { ProviderPaseoToolsPolicySchema } from "./provider-config.js";
 import { TOOL_CALL_ICON_NAMES } from "./agent-types.js";
 import { WORKSPACE_LABEL_COLORS } from "./workspace-labels.js";
 import {
+  SudoAnswerRequestSchema,
+  SudoAnswerResponseSchema,
+  SudoAskRequestSchema,
+  SudoAskResponseSchema,
+  SudoListRequestsRequestSchema,
+  SudoListRequestsResponseSchema,
+  SudoRequestsUpdateMessageSchema,
+} from "./sudo-messages.js";
+export * from "./sudo-messages.js";
+import {
   ScheduleCreateRequestSchema,
   ScheduleListRequestSchema,
   ScheduleInspectRequestSchema,
@@ -3428,6 +3438,8 @@ export const SessionEventSubscriptionSchema = z.enum([
   "hub.execution.agent.stream",
   // server_info.features.pluginEvents: events a plugin's server pushes to its client (server.emit).
   "plugin.event",
+  // server_info.features.sudoApproval: the host's open sudo requests (sudo-messages.ts).
+  "sudo.requests.update",
 ]);
 export type SessionEventSubscription = z.infer<typeof SessionEventSubscriptionSchema>;
 export const SessionEventsSetSubscriptionRequestSchema = z.object({
@@ -3464,6 +3476,9 @@ export const SubscriptionReleaseResponseSchema = z.object({
 
 export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   BrowserHostRegisterRequestSchema,
+  SudoAskRequestSchema,
+  SudoListRequestsRequestSchema,
+  SudoAnswerRequestSchema,
   SubscriptionReleaseRequestSchema,
   SessionEventsSetSubscriptionRequestSchema,
   HubExecutionAgentCreateRequestSchema,
@@ -4018,6 +4033,9 @@ export const ServerInfoStatusPayloadSchema = z
         leanTimeline: z.boolean().optional(),
         // COMPAT(pluginEvents): added in v0.11.3, remove gate after 2027-04-10.
         pluginEvents: z.boolean().optional(),
+        // COMPAT(sudoApproval): added in v0.11.3, remove gate after 2027-06-10. False or absent:
+        // the host has sudo approval off (or predates it); the app shows no sudo requests.
+        sudoApproval: z.boolean().optional(),
         // COMPAT(checkedUplink): added in v0.11.3, remove gate after 2027-04-10. The daemon reads
         // client JSON frames sent as checked DEFLATE frames (binary-frames/compressed-json).
         checkedUplink: z.boolean().optional(),
@@ -7489,6 +7507,10 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   AgentPatchMessageSchema,
   SyncHeadsMessageSchema,
   PluginEventMessageSchema,
+  SudoAskResponseSchema,
+  SudoListRequestsResponseSchema,
+  SudoAnswerResponseSchema,
+  SudoRequestsUpdateMessageSchema,
   WorkspaceUpdateMessageSchema,
   WorkspaceLabelListResponseSchema,
   WorkspaceLabelUpdateSchema,

@@ -127,7 +127,10 @@ describe("services", () => {
     assert.match(u["dinobot-herdr.service"], /Environment=HERDR_SESSION=paseo-bots/);
     assert.match(u["dinobot-herdr-gc@.service"], /HERDR_SESSION=%i/);
     assert.match(u["dinobot-herdr-gc@.service"], /herdr-gc --session %i --apply/);
-    assert.ok(!Object.values(u).join("").includes("sudo"));
+    // No unit runs sudo. The units embed the temp HOME, whose path is the checkout's (any name), so
+    // drop it before looking for a sudo command word.
+    const text = Object.values(u).join("\n").replaceAll(L.home, "<home>");
+    assert.doesNotMatch(text, /(^|[\s=;&|"'/])sudo(\s|$)/m);
   });
   it("launchd agents are valid-looking plists with RunAtLoad", () => {
     const L = fakeLayout();

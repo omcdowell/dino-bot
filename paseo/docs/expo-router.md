@@ -116,6 +116,13 @@ targets.
 Both paths converge on `navigateToAgent()`. Do not make notification routing
 guess a workspace, and do not add a workspace to the stable agent URL format.
 
+On iOS a cold start by link begins at expo-linking's initial URL, which only
+`application(_:open:)` sets; React Native's `launchOptions` URL is not read.
+Under the UIScene lifecycle iOS no longer calls that on launch, so
+`SceneDelegate` (`packages/app/plugins/with-ios-scene-lifecycle.js`) hands the
+connection's URLs to it before React Native starts. Without that the app starts
+at `/` and the startup redirect (mobile home or last workspace) wins.
+
 ## Params
 
 Required dynamic params belong to the matched route.

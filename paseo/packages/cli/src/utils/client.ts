@@ -28,6 +28,11 @@ export interface ConnectOptions {
   target: DaemonTarget;
   timeout?: number;
   instance?: DaemonInstance;
+  /**
+   * Prove only the local credential, never PASEO_PASSWORD (`paseo sudo`'s askpass helper: the
+   * daemon lets a local-credential session ask for sudo, and treats a password session as the app).
+   */
+  localCredentialOnly?: boolean;
 }
 export function resolveClientPaseoHome(
   target: DaemonTarget,
@@ -327,6 +332,25 @@ async function connectSelectedDaemon(options: ConnectOptions): Promise<DaemonCli
   const home = resolveClientPaseoHome(options.target);
   const clientId = await getOrCreateCliClientId(home);
   const nodeWebSocketFactory = createNodeWebSocketFactory();
+
+  if (options.localCredentialOnly) {
+    const token = readLocalCredentialForTarget(home, explicitHost);
+    if (!token) {
+      throw new Error(
+        `No local credential for ${explicitHost}: this needs the daemon running on this machine.`,
+      );
+    }
+    const local = await tryConnectHost(
+      explicitHost,
+      { kind: "localCredential", token },
+      home,
+      clientId,
+      Math.max(1, deadline - Date.now()),
+      nodeWebSocketFactory,
+    );
+    if ("client" in local) return local.client;
+    throw local.error;
+  }
 
   if (explicitHost?.trim().startsWith("ssh://")) {
     const target = parseSshTransportUri(explicitHost.trim());

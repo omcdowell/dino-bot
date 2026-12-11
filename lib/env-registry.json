@@ -944,6 +944,18 @@
     "PASEO_SOURCE_CHECKOUT_PATH": {
       "kind": "dev"
     },
+    "PASEO_SUDO_CLI": {
+      "kind": "internal",
+      "note": "Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting."
+    },
+    "PASEO_SUDO_NODE": {
+      "kind": "internal",
+      "note": "Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting."
+    },
+    "PASEO_SUDO_REQUEST": {
+      "kind": "internal",
+      "note": "Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting."
+    },
     "PASEO_SUPERVISED": {
       "kind": "internal",
       "note": "Set by the supervisor or the desktop app."

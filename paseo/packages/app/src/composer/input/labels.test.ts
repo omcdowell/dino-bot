@@ -62,11 +62,11 @@ describe("composer input labels", () => {
         submitButtonAccessibilityLabel: undefined,
         canPressLoadingButton: false,
         defaultActionQueues: false,
-        defaultSendBehavior: "steer",
+        defaultSendBehavior: "queue",
         isAgentRunning: true,
         t,
       }),
-    ).toBe("Send and steer");
+    ).toBe("Send and interrupt");
     expect(
       resolveSubmitAccessibilityLabel({
         submitButtonAccessibilityLabel: undefined,

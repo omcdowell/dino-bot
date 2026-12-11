@@ -8,8 +8,9 @@ const AppliedMigrationsSchema = z.strictObject({ applied: z.array(z.string()) })
 /**
  * `sendBehavior` defaulted to "interrupt" for the months before steering existed, and defaults
  * are materialized into storage on first load, so a stored "interrupt" cannot be told apart from
- * a deliberate one. This flips every stored "interrupt" to "steer" exactly once; picking
- * "interrupt" afterwards sticks.
+ * a deliberate one. This flips every stored "interrupt" to the default, queue, exactly once;
+ * picking "interrupt" afterwards sticks. (It flipped to "steer" until plain Send stopped
+ * steering; a stored "steer" now parses as queue.)
  */
 const STEER_DEFAULT_MIGRATION = "steer-default";
 
@@ -39,7 +40,7 @@ export async function migrateAppSettings(
   let migrated = settings;
   if (!applied.has(STEER_DEFAULT_MIGRATION)) {
     migrated =
-      migrated.sendBehavior === "interrupt" ? { ...migrated, sendBehavior: "steer" } : migrated;
+      migrated.sendBehavior === "interrupt" ? { ...migrated, sendBehavior: "queue" } : migrated;
     applied.add(STEER_DEFAULT_MIGRATION);
     addedMigration = true;
   }

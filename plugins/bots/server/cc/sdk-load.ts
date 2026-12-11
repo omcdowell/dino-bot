@@ -8,7 +8,7 @@
  * Only the JS package: its optional native Claude Code binary is never fetched, the bot runs the `claude` the TUI runs
  * (DINOBOT_CLAUDE_BIN, findClaude). sdk.mjs imports Node built-ins only, so it needs no node_modules of its own.
  *
- * A source checkout uses the plugin's own node_modules copy (npm ci) when it is that version.
+ * A source checkout uses the plugin's own node_modules copy (its pnpm install) when it is that version.
  */
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";

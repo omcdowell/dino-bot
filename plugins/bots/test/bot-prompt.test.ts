@@ -16,7 +16,10 @@ test("the section always has messages and house rules; workers and rooms only wh
   assert.doesNotMatch(plain, /## Workers|herdr|launch\.sh/);
   assert.doesNotMatch(plain, /## Group chats|bot-room/);
   const full = botPromptText({ ...base, workers: true, rooms: true });
-  assert.match(full, /## Workers[\s\S]*engine \(Claude Code or pi\) and model Sam chose for workers[\s\S]*launch\.sh[\s\S]*`ann-`[\s\S]*bot-dm ann --from worker:<name> --kind report[\s\S]*bot-worker add <name>/);
+  assert.match(full, /## Workers[\s\S]*engine \(Claude Code or pi\) and model Sam chose for workers[\s\S]*launch\.sh[\s\S]*`ann-`[\s\S]*bot-dm ann --from worker:<name> --kind report[\s\S]*launch\.sh registers it[\s\S]*bot-worker done <name>/);
+  // launch.sh registers the worker; a second, bare `bot-worker add` from the bot is not asked for (2026-12-11).
+  assert.doesNotMatch(full, /Right after `herdr agent start <name> \.\.\.` and its first prompt, run `bot-worker add/);
+  assert.match(full, /do not add it again yourself/);
   assert.match(full, /how to change the default engine or model for your workers when asked/);
   // escalation: the stuck rule workers are given, and the notifier's DMs
   assert.match(full, /If you are stuck \(decision, permission, sign-in, an error you cannot fix\), send `bot-dm ann --from worker:<name> --kind report --status blocked --text "BLOCKED: <what you need>"`, then wait\. Never ask a question only in your own chat\./);

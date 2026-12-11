@@ -12,7 +12,7 @@
  */
 import { useMemo, useRef } from "react";
 import { Keyboard, PanResponder, Platform, type GestureResponderHandlers } from "react-native";
-import { SwipeDismissController } from "./swipe-dismiss-model";
+import { createSwipeDismissController, type SwipeDismissController } from "./swipe-dismiss-model";
 
 export interface SwipeDownDismiss {
   /** Spread onto the composer's outer View. */
@@ -27,7 +27,7 @@ export interface SwipeDownDismiss {
 
 export function useSwipeDownDismiss(): SwipeDownDismiss {
   const controller = useRef<SwipeDismissController | null>(null);
-  if (!controller.current) controller.current = new SwipeDismissController(() => Keyboard.dismiss());
+  if (!controller.current) controller.current = createSwipeDismissController(() => Keyboard.dismiss());
   const ctl = controller.current;
   return useMemo(() => {
     if (Platform.OS === "web") {

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { resolveSubmitTurnBehavior } from "@/composer/input/state";
+import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 import { useDraftStore } from "@/stores/draft-store";
 import {
   addOutboxRecord,
@@ -939,5 +941,57 @@ describe("plugin messages (bots group composer)", () => {
     await sender.delete(resent.clientMessageId);
     expect(getOutboxRecord(resent.clientMessageId)).toBeUndefined();
     expect(daemon.cancels).toEqual([]); // no agent cancel for a plugin message
+  });
+});
+
+// J4 (iOS sim): three messages typed offline drained into a turn that started meanwhile, and the
+// second was steered into the first turn's reply. Plain Send queues; only "Send now" steers.
+describe("plain Send drains as queue, also into a running turn", () => {
+  const plainSend = resolveSubmitTurnBehavior({
+    sendBehavior: DEFAULT_CLIENT_SETTINGS.sendBehavior,
+    sendNow: false,
+  });
+
+  test("messages typed offline drain in order as queue, never as a steer", async () => {
+    online = false;
+    // Offline after a relaunch: the host's handshake is not known yet.
+    sender.dispose();
+    sender = makeSender({
+      features: () => ({ messageReceivedAck: false, agentMessageQueue: false, handshaken: false }),
+    });
+    for (const text of ["m1", "m2", "m3"]) await write(text, { activeTurnBehavior: plainSend });
+    online = true;
+    sender.kick();
+    for (let index = 0; index < 3; index += 1) {
+      await settle();
+      daemon.calls.at(-1)?.resolve({ disposition: index === 0 ? "turn_started" : "queued" });
+    }
+    await settle();
+    expect(daemon.calls.map((call) => [call.text, call.activeTurnBehavior])).toEqual([
+      ["m1", "queue"],
+      ["m2", "queue"],
+      ["m3", "queue"],
+    ]);
+  });
+
+  test("Send now on a message still in the outbox sends it as a steer", async () => {
+    online = false;
+    await write("now", { activeTurnBehavior: plainSend });
+    await sender.force("srv", "agent", "id-now");
+    online = true;
+    sender.kick();
+    await settle();
+    expect(daemon.calls.map((call) => call.activeTurnBehavior)).toEqual(["steer"]);
+  });
+
+  test("only a daemon known to lack the queue gets a plain Send as a steer", async () => {
+    sender.dispose();
+    sender = makeSender({
+      features: () => ({ messageReceivedAck: true, agentMessageQueue: false, handshaken: true }),
+    });
+    await write("old-host", { activeTurnBehavior: plainSend });
+    sender.kick();
+    await settle();
+    expect(daemon.calls.map((call) => call.activeTurnBehavior)).toEqual(["steer"]);
   });
 });

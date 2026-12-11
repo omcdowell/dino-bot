@@ -7,6 +7,7 @@ import { parseArgs } from "node:util";
 import { exitAfterFlush } from "../server/cli-exit.ts";
 import {
   LAUNCH_ID_RE,
+  MAX_AGE_MS,
   SESSION_ID_RE,
   WORKER_RE,
   appendRegistry,
@@ -18,6 +19,7 @@ import {
   readRegistry,
   resolveWorker,
   type HerdrAgent,
+  type LaunchRecord,
   type WorkerEngineKind,
 } from "../server/workers.ts";
 import { herdrErrorReader, sessionErrorReader, type ErrorReader } from "../server/worker-errors.ts";
@@ -30,7 +32,9 @@ without reporting, or its pane closes. A worker that reported mid-job and works 
 
   bot-worker add <name> [--pane <id>] [--bot <bot>] [--session <file>] [--launch-id <id>]
                  [--since <iso time>] [--engine pi|cc] [--session-id <id>] [--minutes <n>]
-      Run by the bot right after \`herdr agent start <name> …\` and the first prompt. The launcher
+      Run by launch.sh after the first prompt (by the bot only for a worker it started by hand). An
+      add for a worker whose open launch has the same pane (and no other --launch-id) is that launch
+      again: the earlier fields and start time are kept unless given anew. The launcher
       is the caller's PASEO_AGENT_ID; outside a Paseo agent, give --bot. --pane defaults to the
       pane herdr reports for <name>. --session: the worker's session file (absolute path; launch.sh
       gives the Claude Code transcript, which herdr does not report), read to tell a stall.
@@ -127,7 +131,7 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     if (sessionId !== null && !SESSION_ID_RE.test(sessionId)) throw new UsageError(`bad session id: ${sessionId}`);
     const minutes = opt.minutes ?? null;
     if (minutes !== null && !/^[1-9]\d{0,5}$/.test(minutes)) throw new UsageError(`--minutes must be a positive whole number: ${minutes}`);
-    const record = {
+    const given = {
       v: 1 as const,
       type: "launch" as const,
       ts,
@@ -142,6 +146,7 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
       ...(sessionId ? { sessionId } : {}),
       ...(minutes ? { minutes: Number(minutes) } : {}),
     };
+    const record = sameLaunch(given, await readRegistry(registry).catch(() => []), Date.parse(ts));
     appendRegistry(registry, record);
     deps.out(JSON.stringify({ ok: true, ...record, ...(pane ? {} : { warning: "no herdr pane found; matched by name only" }) }));
     return 0;
@@ -169,6 +174,27 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
   }
 
   throw new UsageError(command ? `unknown command: ${command}` : "missing command");
+}
+
+/**
+ * An `add` for a worker whose latest launch is still open (no `done`, not expired) in the same pane, without a
+ * different launch id, is the same launch again (launch.sh registers; a bot that then ran a bare
+ * `bot-worker add <name>` as well, 2026-12-11): the earlier record's fields stay unless given anew, and its start
+ * time stays, so the bare record never drops session, engine or minutes. Anything else is a new launch.
+ */
+function sameLaunch(given: LaunchRecord, records: Awaited<ReturnType<typeof readRegistry>>, now: number): LaunchRecord {
+  const latest = latestLaunches(records).find((l) => l.launch.worker === given.worker);
+  if (!latest || latest.doneAt !== null || now - Date.parse(latest.launch.ts) > MAX_AGE_MS) return given;
+  const prior = latest.launch;
+  if (!given.pane || prior.pane !== given.pane || (given.id && prior.id && given.id !== prior.id)) return given;
+  const merged: Record<string, unknown> = { ...prior };
+  for (const [key, value] of Object.entries(given)) if (value !== null && value !== undefined) merged[key] = value;
+  if (!merged.since) merged.since = prior.ts;
+  // Same key order as a fresh record, so the registry reads the same.
+  const order = ["v", "type", "ts", "worker", "pane", "agent", "bot", "cwd", "session", "id", "since", "engine", "sessionId", "minutes"];
+  const out: Record<string, unknown> = {};
+  for (const key of order) if (key in merged && (merged[key] !== null || key === "pane" || key === "agent" || key === "bot")) out[key] = merged[key];
+  return out as LaunchRecord;
 }
 
 /** Real process wiring, used by bin/bot-worker.mjs. */

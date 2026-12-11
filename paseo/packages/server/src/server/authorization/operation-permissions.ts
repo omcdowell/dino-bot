@@ -130,6 +130,12 @@ const INBOUND_PERMISSION = {
   "plugin.reload.request": "daemon.manage",
   "plugin.remove.request": "daemon.manage",
   "plugin.rpc.invoke.request": "daemon.manage",
+  // Sudo approval: asking needs the authority that already runs code here; answering (it grants
+  // root for one command) needs daemon management. The socket's role is checked on top
+  // (sudo/sudo-channel.ts).
+  "sudo.ask.request": "workspace.write",
+  "sudo.list_requests.request": "daemon.manage",
+  "sudo.answer.request": "daemon.manage",
   "plugin.source.install.request": "daemon.manage",
   "plugin.source.status.request": "daemon.manage",
   "plugin.source.update.request": "daemon.manage",
@@ -255,6 +261,7 @@ const OUTBOUND_PERMISSION = {
   agent_patch: ["workspace.read", "hub.execute"],
   "sync.heads": ["workspace.read", "hub.execute"],
   "plugin.event": "workspace.read",
+  "sudo.requests.update": "daemon.manage",
   archive_workspace_response: ["workspace.manage", "hub.execute"],
   artifact: "workspace.read",
   audio_output: "workspace.write",
@@ -354,6 +361,9 @@ const OUTBOUND_PERMISSION = {
   "plugin.reload.response": "daemon.manage",
   "plugin.remove.response": "daemon.manage",
   "plugin.rpc.invoke.response": "daemon.manage",
+  "sudo.ask.response": "workspace.write",
+  "sudo.list_requests.response": "daemon.manage",
+  "sudo.answer.response": "daemon.manage",
   "plugin.source.install.response": "daemon.manage",
   "plugin.source.status.response": "daemon.manage",
   "plugin.source.update.response": "daemon.manage",

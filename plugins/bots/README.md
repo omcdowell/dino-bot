@@ -220,7 +220,7 @@ and `bots.update` take `avatarJson`.
 ## Develop
 
 ```sh
-npm install
+../../build/pnpm.sh install    # pnpm (pnpm-lock.yaml); or plain `pnpm install`
 npm test
 npm run typecheck
 paseo plugin reload bots

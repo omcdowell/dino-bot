@@ -6,7 +6,7 @@
 // failure.
 //
 // node test/ios-sim/run-layer.mjs --tree <paseo dir> --udid <sim> --app-id <bundle id> --scheme <scheme>
-//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid]
+//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat]
 //   [--port 6797] [--maestro <maestro binary>]
 import { mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
@@ -19,6 +19,7 @@ import { createSimulatorDriver, simClock, chatUrl } from "./lib/simulator-driver
 import { compareScreens, DEFAULTS } from "./lib/compare.mjs";
 import { checkText } from "./lib/text-check.mjs";
 import { CHECKS } from "./checks.mjs";
+import { seedGroupChat, groupUrl } from "./fixtures/group-chat.mjs";
 import j2 from "../lab/journeys/j2-send.mjs";
 import j3 from "../lab/journeys/j3-blackout.mjs";
 import j4 from "../lab/journeys/j4-outbox.mjs";
@@ -68,11 +69,16 @@ let daemon = null, proxy = null, observer = null, driver = null;
 async function main() {
   const workDir = join(out, "work");
   mkdirSync(workDir, { recursive: true });
+  // The bots plugin (group chat) runs from the source tree next to paseo/ once its pnpm install is done;
+  // its bots, groups and rooms are the fixture's, under the run folder.
+  const botsPlugin = resolve(a.tree, "..", "plugins", "bots");
+  const withBots = want("group-chat") && existsSync(join(botsPlugin, "node_modules"));
   daemon = await startDaemon({
     tree: resolve(a.tree),
     home: join(workDir, "daemon-home"),
     port: Number(a.port),
-    plugins: { "ios-sim-steer-fixture": join(HERE, "fixtures", "steer-order-plugin") },
+    plugins: { "ios-sim-steer-fixture": join(HERE, "fixtures", "steer-order-plugin"), ...(withBots ? { bots: botsPlugin } : {}) },
+    env: withBots ? seedGroupChat(join(workDir, "group-chat")) : {},
     log: join(out, "daemon.log"),
   });
   log(`daemon on 127.0.0.1:${daemon.port} (${daemon.serverId})`);
@@ -151,6 +157,7 @@ async function main() {
         maestro,
         snap,
         appId: a["app-id"],
+        groupUrl: withBots ? groupUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         chatUrl: (ref) => chatUrl({ scheme: a.scheme, serverId: daemon.serverId, workspaceId: ref.workspaceId, agentId: ref.agentId }),
       });
     } catch (e) {

@@ -42,6 +42,16 @@ const textParts = (content: unknown): string[] =>
 
 /** The last background task the transcript lines (oldest first) started and that has not ended, or null. */
 export function liveBackgroundTask(lines: readonly string[]): BackgroundTask | null {
+  return scanTranscript(lines).task;
+}
+
+/**
+ * liveBackgroundTask plus `lastToolAt`: when the worker last called a tool on its main thread (ISO), or null. A task
+ * started before the worker's last report is still its current job's when it called tools after that report (a
+ * mid-job progress report, 2026-12-11), not a leftover of the reported job (server/workers.ts resolveWorker).
+ */
+export function scanTranscript(lines: readonly string[]): { task: BackgroundTask | null; lastToolAt: string | null } {
+  let lastToolAt: string | null = null;
   const commands = new Map<string, string>();
   const live = new Map<string, BackgroundTask>();
   for (const line of lines) {
@@ -64,6 +74,7 @@ export function liveBackgroundTask(lines: readonly string[]): BackgroundTask | n
     if (entry.type === "assistant") {
       for (const part of content) {
         if (part?.type !== "tool_use") continue;
+        if (typeof entry.timestamp === "string" && !Number.isNaN(Date.parse(entry.timestamp))) lastToolAt = entry.timestamp;
         const input = part.input ?? {};
         if ((part.name === "TaskStop" || part.name === "KillShell" || part.name === "KillBash") && typeof (input.task_id ?? input.shell_id) === "string") {
           live.delete(input.task_id ?? input.shell_id);
@@ -79,7 +90,7 @@ export function liveBackgroundTask(lines: readonly string[]): BackgroundTask | n
       live.set(id, { id, command: (typeof toolId === "string" && commands.get(toolId)) || "", startedAt: entry.timestamp });
     }
   }
-  return [...live.values()].at(-1) ?? null;
+  return { task: [...live.values()].at(-1) ?? null, lastToolAt };
 }
 
 /**
@@ -117,13 +128,18 @@ function alive(pid: unknown): boolean {
 
 /** The live background task of a Claude Code transcript, if its process still runs; else null. */
 export async function readLiveBackgroundTask(transcript: string): Promise<BackgroundTask | null> {
-  const task = liveBackgroundTask(await tailLines(transcript, SESSION_TAIL_BYTES));
+  return (await readBackground(transcript))?.background ?? null;
+}
+
+/** readLiveBackgroundTask with the worker's last tool call (scanTranscript), or null without a live task. */
+export async function readBackground(transcript: string): Promise<{ background: BackgroundTask; lastToolAt: string | null } | null> {
+  const { task, lastToolAt } = scanTranscript(await tailLines(transcript, SESSION_TAIL_BYTES));
   if (!task) return null;
   const proc = await liveProcess(transcript);
   if (!proc) return null;
   // A later process (claude --resume) did not inherit the earlier one's background shells.
   if (proc.startedAt !== null && proc.startedAt > Date.parse(task.startedAt)) return null;
-  return task;
+  return { background: task, lastToolAt };
 }
 
 /** One line for the bot: the command with whitespace collapsed, clipped. */

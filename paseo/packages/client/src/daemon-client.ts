@@ -3133,6 +3133,64 @@ export class DaemonClient {
     });
   }
 
+  /**
+   * Sudo approval (server_info.features.sudoApproval), the asking side: the askpass helper waits
+   * here until someone answers in the app, denies, or 5 minutes pass. The response carries the
+   * password on approval; hand it to sudo and nothing else.
+   */
+  sudoAsk(options: {
+    requester: string;
+    argv: string[];
+    cwd: string;
+    reason: string | null;
+    runAs: string | null;
+    preserveEnv: boolean;
+    runId: string;
+    timeoutMs?: number;
+  }): Promise<CorrelatedResponsePayload<"sudo.ask.response">> {
+    return this.sendNamespacedCorrelatedSessionRequest<"sudo.ask.response">({
+      message: {
+        type: "sudo.ask.request",
+        requester: options.requester,
+        argv: options.argv,
+        cwd: options.cwd,
+        reason: options.reason,
+        runAs: options.runAs,
+        preserveEnv: options.preserveEnv,
+        runId: options.runId,
+      },
+      // The daemon answers "expired" at 5 minutes; wait a little longer than that.
+      timeout: options.timeoutMs ?? 6 * 60_000,
+    });
+  }
+
+  /** Open sudo requests (app sessions only; others get an empty list). */
+  async sudoListRequests(): Promise<
+    CorrelatedResponsePayload<"sudo.list_requests.response">["requests"]
+  > {
+    const payload =
+      await this.sendNamespacedCorrelatedSessionRequest<"sudo.list_requests.response">({
+        message: { type: "sudo.list_requests.request" },
+      });
+    return payload.requests;
+  }
+
+  /** Approve with the password, or deny. Do not keep the password after this resolves. */
+  sudoAnswer(options: {
+    sudoRequestId: string;
+    decision: "approve" | "deny";
+    password?: string;
+  }): Promise<CorrelatedResponsePayload<"sudo.answer.response">> {
+    return this.sendNamespacedCorrelatedSessionRequest<"sudo.answer.response">({
+      message: {
+        type: "sudo.answer.request",
+        sudoRequestId: options.sudoRequestId,
+        decision: options.decision,
+        ...(options.password !== undefined ? { password: options.password } : {}),
+      },
+    });
+  }
+
   observeWorkspaceLabels(options?: {
     signal?: AbortSignal;
   }): OwnedSubscription<WorkspaceLabelListPayload> {

@@ -56,8 +56,9 @@ done
 # followed here: its log is shown as it grows, and its exit code is read from <out>/exit.
 "${SSH[@]}" "mkdir -p '$OUT' && cd '$OUT' && nohup env ${FWD}bash -l '$SRC/test/ios-sim/mac/run-on-mac.sh' --src '$SRC' --out '$OUT' $UPDATE ${ONLY:+--only '$ONLY'} > '$OUT/console.log' 2>&1 < /dev/null & echo started" \
   || { echo "could not start the run" >&2; exit 2; }
+# The poll must exit 0 while the run is still going: a non-zero exit counts as a lost Mac.
 # shellcheck disable=SC2016
-FOLLOW='n=$(wc -l < console.log 2>/dev/null | tr -d " "); n=${n:-0}; tail -n +$((SEEN + 1)) console.log 2>/dev/null; echo "@@seen $n"; [ -f exit ] && echo "@@exit $(cat exit)"'
+FOLLOW='n=$(wc -l < console.log 2>/dev/null | tr -d " "); n=${n:-0}; tail -n +$((SEEN + 1)) console.log 2>/dev/null; echo "@@seen $n"; if [ -f exit ]; then echo "@@exit $(cat exit)"; fi'
 SEEN=0 rc="" lost=0
 while [ -z "$rc" ]; do
   if out=$("${SSH[@]}" "cd '$OUT' && SEEN=$SEEN; $FOLLOW" 2>/dev/null); then

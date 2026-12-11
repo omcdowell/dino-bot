@@ -311,7 +311,8 @@ export function registryWorkerState(
  * says idle/done is "stalled" instead when its session ends on an error written after its launch
  * and after its last report (a worker that reported mid-job, was prompted again and then died on
  * an API error is stalled, not finished). Only then is the session (or pane) read. A Claude Code
- * worker waiting on a background task it started after its launch (and after its last report) is
+ * worker waiting on a background task it started after its launch (and after its last report, or before a report
+ * it then carried on from with more tool calls) is
  * "running" up to the cap (launch minutes, else 30), then "stalled" (server/worker-bg-task.ts).
  */
 export async function resolveWorker(
@@ -341,9 +342,11 @@ export async function resolveWorker(
   };
   if (error === "working") return { ...live, state: "running" };
   if (error && "background" in error) {
-    // pi workers are judged as before; a task from before the last report belongs to the reported job.
+    // pi workers are judged as before; a task from before the last report belongs to the reported job, unless the
+    // worker called tools after that report (a mid-job progress report: it carried on while the task ran).
     const started = Date.parse(error.background.startedAt);
-    if (launch.engine === "pi" || started < launchStart(launch) || (view.reason === "reported" && started <= ctx.reportAt!)) return view;
+    const carriedOn = error.lastToolAt ? Date.parse(error.lastToolAt) > ctx.reportAt! : false;
+    if (launch.engine === "pi" || started < launchStart(launch) || (view.reason === "reported" && started <= ctx.reportAt! && !carriedOn)) return view;
     const capMs = (launch.minutes ?? BG_CAP_DEFAULT_MIN) * 60_000;
     if (ctx.now - started < capMs) return { ...live, state: "running", background: error.background };
     const message = backgroundStallText(error.background, ctx.now);

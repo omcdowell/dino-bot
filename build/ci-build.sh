@@ -24,22 +24,22 @@ SRC=$(cd "${2:-$HERE}" && pwd)
 WORK=${CI_WORK:-$HERE/.cache/ci}
 J=$HERE/build/sources.json
 q() { node -p "const s=require('$J'); $1"; }
-# npm 12 runs no dependency install scripts unless they are approved (allowScripts); it skipped
-# these and left the build incomplete (esbuild's binary check, node-pty's prebuild check/clean,
-# msgpackr-extract's native loader check; pi's protobufjs/@google/genai ones are no-ops). Reviewed
-# and approved by name: the paseo checkout carries its own allowScripts (root package.json, also
-# unrs-resolver/lefthook for the dev tree); the daemon stage gets DAEMON_ALLOW in its package.json
-# (npm 12 refuses --allow-scripts for project installs); pi (a global install) gets the flag.
-# npm 11 runs every script anyway and ignores both.
+# Dependency install scripts run only when approved by name. The paseo checkout is installed with
+# pnpm (build/pnpm.sh, pnpm-lock.yaml) and approves its own in paseo/package.json
+# pnpm.onlyBuiltDependencies (esbuild's binary check, node-pty's prebuild check/clean,
+# msgpackr-extract's native loader check, unrs-resolver). The daemon stage and pi are npm installs
+# (npm 12 skips unapproved scripts): the stage gets DAEMON_ALLOW in its package.json (npm 12 refuses
+# --allow-scripts for project installs); pi (a global install) gets the flag (its protobufjs and
+# @google/genai scripts are no-ops). npm 11 runs every script anyway and ignores both.
 DAEMON_ALLOW='{"esbuild":true,"node-pty":true,"msgpackr-extract":true}'
 PI_ALLOW=--allow-scripts=protobufjs,@google/genai
 # Stop if npm 12 still skipped one (a new native dependency must be reviewed and added above).
 no_skipped() { if grep -i 'install scripts blocked\|not yet covered by allowScripts' "$1"; then echo "ci-build: npm skipped install scripts (see above); review them and add them to DAEMON_ALLOW/PI_ALLOW" >&2; exit 1; fi; }
 say() { printf '== %s\n' "$*"; }
 rm -rf "$WORK"; mkdir -p "$WORK"
-# lefthook's npm postinstall runs `lefthook install -f` unless CI is set; inside this monorepo (or on a
-# host with a global core.hooksPath) that overwrites someone else's git hooks. paseo/package.json
-# blocks it for npm 12 (allowScripts lefthook: false); CI=true covers npm 11. GitHub sets CI anyway.
+# lefthook's postinstall runs `lefthook install -f` unless CI is set; inside this monorepo (or on a
+# host with a global core.hooksPath) that overwrites someone else's git hooks. pnpm never runs it
+# (not in onlyBuiltDependencies); CI=true covers it anyway (and makes pnpm's lockfile frozen).
 export CI=${CI:-true}
 
 host_os=$(uname -s | tr '[:upper:]' '[:lower:]')
@@ -68,7 +68,7 @@ say "daemon: build paseo/ of $COMMIT (tree $PASEO_TREE)"
 # The daemon's web UI (exported by the server's prepack) is the DinoBot app, not upstream's.
 export PASEO_FLAVOUR=public
 export PASEO_WEB_UI_MAX_WORKERS=${PASEO_WEB_UI_MAX_WORKERS:-1} NODE_OPTIONS=${NODE_OPTIONS:---max-old-space-size=4096}
-( cd "$SRC/paseo" && npm ci --no-audit --no-fund && npm run build:server )
+( cd "$SRC/paseo" && "$HERE/build/pnpm.sh" install --frozen-lockfile && npm run build:server )
 mkdir -p "$WORK/packs" "$WORK/daemon-stage"
 for ws in highlight relay protocol client plugin server cli; do
   ( cd "$SRC/paseo" && npm pack --silent --workspace="@getpaseo/$ws" --pack-destination "$WORK/packs" >/dev/null )
@@ -107,8 +107,8 @@ got=$( (sha256sum "$WORK/herdr" 2>/dev/null || shasum -a 256 "$WORK/herdr") | cu
 [ "$got" = "$H_SHA" ] || { echo "ci-build: herdr checksum $got != pinned $H_SHA" >&2; exit 1; }
 chmod 755 "$WORK/herdr"
 
-# 4. The bots plugin's one runtime dependency (zod), from its own lockfile.
-( cd "$SRC/plugins/bots" && npm ci --no-audit --no-fund --ignore-scripts >/dev/null )
+# 4. The bots plugin's runtime dependencies (zod, resvg-js), from its own lockfile.
+( cd "$SRC/plugins/bots" && "$HERE/build/pnpm.sh" install --frozen-lockfile --ignore-scripts >/dev/null )
 
 # 5. The tarball.
 say "tarball $TARGET"

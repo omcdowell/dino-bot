@@ -114,6 +114,7 @@ import {
   resolveActiveSendBehavior,
   resolveAgentSendBehavior,
   resolveSubmitTurnBehavior,
+  resolveWireTurnBehavior,
   SEND_BEHAVIOR_LABEL,
   type SendBehavior,
 } from "./input/state";
@@ -1454,8 +1455,7 @@ function ComposerContentImpl({
   const { pickMedia, takePhoto } = useImageAttachmentPicker();
   const { pickFiles } = useFilePicker();
   const agentIdRef = useRef(agentId);
-  const sendBehaviorRef = useRef<SendBehavior>("interrupt");
-  const isAgentRunningRef = useRef(false);
+  const sendBehaviorRef = useRef<SendBehavior>("queue");
   const sendAgentMessageRef = useRef<
     | ((
         agentId: string,
@@ -1516,7 +1516,12 @@ function ComposerContentImpl({
   }, [focusInput, onFocusInput]);
 
   const submitMessage = useCallback(
-    async (text: string, submitAttachments: ComposerAttachment[], dictated?: boolean) => {
+    async (
+      text: string,
+      submitAttachments: ComposerAttachment[],
+      dictated?: boolean,
+      sendNow?: boolean,
+    ) => {
       onMessageSent?.();
       if (onSubmitMessageRef.current) {
         await onSubmitMessageRef.current({
@@ -1536,13 +1541,12 @@ function ComposerContentImpl({
         submitAttachments,
         resolveSubmitTurnBehavior({
           sendBehavior: sendBehaviorRef.current,
-          isAgentRunning: isAgentRunningRef.current,
-          daemonQueue: supportsDaemonQueue(serverId),
+          sendNow: sendNow === true,
         }),
         dictated,
       );
     },
-    [cwd, onMessageSent, serverId, t],
+    [cwd, onMessageSent, t],
   );
 
   useEffect(() => {
@@ -1591,7 +1595,10 @@ function ComposerContentImpl({
         }),
         encodeImages,
         submission: createMessageSubmissionWriter(serverId),
-        activeTurnBehavior,
+        activeTurnBehavior: resolveWireTurnBehavior(
+          activeTurnBehavior,
+          supportsDaemonQueue(serverId),
+        ),
         ...(dictated ? { dictated: true } : {}),
         activeTurnId:
           activeTurnBehavior === "steer"
@@ -1643,7 +1650,6 @@ function ComposerContentImpl({
     agentSendBehaviorLabel,
   );
   sendBehaviorRef.current = effectiveSendBehavior;
-  isAgentRunningRef.current = isAgentRunning;
   const activeSendBehavior = resolveActiveSendBehavior(effectiveSendBehavior, hasPendingPermission);
   const hasAgent = agentState.status !== null;
 
@@ -1732,7 +1738,8 @@ function ComposerContentImpl({
           if (submitBehavior !== "preserve-and-lock") {
             beginSubmit(submitAttachments);
           }
-          await submitMessage(submitText, submitAttachments, dictated);
+          // forceSend is "Send now" while the agent works: the one way a composer message steers.
+          await submitMessage(submitText, submitAttachments, dictated, forceSend);
         },
         clearDraft,
         setUserInput: replaceUserInput,

@@ -2705,6 +2705,33 @@ export const en = {
       failedToEdit: "Could not edit: {{error}}",
     },
   },
+  sudo: {
+    title: "Sudo request",
+    from: "From",
+    command: "Command",
+    runAs: "Runs as",
+    root: "root",
+    keepsEnvironment: "Keeps the caller's environment (sudo -E)",
+    directory: "Directory",
+    host: "Host",
+    reason: "Reason",
+    noReason: "No reason given",
+    attempt: "Attempt {{attempt}}: the last password was wrong.",
+    expires: "Expires at {{time}}",
+    password: "Your sudo password on {{host}}",
+    passwordPlaceholder: "Password",
+    approve: "Approve",
+    deny: "Deny",
+    later: "Later",
+    more: "{{count}} more waiting",
+    errors: {
+      not_found: "This request was already answered, withdrawn or timed out.",
+      not_allowed: "This device cannot answer sudo requests.",
+      insecure_channel: "Approve needs an encrypted connection to the host.",
+      password_required: "Type the password to approve.",
+      failed: "Could not send the answer: {{message}}",
+    },
+  },
 } as const;
 
 type WidenStringLeaves<T> = {

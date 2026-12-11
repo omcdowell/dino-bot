@@ -69,13 +69,13 @@ startup routing, remembered workspace restore, or active workspace selection.
 
 Paseo worktrees expose the native iOS dev app through the `ios-simulator` service in `paseo.json`. The service URL serves the simulator preview at `/.sim`, so the preview link is `${PASEO_URL}/.sim`.
 
-**Prerequisites (macOS only).** The service shells out to the Apple toolchain, so beyond the `npm ci` that worktree setup runs you must install:
+**Prerequisites (macOS only).** The service shells out to the Apple toolchain, so beyond the `pnpm install` that worktree setup runs you must install:
 
 - **Xcode** (the full app, not just the Command Line Tools) — install it from the Mac App Store, or from `developer.apple.com/download` for a specific version. It provides `xcodebuild` and `xcrun simctl`; accept its license and let first-run component installation finish before starting the service.
 - **An iOS Simulator runtime with at least one iPhone device type**. Recent Xcode versions may not bundle a runtime — add one via Xcode → Settings → Components (older Xcode: "Platforms"). The service targets `iPhone 16 Pro` by default (override with `PASEO_IOS_DEVICE_TYPE`) and falls back to any iPhone; it fails with `No iPhone simulator device type is installed` when none exist.
 - **Homebrew** — CocoaPods itself installs automatically: `expo prebuild` runs `pod install` on a cold worktree, and when the CocoaPods CLI is missing the runner installs it for you. It tries `gem install cocoapods` first and falls back to Homebrew (`brew install cocoapods`), so having Homebrew available lets that fallback succeed without a manual step.
 
-`serve-sim`, Expo, and Metro come from `npm ci`, and CocoaPods installs itself on the first prebuild as described above.
+`serve-sim`, Expo, and Metro come from `pnpm install`, and CocoaPods installs itself on the first prebuild as described above.
 
 The service is designed for concurrent worktrees: it derives a deterministic simulator identity from the worktree path, uses the worktree's assigned `PASEO_PORT`, pins `serve-sim` to that simulator UDID, and only tears down that worktree's helper/simulator state. It must not rely on the globally booted simulator or any fixed Metro port.
 
@@ -505,13 +505,16 @@ For tighter loops, you can rebuild a single workspace:
 
 ## Dependency patches
 
-`patches/*.patch` are applied by `scripts/postinstall-patches.mjs` on every install. A patch only
-runs when its package is actually present, so add the package to that script's `patchedPackages`
-list when you introduce a new patch — otherwise the file sits in `patches/` and never applies.
-Regenerate a patch with `npx patch-package <package>` after editing `node_modules/<package>`, and
-patch every build the consumers use: Metro resolves the `react-native` field of a package
-(`src/*.ts` for `react-native-svg`), while Node and Vitest resolve `main`/`module`
-(`lib/commonjs`, `lib/module`). Patching only `lib/` leaves the app bundle unfixed.
+`patches/*.patch` are applied by pnpm on install: each is listed in `pnpm.patchedDependencies` in
+`package.json` by exact `name@version`, so a file in `patches/` that is not listed never applies,
+and bumping a patched package's version needs the key and the patch updated too. Make a patch with
+`../build/pnpm.sh patch <package>@<version>`, edit the folder it prints, then
+`../build/pnpm.sh patch-commit <folder>` (never edit `node_modules/` in place: its files are hard
+links into the shared pnpm store, so an in-place edit changes every checkout). Patch paths are
+relative to the package root. Patch every build the consumers use: Metro resolves the
+`react-native` field of a package (`src/*.ts` for `react-native-svg`), while Node and Vitest
+resolve `main`/`module` (`lib/commonjs`, `lib/module`). Patching only `lib/` leaves the app bundle
+unfixed.
 
 ## CLI reference
 

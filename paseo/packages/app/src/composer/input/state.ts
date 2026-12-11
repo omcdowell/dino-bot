@@ -4,7 +4,9 @@ import type { MessagePayload } from "@/composer/types";
 import type { DictatedFlag } from "@/composer/dictated-flag";
 import type { MessageInputKeyboardActionKind } from "@/keyboard/actions";
 
-export type SendBehavior = ActiveTurnBehavior | "queue";
+/** What a plain Send does while the agent works: queue (default) or interrupt. Never steer:
+ * only "Send now" steers. */
+export type SendBehavior = Exclude<ActiveTurnBehavior, "steer">;
 
 /**
  * Hands the composer's "some of this was dictated" flag to the message being sent, and clears it:
@@ -23,24 +25,36 @@ export function resolveAgentSendBehavior(
   sendBehavior: SendBehavior,
   label: string | undefined,
 ): SendBehavior {
-  return label === "queue" || label === "steer" || label === "interrupt" ? label : sendBehavior;
+  return label === "queue" || label === "interrupt" ? label : sendBehavior;
 }
 
 /**
- * Turn behaviour for a message sent from the composer (not via the queue button):
+ * Turn behaviour for a message sent from the composer. One explicit mode, decided here and carried
+ * to the daemon unchanged (also through the outbox, however late it drains):
  * - "interrupt" setting: interrupt;
- * - "queue" setting with the agent idle: queue, so a turn that starts meanwhile does not get
- *   interrupted (the daemon starts it at once when idle);
- * - otherwise steer: a "send now" while the agent works folds into the running turn.
+ * - "Send now" (queue setting, the alternate send while the agent works: `sendNow`): steer;
+ * - otherwise queue: the daemon starts it at once when the agent is idle, and holds it as its
+ *   own turn when a turn is running (also one that started while the message was offline).
  */
 export function resolveSubmitTurnBehavior(input: {
   sendBehavior: SendBehavior;
-  isAgentRunning: boolean;
-  daemonQueue: boolean;
+  sendNow: boolean;
 }): ActiveTurnBehavior {
   if (input.sendBehavior === "interrupt") return "interrupt";
-  if (input.sendBehavior === "queue" && !input.isAgentRunning && input.daemonQueue) return "queue";
-  return "steer";
+  if (input.sendNow) return "steer";
+  return "queue";
+}
+
+/**
+ * The mode on the wire. Daemons without agentMessageQueue reject "queue"; they get today's
+ * steer instead (with no turn running it starts a normal turn).
+ */
+// COMPAT(agentMessageQueue): added in v0.11.2, remove with that gate after 2027-04-10.
+export function resolveWireTurnBehavior(
+  behavior: ActiveTurnBehavior,
+  daemonQueue: boolean,
+): ActiveTurnBehavior {
+  return behavior === "queue" && !daemonQueue ? "steer" : behavior;
 }
 
 export function resolveActiveSendBehavior(

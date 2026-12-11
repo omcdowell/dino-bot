@@ -1,4 +1,6 @@
 import type { PluginRegistries } from "@getpaseo/protocol/plugin-registry";
+import { sudoApprovalFromEnv } from "./sudo/sudo-approvals.js";
+import type { SudoAskerChecker } from "./sudo/sudo-asker.js";
 import { DataLog } from "./data-log/data-log.js";
 import { describeHookWorkspace } from "./plugins/lifecycle/index.js";
 import express from "express";
@@ -502,6 +504,8 @@ export interface PaseoDaemonDependencies {
     daemonStatusRpc?: boolean;
     relayConfig?: boolean;
   };
+  /** Tests only: who may ask for sudo (default: sudo/sudo-asker.ts on /proc). */
+  sudoAskerCheck?: SudoAskerChecker;
 }
 
 function resolveBuiltinPluginLoader(dependencies: PaseoDaemonDependencies): BuiltinPluginLoader {
@@ -1736,6 +1740,10 @@ export async function createPaseoDaemon(
                 daemonKeyPair: daemonKeyPair.keyPair,
                 directE2ee: directE2eePolicyFromEnv(),
                 trustLoopback: trustLoopbackFromEnv(),
+                sudoApproval: sudoApprovalFromEnv(),
+                ...(dependencies.sudoAskerCheck
+                  ? { sudoAskerCheck: dependencies.sudoAskerCheck }
+                  : {}),
               },
               workspaceAutoName,
               daemonAuth,

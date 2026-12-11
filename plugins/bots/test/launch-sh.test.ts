@@ -153,3 +153,187 @@ test("launch.sh --engine agy: agy's first-run terms screen stops the launch befo
   assert.match(run.stderr, /Terms of Service & Data Use screen/);
   assert.ok(!calls.some((c) => c.includes(" herdr agent prompt ") || c.includes("send-keys")), calls.join("\n"));
 });
+
+// 2026-12-11 (two workers seen in use): a Claude Code bot's shell has its own CLAUDE_CONFIG_DIR, which the
+// worker's pane does not get (no DINOBOT_CLAUDE_CONFIG_DIR / CC_WORKER_CONFIG_DIR): the worker wrote its transcript
+// under ~/.claude while launch.sh recorded a path under the bot's config dir that never existed, so neither the
+// stall check nor the background-job check ever read it.
+test("launch.sh --engine cc: records the transcript Claude Code really writes, not one under the launching bot's config dir", () => {
+  const root = mkdtempSync(join(tmpdir(), "launch-sh-cc-"));
+  const [bin, bots, work, home] = ["bin", "bots", "work", "home"].map((d) => join(root, d));
+  const botDir = join(bots, "tmp-bot");
+  for (const d of [bin, botDir, work, home]) mkdirSync(d, { recursive: true });
+  const log = join(root, "calls.log");
+  const slug = work.replace(/[^A-Za-z0-9]/g, "-");
+  // herdr: Claude Code agents have no agent_session; the prompt makes "claude" write <HOME>/.claude/projects/<slug>/<id>.jsonl.
+  fakeBin(
+    bin,
+    "herdr",
+    `printf '%s\\n' "$*" >> "${log}"
+case "$1 $2" in
+  "agent get") exit 1 ;;
+  "workspace list") echo '{"result":{"workspaces":[]}}' ;;
+  "workspace create") echo '{"result":{"workspace":{"workspace_id":"w9"},"tab":{"tab_id":"w9:t1"},"root_pane":{"pane_id":"w9:p1"}}}' ;;
+  "agent start")
+    prev=""; for a in "$@"; do [ "$prev" = --session-id ] && echo "$a" > "${root}/sid"; prev=$a; done
+    echo '{"result":{"agent":{"agent_session":null}}}' ;;
+  "agent prompt")
+    mkdir -p "${home}/.claude/projects/${slug}"
+    echo "$4" > "${home}/.claude/projects/${slug}/$(cat "${root}/sid").jsonl"; echo '{}' ;;
+  *) echo '{}' ;;
+esac`,
+  );
+  fakeBin(bin, "claude", "exit 0");
+  fakeBin(bin, "bot-worker", `printf '%s\\n' "bot-worker $*" >> "${log}"`);
+  const brief = join(botDir, "task.md");
+  writeFileSync(brief, "# task\n");
+  const botConfig = join(root, "bot-claude-config");
+  mkdirSync(botConfig);
+  const run = spawnSync("sh", [LAUNCH, "--engine", "cc", "tmp-bot-cc", brief, "240", work], {
+    cwd: botDir,
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, PASEO_BOTS_ROOT: bots, BOT: "tmp-bot", WORKER_MODEL: "", CLAUDE_CONFIG_DIR: botConfig },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const sid = readFileSync(join(root, "sid"), "utf8").trim();
+  const expected = join(home, ".claude", "projects", slug, `${sid}.jsonl`);
+  const add = readFileSync(log, "utf8").split("\n").find((l) => l.startsWith("bot-worker add "))!;
+  assert.match(add, new RegExp(` --session ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
+  assert.equal(JSON.parse(run.stdout).session_file, expected);
+});
+
+// 2026-12-11: every Claude Code launch into a new folder printed herdr's `agent_not_ready` ("blocked during startup")
+// error: Claude Code stops at its folder trust question, herdr calls that blocked, and `agent start` fails at once.
+// launch-cc.sh answered it, but the error JSON went to the console, so the bot took the launch for failed and prompted
+// the worker by hand. launch.sh now waits for the agent itself (herdr agent get), answers the known start-up
+// questions by where the cursor is, and only then sends the first prompt; never ready: exit 1, tab left open.
+// Fake herdr: state files in <root>/st: status (blocked|idle|unknown|gone), cursor (0 = "No, exit", 1 = "Yes").
+function launchCc(scenario: { status: string; cursor?: number; screen?: string; unknownPolls?: number; startError?: string; promptStall?: "arrived" | "lost" }, extraEnv: Record<string, string> = {}) {
+  const root = mkdtempSync(join(tmpdir(), "launch-sh-ready-"));
+  const [bin, bots, work, home, st] = ["bin", "bots", "work", "home", "st"].map((d) => join(root, d));
+  const botDir = join(bots, "test-bot");
+  for (const d of [bin, botDir, work, home, st]) mkdirSync(d, { recursive: true });
+  const log = join(root, "calls.log");
+  const slug = work.replace(/[^A-Za-z0-9]/g, "-");
+  writeFileSync(join(st, "status"), scenario.status);
+  writeFileSync(join(st, "cursor"), String(scenario.cursor ?? 0));
+  writeFileSync(join(st, "polls"), String(scenario.unknownPolls ?? 0));
+  writeFileSync(join(st, "screen"), scenario.screen ?? "");
+  const startErr = scenario.startError ?? '{"error":{"code":"agent_not_ready","message":"agent test-worker is blocked during startup and is not ready for prompts"},"id":"cli:agent:start"}';
+  fakeBin(
+    bin,
+    "herdr",
+    `printf '%s\\n' "$*" >> "${log}"
+st="${st}"
+case "$1 $2" in
+  "agent get")
+    [ -f "$st/started" ] || exit 1
+    s=$(cat "$st/status")
+    [ "$s" != gone ] || { echo '{"error":{"code":"agent_not_found"}}' >&2; exit 1; }
+    if [ "$s" = unknown ]; then n=$(cat "$st/polls"); if [ "$n" -gt 0 ]; then echo $((n - 1)) > "$st/polls"; else s=idle; echo idle > "$st/status"; fi; fi
+    echo "{\\"result\\":{\\"agent\\":{\\"agent_status\\":\\"$s\\",\\"agent_session\\":null}}}" ;;
+  "workspace list") echo '{"result":{"workspaces":[]}}' ;;
+  "workspace create") echo '{"result":{"workspace":{"workspace_id":"w1"},"tab":{"tab_id":"w1:t1"},"root_pane":{"pane_id":"w1:p1"}}}' ;;
+  "agent start")
+    touch "$st/started"
+    prev=""; for a in "$@"; do [ "$prev" = --session-id ] && echo "$a" > "$st/sid"; prev=$a; done
+    if [ "$(cat "$st/status")" = idle ]; then echo '{"result":{"agent":{"agent_session":null}}}'; else echo '${startErr}' >&2; exit 1; fi ;;
+  "pane read")
+    if [ -s "$st/screen" ]; then cat "$st/screen"; exit 0; fi
+    if [ "$(cat "$st/status")" = blocked ]; then
+      c=$(cat "$st/cursor")
+      echo " Accessing workspace:"; echo " Quick safety check: Is this a project you created or one you trust?"
+      if [ "$c" = 0 ]; then echo " ❯ No, exit"; echo "   Yes, I trust this folder"; else echo "   No, exit"; echo " ❯ Yes, I trust this folder"; fi
+      echo " Enter to confirm · Esc to cancel"
+    else echo "❯ "; fi ;;
+  "pane send-keys")
+    shift 3
+    for k in "$@"; do
+      case $k in
+        down) echo 1 > "$st/cursor" ;;
+        up) echo 0 > "$st/cursor" ;;
+        enter) if [ "$(cat "$st/cursor")" = 1 ]; then echo idle > "$st/status"; else echo gone > "$st/status"; fi ;;
+      esac
+    done ;;
+  "agent prompt")
+    if [ "${scenario.promptStall ?? ""}" != lost ]; then
+      mkdir -p "${home}/.claude/projects/${slug}"
+      echo "$4" > "${home}/.claude/projects/${slug}/$(cat "$st/sid").jsonl"
+    fi
+    if [ -n "${scenario.promptStall ?? ""}" ]; then echo '{"error":{"code":"agent_prompt_stalled","message":"no working state within 5000 ms"}}' >&2; exit 1; fi
+    echo '{}' ;;
+  *) echo '{}' ;;
+esac`,
+  );
+  fakeBin(bin, "claude", "exit 0");
+  fakeBin(bin, "bot-worker", `printf '%s\\n' "bot-worker $*" >> "${log}"`);
+  const brief = join(botDir, "task.md");
+  writeFileSync(brief, "# task\n");
+  const run = spawnSync("sh", [LAUNCH, "--engine", "cc", "test-worker", brief, "30", work], {
+    cwd: botDir,
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, PASEO_BOTS_ROOT: bots, BOT: "test-bot", WORKER_MODEL: "", LAUNCH_READY_POLL: "0.1", ...extraEnv },
+  });
+  const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  return { run, calls, st };
+}
+
+test("launch.sh --engine cc: Claude Code's folder trust question is answered Yes by cursor, then the first prompt goes in; no herdr error on the console", () => {
+  const { run, calls } = launchCc({ status: "blocked", cursor: 0 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.doesNotMatch(run.stderr, /agent_not_ready|blocked during startup/);
+  const keys = calls.filter((c) => c.startsWith("pane send-keys "));
+  assert.deepEqual(keys, ["pane send-keys w1:p1 down", "pane send-keys w1:p1 enter"], calls.join("\n"));
+  const prompt = calls.findIndex((c) => c.startsWith("agent prompt "));
+  assert.ok(prompt > calls.indexOf("pane send-keys w1:p1 enter"), calls.join("\n"));
+  assert.ok(calls.some((c) => c.startsWith("bot-worker add test-worker ")), calls.join("\n"));
+});
+
+test("launch.sh --engine cc: a trust question with Yes already selected gets Enter only (never a blind down+enter onto No)", () => {
+  const { run, calls } = launchCc({ status: "blocked", cursor: 1 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(calls.filter((c) => c.startsWith("pane send-keys ")), ["pane send-keys w1:p1 enter"]);
+});
+
+test("launch.sh --engine cc: a slow start (herdr not ready yet) is waited for by polling the agent's status", () => {
+  const { run, calls } = launchCc(
+    { status: "unknown", unknownPolls: 3, startError: '{"error":{"code":"timeout","message":"agent test-worker did not become ready"}}' },
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(calls.filter((c) => c.startsWith("agent get test-worker")).length >= 4, calls.join("\n"));
+  assert.ok(!calls.some((c) => c.startsWith("pane send-keys ")), calls.join("\n"));
+  assert.ok(calls.some((c) => c.startsWith("agent prompt ")), calls.join("\n"));
+});
+
+test("launch.sh --engine cc: an unknown start-up dialog fails loudly after the timeout, with the screen, before any prompt", () => {
+  const { run, calls } = launchCc(
+    { status: "blocked", screen: " Some new start-up question\n ❯ 1. Option A\n   2. Option B" },
+    { LAUNCH_READY_TIMEOUT: "1" },
+  );
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /launch: claude in pane w1:p1 is not ready for prompts after 1 s \(status blocked; herdr: .*agent_not_ready/);
+  assert.match(run.stderr, /Some new start-up question/);
+  assert.match(run.stderr, /tab w1:t1 left open/);
+  assert.ok(!calls.some((c) => c.startsWith("agent prompt ") || c.startsWith("pane send-keys ") || c.startsWith("bot-worker ")), calls.join("\n"));
+  assert.ok(!calls.some((c) => c.startsWith("tab close") || c.startsWith("workspace close")), calls.join("\n"));
+});
+
+test("launch.sh --engine cc: claude gone after start (herdr has no agent) fails at once with herdr's error", () => {
+  const { run, calls } = launchCc({ status: "gone", startError: '{"error":{"code":"agent_exited","message":"claude exited"}}' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /claude did not start in pane w1:p1.*claude exited/s);
+  assert.ok(!calls.some((c) => c.startsWith("agent prompt ")), calls.join("\n"));
+});
+
+// e2e 11 Dec: a first turn that ends at once (here: a login error) never shows "working", so herdr's prompt --wait
+// prints agent_prompt_stalled although the transcript has the prompt: noise unless the prompt really did not arrive.
+test("launch.sh --engine cc: herdr's prompt stall is kept off the console when the transcript has the prompt; shown when it does not", () => {
+  const ok = launchCc({ status: "idle", promptStall: "arrived" });
+  assert.equal(ok.run.status, 0, ok.run.stderr);
+  assert.doesNotMatch(ok.run.stderr, /agent_prompt_stalled/);
+  const lost = launchCc({ status: "idle", promptStall: "lost" });
+  assert.equal(lost.run.status, 1);
+  assert.match(lost.run.stderr, /launch: first prompt not confirmed \(herdr: .*agent_prompt_stalled.*\); check with: herdr agent read test-worker/s);
+  assert.ok(lost.calls.includes("agent send-keys test-worker enter"), lost.calls.join("\n"));
+  assert.ok(!lost.calls.some((c) => c.startsWith("bot-worker ")), lost.calls.join("\n"));
+});

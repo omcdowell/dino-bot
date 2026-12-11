@@ -1,11 +1,16 @@
 // Release checks the journeys do not cover, each on the real app in the simulator:
-//   steer-order  fix/steer-order: a steer folded at the next tool result shows after the tool call,
-//                not in the middle of the reply that was streaming when it was sent
+//   steer-order  fix/steer-order: a steer ("Send now" on a queued message) folded at the next tool
+//                result shows after the tool call, not in the middle of the reply that was streaming
 //   phone-store  R10: an offline cold start shows the chat from phone.sqlite; a draft survives an
 //                app kill; a message sent offline drains once when the link returns
 //   mermaid      R6's bundle: the app boots and a mermaid block renders as a diagram (its labels are
 //                drawn and its source is not shown as a code block)
-// ctx: { driver, link, simctl, appId, snap(name) -> { texts, ocr }, waitFor, now, runId }
+//   group-chat   fix/groupchat-blank: a group opened by link shows its messages and the composer
+//                under header D (it showed the header only: no messages, composer or error)
+//   usage-sheet-keyboard  a sheet opened from the composer with the keyboard up is not covered by
+//                the keyboard (the context window sheet's body is drawn), and the draft survives
+// ctx: { driver, link, simctl, appId, snap(name) -> { texts, ocr }, waitFor, now, runId, groupUrl }
+import { BOT_REPLY, USER_TEXT } from "./fixtures/group-chat.mjs";
 
 const STEER_PROMPT = "Start the task";
 const STEER_TEXT = "Steer also check tests";
@@ -38,14 +43,17 @@ export const steerOrder = {
       if (Date.now() - t0 > 90_000) throw new Error("timed out after 90000 ms waiting for: the fixture turn streams");
     }
     // The fixture's first reply streams for about 60 s: the steer is typed and sent while it streams,
-    // so without the fix its row would land above the tool call.
-    driver.compose(ref, STEER_TEXT);
+    // so without the fix its row would land above the tool call. A plain Send queues it (ruling of
+    // 10 Dec: steering is never the default); "Send now" on the queued bubble steers it.
+    // One Maestro run for both: two runs cost the time the steer must land in.
+    const sentNow = driver.queueAndSendNow(ref, STEER_TEXT, `^${STEER_TEXT}$`).catch((e) => failures.push(e.message));
     const closed = async () => (await driver.transcript(ref)).some((m) => /^Steer taken after the tool call/.test(m.text));
     try {
       await waitFor(async () => steerRow && (await driver.chatStatus(ref)) === "idle" && (await closed()), 120_000, "the steer row is recorded and the turn ends");
     } catch (e) {
       failures.push(`${e.message}; steer row event ${steerRow}, status ${await driver.chatStatus(ref)}`);
     }
+    await sentNow;
     off();
     const t = await driver.transcript(ref);
     const order = t.map((m) => m.text);
@@ -170,4 +178,58 @@ export const mermaid = {
   },
 };
 
-export const CHECKS = [steerOrder, phoneStore, mermaid];
+export const groupChat = {
+  id: "group-chat",
+  title: "a group opened by link shows its messages and the composer, or an error with Retry",
+  async run({ simctl, snap, maestro, groupUrl }) {
+    const failures = [];
+    if (!groupUrl) return { failures: ["the bots plugin is not installed in the source tree (plugins/bots pnpm install)"], metrics: {}, screens: [] };
+    await simctl.openUrl(groupUrl);
+    const shown = await maestro.flow("wait-text", { TEXT: ".*Testing the group.*", TIMEOUT: "30000" });
+    if (!shown.ok) failures.push("the group's first message is not on screen within 30 s");
+    const s = await snap("group-chat");
+    const drawn = [...s.texts.map((t) => t.text), ...(s.ocr?.lines ?? []).map((l) => l.text)].join(" ").replace(/\s+/g, " ");
+    if (!drawn.includes(USER_TEXT.slice(0, 20))) failures.push("the user message is not drawn");
+    // The reply goes through the host's Markdown (inline code); its words are drawn either way.
+    if (!drawn.includes(BOT_REPLY.split("`")[0].trim())) failures.push("the bot reply is not drawn");
+    if (!/Alpha is now the lead/.test(drawn)) failures.push("the system lines are not drawn");
+    const ids = JSON.stringify(s.tree);
+    if (!ids.includes("group-composer-send") && !ids.includes("group-composer-mic")) failures.push("no composer on the group screen");
+    if (/Plugin failed|went wrong/.test(drawn)) failures.push(`the screen shows an error: ${drawn.slice(0, 200)}`);
+    return { failures, metrics: { shown: shown.ok }, screens: ["group-chat"] };
+  },
+};
+
+/** Every line of text on a screen, from the tree and the OCR, spaces collapsed. */
+function drawnText(shot) {
+  return [...shot.texts.map((x) => x.text), ...(shot.ocr?.lines ?? []).map((l) => l.text)].join(" ").replace(/\s+/g, " ");
+}
+
+export const usageSheetKeyboard = {
+  id: "usage-sheet-keyboard",
+  title: "a sheet opened from the composer with the keyboard up is drawn above it; the draft stays",
+  async run({ driver, snap, maestro, runId }) {
+    const failures = [];
+    const draft = `Usage sheet draft ${runId}`;
+    const ref = await driver.createChat({ title: "Usage sheet", reply: "Short reply for the usage sheet check.", intervalMs: 20 });
+    await driver.openChat(ref);
+    await driver.stopPolling();
+    await maestro.flow("wait-composer", {});
+    // Typing leaves the composer focused and the keyboard up, as when the meter is tapped mid-draft.
+    await maestro.flow("type-draft", { TEXT: draft });
+    const opened = await maestro.flow("open-usage-sheet", {});
+    if (!opened.ok) failures.push("the context window meter could not be tapped");
+    await maestro.flow("wait-text", { TEXT: "Context window", TIMEOUT: "15000" });
+    // The tree lists the sheet's body even under the keyboard: only the OCR proves it is drawn.
+    const s1 = await snap("usage-sheet-keyboard");
+    const ocr = (s1.ocr?.lines ?? []).map((l) => l.text).join(" ");
+    if (!/No context data|% used/.test(ocr)) failures.push(`the sheet's body is not drawn (covered by the keyboard?); OCR: ${ocr.slice(0, 300)}`);
+    await maestro.flow("close-sheet", {});
+    await maestro.flow("wait-composer", {});
+    const s2 = await snap("usage-sheet-draft");
+    if (!drawnText(s2).includes(draft)) failures.push("the draft is not in the composer after the sheet closed");
+    return { failures, metrics: { bodyDrawn: /No context data|% used/.test(ocr) }, screens: ["usage-sheet-keyboard", "usage-sheet-draft"] };
+  },
+};
+
+export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard];

@@ -144,6 +144,11 @@ export function createSimulatorDriver(o) {
       void o.maestro.flow("compose", { TEXT: text }).then((r) => { if (!r.ok) rec.error = "compose flow failed"; });
       return id;
     },
+    /** Types and queues `text`, then "Send now" on its queued bubble: steers the running turn. */
+    queueAndSendNow(ref, text, match) {
+      const done = o.maestro.flow("send-now", { TEXT: text, MATCH: match });
+      return done.then((r) => { if (!r.ok) throw new Error(`Maestro flow send-now failed for ${ref.agentId}`); });
+    },
     outbox() {
       return [...outbox.values()].map(({ id, state, attempts, error }) => ({ id, state, attempts, ...(error ? { error } : {}) }));
     },

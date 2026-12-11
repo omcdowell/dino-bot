@@ -38,13 +38,13 @@ function createFailingWriteStorage(failingKey: string): Storage {
 }
 
 describe("migrateAppSettings", () => {
-  it("flips a stored interrupt to steer and marks itself applied", async () => {
+  it("flips a stored interrupt to queue (the default) and marks itself applied", async () => {
     const storage = createInMemoryKeyValueStorage();
 
     const result = await migrateAppSettings(settingsWith("interrupt"), storage);
 
-    expect(result.sendBehavior).toBe("steer");
-    expect(storedSendBehavior(storage)).toBe("steer");
+    expect(result.sendBehavior).toBe("queue");
+    expect(storedSendBehavior(storage)).toBe("queue");
     expect(appliedIds(storage)).toEqual(["steer-default"]);
   });
 
@@ -70,7 +70,7 @@ describe("migrateAppSettings", () => {
   it("marks itself applied on a fresh install without rewriting settings", async () => {
     const storage = createInMemoryKeyValueStorage();
 
-    await migrateAppSettings(settingsWith("steer"), storage);
+    await migrateAppSettings(settingsWith("queue"), storage);
 
     expect(storage.entries.has(APP_SETTINGS_KEY)).toBe(false);
     expect(appliedIds(storage)).toEqual(["steer-default"]);
@@ -88,7 +88,7 @@ describe("migrateAppSettings", () => {
 
   it("migrates every mobile 15px content preference to 16px", async () => {
     const storage = createInMemoryKeyValueStorage();
-    const settings = { ...settingsWith("steer"), contentFontSize: 15 };
+    const settings = { ...settingsWith("queue"), contentFontSize: 15 };
 
     const result = await migrateAppSettings(settings, storage, undefined, { native: true });
 
@@ -99,7 +99,7 @@ describe("migrateAppSettings", () => {
 
   it("leaves a 15px web content preference unchanged", async () => {
     const storage = createInMemoryKeyValueStorage();
-    const settings = { ...settingsWith("steer"), contentFontSize: 15 };
+    const settings = { ...settingsWith("queue"), contentFontSize: 15 };
 
     const result = await migrateAppSettings(settings, storage, undefined, { native: false });
 
@@ -111,14 +111,14 @@ describe("migrateAppSettings", () => {
   it("lets a mobile user choose 15px after the default migration ran", async () => {
     const storage = createInMemoryKeyValueStorage();
     await migrateAppSettings(
-      { ...settingsWith("steer"), contentFontSize: 15 },
+      { ...settingsWith("queue"), contentFontSize: 15 },
       storage,
       undefined,
       { native: true },
     );
 
     const result = await migrateAppSettings(
-      { ...settingsWith("steer"), contentFontSize: 15 },
+      { ...settingsWith("queue"), contentFontSize: 15 },
       storage,
       undefined,
       { native: true },
@@ -138,12 +138,12 @@ describe("migrateAppSettings", () => {
   it("re-runs harmlessly when the marker write fails after settings landed", async () => {
     const failing = createFailingWriteStorage(SETTINGS_MIGRATIONS_KEY);
     await expect(migrateAppSettings(settingsWith("interrupt"), failing)).rejects.toThrow();
-    expect(storedSendBehavior(failing)).toBe("steer");
+    expect(storedSendBehavior(failing)).toBe("queue");
 
     const recovered = createInMemoryKeyValueStorage(Object.fromEntries(failing.entries));
-    const result = await migrateAppSettings(settingsWith("steer"), recovered);
+    const result = await migrateAppSettings(settingsWith("queue"), recovered);
 
-    expect(result.sendBehavior).toBe("steer");
+    expect(result.sendBehavior).toBe("queue");
     expect(appliedIds(recovered)).toEqual(["steer-default"]);
   });
 });

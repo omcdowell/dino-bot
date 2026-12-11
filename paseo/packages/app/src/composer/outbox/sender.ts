@@ -4,6 +4,7 @@ import type {
   ImageUploadRef,
 } from "@getpaseo/protocol/messages";
 import type { AttachmentMetadata } from "@/attachments/types";
+import { resolveWireTurnBehavior } from "@/composer/input/state";
 import { restoreOutboxRecordToComposer } from "@/composer/outbox/edit-handoff";
 import { generateMessageId } from "@/types/stream";
 import {
@@ -78,6 +79,11 @@ export interface OutboxSendClient {
 export interface OutboxHostFeatures {
   messageReceivedAck: boolean;
   agentMessageQueue: boolean;
+  /**
+   * false while the daemon's handshake (server_info) is not known yet. Then a "queue" message goes
+   * as queue: only a daemon known to lack agentMessageQueue gets a steer instead.
+   */
+  handshaken?: boolean;
   /** The daemon reads photos sent ahead with file.upload (send_agent_message imageUploads). */
   imageUploads?: boolean;
 }
@@ -285,6 +291,12 @@ export class OutboxSender {
     );
   }
 
+  private wireTurnBehavior(record: OutboxRecord): ActiveTurnBehavior {
+    const features = this.host.features(record.serverId);
+    if (features.handshaken === false) return record.activeTurnBehavior;
+    return resolveWireTurnBehavior(record.activeTurnBehavior, features.agentMessageQueue);
+  }
+
   private async send(client: OutboxSendClient, record: OutboxRecord): Promise<void> {
     const id = record.clientMessageId;
     this.inFlight.add(id);
@@ -306,7 +318,9 @@ export class OutboxSender {
       if (photos === "cancelled") return;
       const result = await client.sendAgentMessage(record.agentId, record.text, {
         messageId: id,
-        activeTurnBehavior: record.activeTurnBehavior,
+        // The mode chosen at Send, however late this drains: a plain send queues behind a turn
+        // that started meanwhile, and only "Send now" steers.
+        activeTurnBehavior: this.wireTurnBehavior(record),
         ...photos,
         attachments: record.attachments,
         ...(record.dictated ? { dictated: true } : {}),

@@ -10,6 +10,9 @@
 //              ellipsis (glyphs cut by a box)
 //   truncated  the drawn text ends in an ellipsis before the element's text ends (numberOfLines)
 // Coordinates are normalised to fractions of the screen so points and pixels never mix.
+// What Vision draws a line box over after a text is not always that text: an icon right after it
+// (a message time's tick) is read as a symbol or taken into the box. The drawn end is cut back to
+// the text's own characters and to the next element on the row (drawnEnd, nextOnRow).
 // `allow` entries ({ kind?, id?, text?, reason }) waive a finding: id and text are regex sources.
 
 const EDGE = 0.006; // ~2.5 pt on a 390 pt wide screen
@@ -31,6 +34,7 @@ const norm = (s) => s.toLowerCase().replace(/[…]|\.\.\.$/g, "").replace(/[^\p{
 /** Flattens a maestro hierarchy into [{ text, id, box (fractions), parentBox, depth }] */
 export function flatten(root) {
   const all = [];
+  const frames = []; // every element with a frame (icons too), for what is drawn beside a text
   // The screen is the outermost frame (an element off the edge must not stretch it); a tree without
   // one falls back to the widest frame inside.
   let W = 0, H = 0;
@@ -39,7 +43,7 @@ export function flatten(root) {
     if (b && b.x2 > 0 && b.y2 > 0) { W = Math.max(W, b.x2); H = Math.max(H, b.y2); return; }
     for (const c of n?.children ?? []) size(c);
   })(root);
-  if (!W || !H) return { nodes: [], W, H };
+  if (!W || !H) return { nodes: [], frames: [], W, H };
   const f = (b) => b && { x1: b.x1 / W, y1: b.y1 / H, x2: b.x2 / W, y2: b.y2 / H };
   (function walk(n, parentBox, depth) {
     const a = n?.attributes ?? {};
@@ -47,11 +51,12 @@ export function flatten(root) {
     const has = b && b.x2 > b.x1 && b.y2 > b.y1;
     const text = textOf(a);
     if (has && text) all.push({ text, id: a["resource-id"] || "", box: b, parentBox, depth });
+    if (has && (b.x2 - b.x1 < 0.999 || b.y2 - b.y1 < 0.999)) frames.push(b);
     // A parent that is the whole screen tells nothing; keep the nearest smaller one.
     const next = has && (b.x2 - b.x1 < 0.999 || b.y2 - b.y1 < 0.999) ? b : parentBox;
     for (const c of n?.children ?? []) walk(c, next, depth + 1);
   })(root, null, 0);
-  return { nodes: all, W, H };
+  return { nodes: all, frames, W, H };
 }
 
 function allowed(allow, issue) {
@@ -65,7 +70,7 @@ function allowed(allow, issue) {
  * @returns {{ issues: object[], waived: object[], nodes: number, ocrLines: number }}
  */
 export function checkText({ hierarchy, ocr, allow }) {
-  const { nodes } = flatten(hierarchy);
+  const { nodes, frames } = flatten(hierarchy);
   const found = [];
   const add = (kind, node, detail) => found.push({ kind, id: node.id, text: node.text.slice(0, 120), detail });
   const visible = (b) => b.y2 > 0 && b.y1 < 1 && b.x2 > 0 && b.x1 < 1;
@@ -90,7 +95,10 @@ export function checkText({ hierarchy, ocr, allow }) {
       .sort((a, b) => b.depth - a.depth);
     const n = owners[0];
     if (!n) continue;
-    if (lb.x2 > n.box.x2 + WIDER) add("wider", n, `drawn text ${fmt(lb)} outside its frame ${fmt(n.box)}`);
+    // A box that runs on into the next element on the row took in that element's icon: its far
+    // edge says nothing about this text (the frame checks above still apply).
+    const end = lb.x2 > nextOnRow(frames, n.box, cy) + EDGE ? n.box.x2 : drawnEnd(raw, n.text, lb);
+    if (end > n.box.x2 + WIDER) add("wider", n, `drawn text ${fmt(lb)} outside its frame ${fmt(n.box)}`);
     const full = norm(n.text);
     const ellipsis = /(…|\.\.\.)$/.test(raw);
     // Text continues after what is drawn on the element's last drawn line (a line that ends where the box ends).
@@ -111,6 +119,35 @@ export function checkText({ hierarchy, ocr, allow }) {
     (w ? waived : issues).push(w ? { ...i, reason: w.reason } : i);
   }
   return { issues, waived, nodes: nodes.length, ocrLines: ocr?.lines?.length ?? 0 };
+}
+
+/**
+ * Where the element's own text ends in an OCR line. Vision reads an icon drawn just after the text
+ * (a message time's delivery tick) as a symbol ("01:09 ~") and stretches the line box over it. When
+ * the line ends in symbols the element's text does not have, the box is cut back in proportion to
+ * the characters that are the element's (Vision's boxes are close to monospaced for short lines).
+ * Letters and digits are never cut: text that really runs past its frame still counts.
+ */
+function drawnEnd(raw, text, lb) {
+  const core = raw.replace(/[^\p{L}\p{N}]+$/u, "");
+  const tail = raw.slice(core.length).replace(/\s+/g, "");
+  if (!core || !tail) return lb.x2;
+  const own = text.replace(/\s+/g, "");
+  const at = own.indexOf(core.replace(/\s+/g, ""));
+  if (at >= 0 && own.slice(at + core.replace(/\s+/g, "").length).startsWith(tail)) return lb.x2;
+  return lb.x1 + (lb.x2 - lb.x1) * (core.length / raw.length);
+}
+
+/**
+ * The leading edge of the first element drawn after `box` on its row (a delivery tick, a button):
+ * Vision's line box can run on over an icon there, which is that element's drawing, not this text.
+ */
+function nextOnRow(frames, box, cy) {
+  let x = Infinity;
+  for (const f of frames) {
+    if (f.x1 >= box.x2 - EDGE && cy >= f.y1 && cy <= f.y2 && f.x1 < x) x = f.x1;
+  }
+  return x;
 }
 
 function fmt(b) {

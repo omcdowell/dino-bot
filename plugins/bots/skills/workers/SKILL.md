@@ -107,9 +107,12 @@ herdr tab create --workspace <workspace_id> --cwd <cwd> --label <name> --no-focu
 herdr pane run <pane_id> "export PI_CODING_AGENT_DIR='$PI_CODING_AGENT_DIR'"   # only when it is set
 herdr agent start <name> --kind pi --pane <pane_id> --timeout 60000 -- --model "<worker model>" --no-skills --skill <skills dir>/diagnose --skill <skills dir>/tdd --skill <skills dir>/screenshot-app --skill <skills dir>/herdr --session-id <session-id> --name <name>
 herdr agent prompt <name> "Read and carry out <brief> (about <minutes> min). When done, report with: bot-dm <bot> --from worker:<name> --kind report --text \"...\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm <bot> --from worker:<name> --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat." --wait --until working --until blocked --timeout 60000
-bot-worker add <name>          # in YOUR shell, right after the first prompt
+bot-worker add <name> --pane <pane_id> --minutes <minutes>   # in YOUR shell, right after the first prompt
 ```
 
+launch.sh does that last step itself (with the session file, launch id, engine and minutes the
+stall and background-job checks need): after launch.sh, do **not** run `bot-worker add` again. Run
+it yourself only for a worker started by hand, or when launch.sh says "bot-worker add failed".
 `<skills dir>` is the folder that holds this skill's folder (one `--skill` per name in
 `worker-skills.txt`, plus any `WORKER_SKILLS` paths).
 
@@ -119,7 +122,7 @@ tab, pane, cwd, `session_id` and `session_file`. Keep it: you need the session i
 ## 3. Reports
 
 The worker ends with `bot-dm <your bot> --from worker:<name> --kind report --text "..."`; it
-arrives as a DM in your chat. `bot-worker add` makes your sidebar row show "waiting for
+arrives as a DM in your chat. The registration (launch.sh's `bot-worker add`) makes your sidebar row show "waiting for
 workers" until the worker reports, goes idle or its pane closes. `bot-worker list` shows each
 worker's state: running, blocked, stalled (with the error) or unknown.
 
@@ -246,10 +249,15 @@ Differences:
   `DINOBOT_CLAUDE_CONFIG_DIR`, when set, comes first: the login the app's Claude Code card shows.
   `CC_WORKER_BASE_URL=<url>` (with `CC_WORKER_AUTH_TOKEN`) sends it through a proxy that holds
   the login. A folder Claude Code has not trusted yet is accepted for it at start.
+- **Start-up**: launch waits until herdr has the agent idle (`herdr agent get`, up to
+  `LAUNCH_READY_TIMEOUT` s, default 120), answers the folder trust question, then sends the first
+  prompt and confirms it in the transcript. herdr's `agent_not_ready` at a new folder is expected and
+  not shown. Any other start-up screen: launch exits 1 with that screen, no prompt sent, tab left open.
 - **Model**: `CC_WORKER_MODEL` (`--model`), else the worker model (section 2a) when it is `anthropic/...`
   (its `:thinking` becomes `--effort`), else Claude Code's default.
 - **Session**: `session_id` in the launch JSON is a UUID; `session_file` is Claude Code's
-  transcript (`<config dir>/projects/<cwd with / as ->/<uuid>.jsonl`). launch.sh also records it in the
+  transcript (`<config dir>/projects/<cwd with / as ->/<uuid>.jsonl`; the worker's config dir, found by
+  the uuid once the first prompt is in, not your own `CLAUDE_CONFIG_DIR`). launch.sh also records it in the
   launch registry (`bot-worker add --session`), so `bot-worker list` reads it for a stall, as pi's session.
 - **Budget**: as for pi (section 5): the bot watches the spend and, at the budget, judges the
   work; no hook blocks a tool call, and a budget is optional. The status line

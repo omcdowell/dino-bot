@@ -11,7 +11,8 @@
 //     RCTLinkingManager.getInitialURL reads it);
 //   - writes SceneDelegate.swift, which passes scene events back to the AppDelegate (open URL,
 //     user activity, active/background) so ExpoAppDelegate subscribers and RCTLinkingManager keep
-//     getting them.
+//     getting them. That includes the cold-start link: expo-router reads it from expo-linking,
+//     which only learns it through application(_:open:), not from launchOptions.
 // Works with Xcode 26 as well (scenes exist since iOS 13). Order-independent with
 // with-paste-input: the moved block keeps the text that plugin anchors on.
 const fs = require("node:fs");
@@ -115,11 +116,24 @@ class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         "UIApplicationLaunchOptionsUserActivityKey": activity,
       ]
     }
+    // Before scenes, iOS also called application(_:open:) / (_:continue:) for the link the app was
+    // launched with. Expo's subscribers only hear about it there (expo-linking's initial URL, which
+    // expo-router starts at), so a cold-start link must be handed over here as well, or the app
+    // starts at / and the link is lost.
+    openURLs(connectionOptions.urlContexts, in: appDelegate)
+    for activity in connectionOptions.userActivities {
+      _ = appDelegate.application(
+        UIApplication.shared, continue: activity, restorationHandler: { _ in })
+    }
     appDelegate.startReactNative(in: window, launchOptions: launchOptions)
   }
 
   func scene(_ scene: UIScene, openURLContexts URLContexts: Set<UIOpenURLContext>) {
     guard let appDelegate else { return }
+    openURLs(URLContexts, in: appDelegate)
+  }
+
+  private func openURLs(_ URLContexts: Set<UIOpenURLContext>, in appDelegate: AppDelegate) {
     for context in URLContexts {
       var options: [UIApplication.OpenURLOptionsKey: Any] = [
         .openInPlace: context.options.openInPlace

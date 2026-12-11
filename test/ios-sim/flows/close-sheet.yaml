@@ -1,0 +1,8 @@
+# Close the open sheet by tapping its backdrop, above the sheet. A sheet's content is rendered through
+# a portal that Maestro's accessibility tree does not show, so its header's Close button cannot be
+# found by text.
+appId: ${APP_ID}
+---
+- tapOn:
+    point: "50%,25%"
+- waitForAnimationToEnd

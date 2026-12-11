@@ -30,6 +30,14 @@ function CorrectedSurface() {
   return <Text>Corrected surface</Text>;
 }
 const oldInstallation = {};
+// A surface that throws until the cause clears (a device-state or first-load failure): the group
+// chat drew header D over a blank page, its error hidden under the header and its fade.
+let flakyBroken = true;
+function FlakySurface() {
+  if (flakyBroken) throw new Error("first load exploded");
+  return <Text>Group thread</Text>;
+}
+const flakyInstallation = {};
 const correctedInstallation = {};
 
 describe("SurfaceErrorBoundary", () => {
@@ -65,7 +73,7 @@ describe("SurfaceErrorBoundary", () => {
         </SurfaceErrorBoundary>,
       );
     });
-    expect(container.textContent).toBe("Plugin failed: old render exploded");
+    expect(container.textContent).toBe("Plugin failed: old render explodedRetry");
     expect(oldSurfaceCleanups).toBe(1);
 
     await act(async () => {
@@ -82,5 +90,37 @@ describe("SurfaceErrorBoundary", () => {
 
     expect(container.textContent).toBe("Corrected surface");
     expect(oldSurfaceCleanups).toBe(1);
+  });
+
+  it("shows a failed surface below the floating header with a Retry that mounts it again", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const container = document.createElement("div");
+    containers.push(container);
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    roots.push(root);
+    flakyBroken = true;
+
+    await act(async () => {
+      root.render(
+        <SurfaceErrorBoundary installation={flakyInstallation} Surface={FlakySurface} topInset={110}>
+          <FlakySurface />
+        </SurfaceErrorBoundary>,
+      );
+    });
+    const error = container.querySelector<HTMLElement>('[data-testid="plugin-surface-error"]');
+    expect(error?.textContent).toContain("Plugin failed: first load exploded");
+    expect(getComputedStyle(error!).paddingTop).toBe("110px");
+    const retry = container.querySelector<HTMLElement>('[data-testid="plugin-surface-retry"]');
+    expect(retry?.textContent).toBe("Retry");
+
+    flakyBroken = false;
+    await act(async () => {
+      retry!.click();
+    });
+    expect(container.textContent).toBe("Group thread");
+    expect(container.querySelector('[data-testid="plugin-surface-error"]')).toBeNull();
   });
 });

@@ -1,0 +1,5 @@
+# Tap the composer's context window meter (the usage indicator), which opens its sheet on a phone.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "context-window-meter"

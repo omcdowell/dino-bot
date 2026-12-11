@@ -39,9 +39,6 @@
     "@earendil-works/pi-tui": "*",
     "typebox": "*"
   },
-  "overrides": {
-    "undici": "^8.12.3"
-  },
   "description": "OptChat memory for Pi: persistent profiles, zoomable history, background agents, and conversation imports.",
   "keywords": [
     "pi-package",
@@ -69,5 +66,11 @@
     "README.md",
     "LICENSE",
     "THIRD_PARTY_NOTICES.md"
-  ]
+  ],
+  "pnpm": {
+    "overrides": {
+      "undici": "^8.12.3"
+    },
+    "onlyBuiltDependencies": []
+  }
 }

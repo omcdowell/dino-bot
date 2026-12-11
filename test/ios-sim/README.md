@@ -24,9 +24,12 @@ held; nothing was built), `2` usage or connection problem.
 2. **Lock:** it takes `~/code/paseo-sim/.paseo-build.lock` with `shlock`. The lock is shared with
    other build jobs. A live holder is never broken: the run stops with 75. A lock left by a dead
    process is taken over. The lock is released on exit.
-3. **Build:** `npm ci`, the server, `expo prebuild` (own flavour; `IOS_SIM_FLAVOUR`), then `xcodebuild` Release for
+   While it holds the lock, the tree sits at one fixed path, `$IOS_SIM_ROOT/tree`, and moves back
+   on exit: the app shows some of its paths (a plugin's directory), so they must not change per run.
+3. **Build:** `build/pnpm.sh install --frozen-lockfile` (pnpm-lock.yaml), the server, `expo prebuild` (own flavour; `IOS_SIM_FLAVOUR`), then `xcodebuild` Release for
    `iphonesimulator` with code signing off. It uses the Xcode that `xcode-select` points at and
-   writes the version to `tools.json`. Nothing is installed, signed or uploaded.
+   writes the version to `tools.json`. Nothing is installed (apart from pnpm itself, fetched by
+   `build/pnpm.sh` through `npm exec` when the Mac has no pnpm of the pinned version), signed or uploaded.
 4. **Simulator:** the layer's own simulator, `dinobot-ios-sim` (`IOS_SIM_DEVICE`, default iPhone 16
    Pro, on the newest runtime). It is created once, then on every run it is erased, booted, given a
    fixed status bar (9:41, full battery) and has the app installed.
@@ -54,7 +57,7 @@ latency gate; this layer checks behaviour on the real app.
 
 | id | what |
 |---|---|
-| `steer-order` | fix/steer-order. A fixture engine (`fixtures/steer-order-plugin`) takes a steer at the next tool result. The steer is sent while the first reply streams. Its row must show after the tool call and the first reply, before the closing reply, and only once. |
+| `steer-order` | fix/steer-order. A fixture engine (`fixtures/steer-order-plugin`) takes a steer at the next tool result. The steer is typed while the first reply streams: a plain Send queues it, then "Send now" on its queued bubble steers it (the only steer path). Its row must show after the tool call and the first reply, before the closing reply, and only once. |
 | `phone-store` | R10: an offline cold start (link down, app killed) still shows the chat's title and last prompt; a draft survives an app kill; a message sent offline is delivered exactly once when the link returns. |
 | `mermaid` | R6's bundle: the app boots and a mermaid block renders as a diagram. Its labels are drawn and its source is not on screen. |
 
@@ -77,6 +80,12 @@ Each screen has `screens/<name>.png`, its accessibility tree (`.hierarchy.json`)
   - `offscreen`: text is cut by the screen edge;
   - `clipped`: the drawn text stops at the frame edge before the text ends, with no ellipsis;
   - `truncated`: the drawn text ends in an ellipsis.
+
+  Vision's line box can run on over an icon drawn right after a text (a message time's delivery
+  tick), sometimes reading it as a symbol (`01:09 ~`). For `wider`, the drawn end is cut back to the
+  text's own characters, and a box that runs into the next element on the row is not measured.
+  Message times come from the wall clock and differ per run; the simulator has no clock of its own
+  (only the status bar is fixed), so the check copes with that rather than a fixed clock.
 
   To waive a deliberate case, add it to `text-allow.json` as
   `{ "kind": "truncated", "id": "<regex>", "text": "<regex>", "reason": "..." }`.

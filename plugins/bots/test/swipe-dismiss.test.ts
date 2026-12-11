@@ -4,7 +4,8 @@ import {
   CHROME_SWIPE_MIN_VY,
   isDismissSwipe,
   SWIPE_MIN_DY,
-  SwipeDismissController,
+  createSwipeDismissController,
+  type SwipeDismissController,
   TEXT_FLICK_MIN_VY,
 } from "../client/swipe-dismiss-model";
 
@@ -29,7 +30,7 @@ test("a swipe down on the box outside the text dismisses; on the text it needs a
 
 function run(steps: (ctl: SwipeDismissController) => void): number {
   let dismissed = 0;
-  const ctl = new SwipeDismissController(() => dismissed++);
+  const ctl = createSwipeDismissController(() => dismissed++);
   steps(ctl);
   return dismissed;
 }

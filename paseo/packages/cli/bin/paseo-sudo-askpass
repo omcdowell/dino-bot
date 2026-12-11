@@ -1,0 +1,9 @@
+#!/bin/sh
+# sudo's askpass helper for `paseo sudo` (SUDO_ASKPASS). sudo runs it, with its prompt as $1, each
+# time it wants the password. It asks the daemon, which shows the request in the paired app, and
+# prints the password the user approves with on stdout, which only sudo reads.
+if [ -z "$PASEO_SUDO_NODE" ] || [ -z "$PASEO_SUDO_CLI" ]; then
+  echo "paseo-sudo-askpass: run it through \`paseo sudo -- <command>\`." >&2
+  exit 1
+fi
+exec "$PASEO_SUDO_NODE" --disable-warning=DEP0040 "$PASEO_SUDO_CLI" sudo-askpass "$@"

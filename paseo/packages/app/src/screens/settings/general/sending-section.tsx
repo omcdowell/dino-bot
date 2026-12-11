@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { SettingsCard, SettingsSection, SettingsSelect } from "@/components/settings";
 import { useAppSettings, type SendBehavior } from "@/hooks/use-settings";
 
-const SEND_BEHAVIORS: readonly SendBehavior[] = ["interrupt", "steer", "queue"];
+// No "steer": a plain Send never steers; "Send now" on a queued message does.
+const SEND_BEHAVIORS: readonly SendBehavior[] = ["queue", "interrupt"];
 
 export function SendingSection() {
   const { t } = useTranslation();

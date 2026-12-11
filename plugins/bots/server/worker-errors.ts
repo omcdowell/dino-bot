@@ -30,7 +30,7 @@ import { execFile } from "node:child_process";
 import { access, readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { tailLines } from "./tail.ts";
-import { readLiveBackgroundTask, type BackgroundTask } from "./worker-bg-task.ts";
+import { readBackground, type BackgroundTask } from "./worker-bg-task.ts";
 import type { HerdrAgent } from "./workers.ts";
 
 export type StallError = {
@@ -48,7 +48,8 @@ export type StallError = {
  * `session`: the session file recorded at launch (the launch registry), used when herdr reports none.
  */
 export type ErrorReader = (agent: HerdrAgent, session?: string | null) => Promise<SessionAnswer>;
-export type SessionAnswer = StallError | "working" | { background: BackgroundTask } | null;
+/** `lastToolAt`: the worker's last main-thread tool call (ISO), to tell a mid-job report from a final one. */
+export type SessionAnswer = StallError | "working" | { background: BackgroundTask; lastToolAt?: string | null } | null;
 
 const SESSION_TAIL_BYTES = 512 * 1024;
 export const MAX_ERROR_CHARS = 300;
@@ -144,8 +145,7 @@ export async function readSessionError(path: string): Promise<SessionAnswer> {
   const stop = sessionStopError(await tailLines(path, SESSION_TAIL_BYTES));
   if (stop) return stop;
   // Claude Code waiting on its own background shell: idle in herdr and not "busy" in its record.
-  const background = await readLiveBackgroundTask(path).catch(() => null);
-  return background ? { background } : null;
+  return await readBackground(path).catch(() => null);
 }
 
 /**

@@ -72,9 +72,11 @@ until shlock -f "$LOCK" -p $$; do
   fi
   sleep 10; waited=$((waited + 10))
 done
-UDID=""
+UDID="" RUN_SRC=""
 cleanup() {
   [ -n "$UDID" ] && xcrun simctl shutdown "$UDID" >/dev/null 2>&1
+  # the tree goes back where run.sh put it (it removes it after a pass, keeps it after a failure)
+  [ -n "$RUN_SRC" ] && [ -d "$SRC" ] && mv "$SRC" "$RUN_SRC"
   # release only our own lock
   [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"
   step "lock released"
@@ -82,6 +84,14 @@ cleanup() {
 CLEANUP=1
 trap 'exit 130' INT TERM
 step "build lock taken (pid $$)"
+# One fixed path for the tree while the run holds the lock. The app shows some of its paths (the
+# fixture plugins' directories on the Plugins page), so a path with the run's stamp in it changed
+# the home screen on every run and failed its screen diff and text check.
+STABLE="$ROOT/tree"
+rm -rf "$STABLE"
+mv "$SRC" "$STABLE" || fail "could not move the tree to $STABLE"
+RUN_SRC=$SRC SRC=$STABLE
+step "tree at $SRC for this run (from $RUN_SRC)"
 # No idle or system sleep while the run lasts (-s holds on mains power; a sleeping Mac stalls the
 # daemon, drops the ssh session and fails the run).
 caffeinate -i -s -m -w $$ &
@@ -98,10 +108,15 @@ printf '{"xcode":"%s","node":"%s","maestro":"%s","java":"%s","commit":"%s"}\n' "
 #    "own": the public flavour pairs only through a Tailscale address with E2EE, so it cannot pair
 #    with the layer's loopback daemon; the features the layer checks are the same code in both.
 cd "$SRC/paseo" || fail "no paseo tree in $SRC"
-step "npm ci"
-CI=true npm ci --no-audit --no-fund > "$OUT/npm-ci.log" 2>&1 || fail "npm ci (see npm-ci.log)"
+step "pnpm install (frozen lockfile)"
+CI=true "$SRC/build/pnpm.sh" install --frozen-lockfile > "$OUT/pnpm-install.log" 2>&1 || fail "pnpm install (see pnpm-install.log)"
 step "build server"
 { npm run build:server-deps && npm run build --workspace=@getpaseo/server; } > "$OUT/build-server.log" 2>&1 || fail "server build (see build-server.log)"
+# The bots plugin (the group-chat check) runs from the tree; without it that check fails, the rest run.
+if [ -d "$SRC/plugins/bots" ]; then
+  step "pnpm install (plugins/bots)"
+  (cd "$SRC/plugins/bots" && CI=true "$SRC/build/pnpm.sh" install --frozen-lockfile) > "$OUT/pnpm-install-bots.log" 2>&1 || step "plugins/bots pnpm install failed (see pnpm-install-bots.log)"
+fi
 step "build app deps"
 npm run build --workspace=@getpaseo/expo-two-way-audio > "$OUT/build-app-deps.log" 2>&1 || fail "app deps build (see build-app-deps.log)"
 cd packages/app || fail "no app package"

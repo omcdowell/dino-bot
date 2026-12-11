@@ -15,6 +15,7 @@ import { createWorkspaceCommand } from "./commands/workspace/index.js";
 import { createHeartbeatCommand } from "./commands/heartbeat/index.js";
 import { createHubCommand } from "./commands/hub/index.js";
 import { createHooksCommand } from "./commands/hooks.js";
+import { createSudoAskpassCommand, createSudoCommand } from "./commands/sudo/index.js";
 import { startCommand as daemonStartCommand } from "./commands/daemon/start.js";
 import { daemonStatusCommand } from "./commands/daemon/status.js";
 import { daemonRestartCommand } from "./commands/daemon/restart.js";
@@ -146,6 +147,10 @@ export function createCli(): Command {
   // Permission commands
   program.addCommand(createPermitCommand());
 
+  // Sudo with the password from the paired app (sudo-askpass: the helper sudo runs)
+  program.addCommand(createSudoCommand());
+  program.addCommand(createSudoAskpassCommand(), { hidden: true });
+
   // Provider commands
   program.addCommand(createProviderCommand());
   program.addCommand(createPluginCommand());
@@ -176,6 +181,9 @@ export function createCli(): Command {
     if (command.name() !== "plugin")
       command.version(VERSION, "-v, --version", "output the version number");
   }
+  // `paseo sudo -- ls -la`: everything after the command is the command's (needs the parent's
+  // positional options, so it is set here rather than in createSudoCommand).
+  program.commands.find((command) => command.name() === "sudo")?.passThroughOptions();
 
   const enforceSelectorDuplicates = (command: Command) => {
     for (const option of command.options) {

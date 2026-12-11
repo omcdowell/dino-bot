@@ -1,0 +1,32 @@
+# Queue a message while the agent works, then "Send now" on its queued bubble: the only way a
+# message steers the running turn. One Maestro run (each run costs seconds to start), and no
+# hideKeyboard: it fails after a queued send and burns the time the steer must land in.
+# Run with -e TEXT=<message> -e MATCH=<regex for the bubble text>.
+appId: ${APP_ID}
+---
+- tapOn:
+    text: "Message agent.*"
+- inputText: ${TEXT}
+- tapOn:
+    text: "Queue message"
+# The bubble (the queue row above the composer) opens its actions on a tap.
+- extendedWaitUntil:
+    visible:
+      text: ${MATCH}
+    timeout: 15000
+- tapOn:
+    text: ${MATCH}
+# With the keyboard still up from typing, the first tap only dismisses it. Tap again only then:
+# a second tap on an open bubble would close its actions.
+- runFlow:
+    when:
+      notVisible: "Send now"
+    commands:
+      - tapOn:
+          text: ${MATCH}
+- extendedWaitUntil:
+    visible:
+      text: "Send now"
+    timeout: 10000
+- tapOn:
+    text: "Send now"

@@ -71,7 +71,6 @@
     "wait-on",
     "concurrently",
     "get-port-cli",
-    "patch-package",
     "cross-env",
     "expo-module-scripts",
     "buffer",

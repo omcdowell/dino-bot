@@ -49,6 +49,9 @@ import { ProviderSettingsHost } from "@/components/provider-settings-host";
 import { WorkspaceShortcutTargetsSubscriber } from "@/components/workspace-shortcut-targets-subscriber";
 import { FloatingPanelPortalHost } from "@/components/ui/floating-panel-portal";
 import { HostChooserModal } from "@/hosts/host-chooser";
+import { SudoRequestSheet } from "@/sudo/sudo-request-sheet";
+import { SudoRequestsSync } from "@/sudo/sudo-requests-sync";
+import { useSudoRequestsStore } from "@/sudo/sudo-requests-store";
 import { HostConfirmationSheet } from "@/hosts/host-confirmation-sheet";
 import {
   getIsElectronRuntime,
@@ -166,6 +169,11 @@ function PushNotificationRouter() {
   const router = useRouter();
   const lastHandledIdRef = useRef<string | null>(null);
   const openNotification = useStableEvent((data: Record<string, unknown> | undefined) => {
+    // A sudo request push: the request sheet shows over whatever is open (put-off ones too).
+    if (data?.kind === "sudo_request") {
+      useSudoRequestsStore.getState().showAll();
+      return;
+    }
     const target = resolveNotificationTarget(data);
     const serverId = target.serverId;
     const workspaceId = target.workspaceId;
@@ -298,6 +306,7 @@ function ManagedDaemonSession({ daemon }: { daemon: HostProfile }) {
     <SessionProvider key={daemon.serverId} serverId={daemon.serverId} client={client}>
       <LegacyFavoriteProfileMigrationBootstrap serverId={daemon.serverId} client={client} />
       <PluginCatalogSync serverId={daemon.serverId} client={client} />
+      <SudoRequestsSync serverId={daemon.serverId} client={client} />
     </SessionProvider>
   );
 }
@@ -665,6 +674,7 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
         <WorkspacePinShortcutHandler />
         <CommandCenter />
         <HostChooserModal />
+        <SudoRequestSheet />
         <HostConfirmationSheet />
         <ProviderSettingsHost />
         <KeyboardShortcutsDialog />

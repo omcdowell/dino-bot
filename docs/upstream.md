@@ -32,20 +32,31 @@ upstream's changes come in; overlaps are normal merge conflicts.
 git switch -c upstream/paseo-vX.Y.Z main
 git subtree pull --prefix=paseo --squash https://github.com/getpaseo/paseo.git vX.Y.Z \
   -m "paseo: upstream getpaseo/paseo vX.Y.Z"
-# resolve conflicts in paseo/ (git status), then:
-(cd paseo && CI=true npm ci && npm run build:server && npm run typecheck && \
+# resolve conflicts in paseo/ (git status). Upstream uses npm: paseo/package-lock.json comes back
+# (a modify/delete conflict). Keep upstream's versions: take its lockfile, import it, drop it:
+#   git checkout --theirs paseo/package-lock.json   # if it conflicted
+#   (cd paseo && pnpm import && rm package-lock.json) && git add -A paseo
+# then check the pnpm-only parts of paseo/package.json survived (packageManager, pnpm.overrides =
+# upstream's "overrides", pnpm.onlyBuiltDependencies = upstream's allowScripts entries set to true,
+# no "overrides"/"allowScripts" left). Upstream patches use patch-package (`patches/<name>+<ver>.patch`,
+# paths `a/node_modules/<name>/...`, applied by `scripts/postinstall-patches.mjs`); ours are pnpm's
+# (`patches/<name>@<ver>.patch`, `@scope__name` for scoped, paths from the package root, listed in
+# pnpm.patchedDependencies). Convert any new upstream patch and drop that postinstall and patch-package
+# again: patch-package edits node_modules in place, which writes through pnpm's hard links into the
+# shared store. Then:
+(cd paseo && CI=true ../build/pnpm.sh install --frozen-lockfile && npm run build:server && npm run typecheck && \
   (cd packages/app && npx vitest run --project unit))
 build/publish-public.sh --dry-run          # public-check, private-guard, gitleaks
 ```
 
 Watch for: `paseo/package.json` `prepare` (`scripts/install-git-hooks.mjs`: lefthook installs only
 when paseo is the root of its own checkout, no core.hooksPath points outside it, and neither
-`LEFTHOOK=0` nor `CI` is set) and `allowScripts.lefthook: false`. Keep both if upstream rewrites
+`LEFTHOOK=0` nor `CI` is set) and that `lefthook` stays out of `pnpm.onlyBuiltDependencies`. Keep both if upstream rewrites
 `prepare`: lefthook writes through symlinked hooks, so a global `core.hooksPath` dispatcher gets
 overwritten for every repo on the machine (21 Nov 2026).
 
-`plugins/bots` and `addons/paseo-apns` link `paseo/packages/plugin` (and bots `protocol`) as `file:`
-dependencies, so they typecheck and test against the SDK pulled here (their dist: `npm run
+`plugins/bots` and `addons/paseo-apns` link `paseo/packages/plugin` (and bots `protocol`) as `link:`
+dependencies (pnpm installs a `file:` folder as a copy, which would miss later builds), so they typecheck and test against the SDK pulled here (their dist: `npm run
 build:server-deps` in `paseo/`). Run bots' `tsc --noEmit` after a pull; never install an npm copy.
 
 ## Pull a new upstream pi-optchat
@@ -53,7 +64,9 @@ build:server-deps` in `paseo/`). Run bots' `tsc --noEmit` after a pull; never in
 ```sh
 git subtree pull --prefix=optchat --squash https://github.com/jonaslsaa/pi-optchat.git main \
   -m "optchat: upstream jonaslsaa/pi-optchat <sha>"
-(cd optchat && CI=true npm ci && npm test)
+# upstream uses npm: if optchat/package-lock.json comes back, `(cd optchat && pnpm import && rm package-lock.json)`;
+# move any npm "overrides" to pnpm.overrides
+(cd optchat && CI=true ../build/pnpm.sh install --frozen-lockfile && npm test)
 ```
 
 Keep upstream's `LICENSE` (MIT, Jonas Silva's copyright) as it is. Keep this fork's `exports` in

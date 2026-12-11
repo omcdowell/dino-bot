@@ -105,7 +105,7 @@ lists the bots that are working or have herdr workers out.
 ## Develop
 
 ```sh
-npm install
+../../build/pnpm.sh install    # pnpm (pnpm-lock.yaml); or plain `pnpm install`
 npm test
 npm run typecheck
 ```

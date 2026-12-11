@@ -38,10 +38,10 @@ const KEY = { keyId: "ABCDE12345", teamId: "TEAM123456", topic: "org.someone.din
 
 describe("push add-on: off by default", () => {
   it("the add-on is in the repo as a source folder (no history or node_modules; its tests and dev files never ship) with its licence", () => {
-    // Monorepo: addons/paseo-apns keeps its tests and dev files (test/, tsconfig.json, lockfile,
+    // Monorepo: addons/paseo-apns keeps its tests and dev files (test/, tsconfig.json, pnpm lockfile, .npmrc,
     // .gitignore), but build-tarball.sh copies only package.json "files" (checked below), so none ship.
     // dist/ is the gitignored local output of the plugin prebuild (paseo plugins/prebuild-cli).
-    const DEV = /^(test\/|dist\/|tsconfig\.json$|package-lock\.json$|\.gitignore$)/;
+    const DEV = /^(test\/|dist\/|tsconfig\.json$|pnpm-lock\.yaml$|\.npmrc$|\.gitignore$)/;
     const files = [];
     const walk = (d) => readdirSync(d, { withFileTypes: true }).forEach((e) => (e.name === "node_modules" ? null : e.isDirectory() ? walk(join(d, e.name)) : files.push(relative(ADDON, join(d, e.name)))));
     walk(ADDON);

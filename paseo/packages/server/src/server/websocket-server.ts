@@ -1,6 +1,7 @@
 import { uploadAcksEnabled } from "./file-upload/index.js";
+import os from "node:os";
 import { stat } from "node:fs/promises";
-import type { CreationSnapshot } from "@getpaseo/protocol/messages";
+import type { CreationSnapshot, SudoRequest } from "@getpaseo/protocol/messages";
 import { CreationService } from "./creation/index.js";
 import { MessageReceipts } from "./message-receipts/index.js";
 import { getDaemonDisplayInfo } from "./display-version.js";
@@ -115,6 +116,13 @@ import {
   type DaemonAuthConfig,
 } from "./auth.js";
 import { type AdmissionMethod, resolveSessionAdmission } from "./session-admission-auth.js";
+import { SudoApprovals } from "./sudo/sudo-approvals.js";
+import { classifySudoChannel, NO_SUDO_CHANNEL, type SudoChannel } from "./sudo/sudo-channel.js";
+import {
+  createSudoAskerChecker,
+  type SudoAskerChecker,
+  type SudoAskerConnection,
+} from "./sudo/sudo-asker.js";
 import {
   WebSocketRuntimeMetricsWindow,
   type WebSocketRuntimeCounters,
@@ -265,6 +273,10 @@ interface WebSocketServerConfig {
    * phone also connects from 127.0.0.1). Default true.
    */
   trustLoopback?: boolean;
+  /** Sudo approval (sudo/): false when PASEO_SUDO_APPROVAL is off. Default true. */
+  sudoApproval?: boolean;
+  /** Who may ask (sudo/sudo-asker.ts). Tests swap it; the default reads /proc. */
+  sudoAskerCheck?: SudoAskerChecker;
 }
 
 type WebSocketRuntimeMetrics = SessionRuntimeMetrics & CheckoutDiffMetrics;
@@ -696,6 +708,13 @@ export class VoiceAssistantWebSocketServer {
   private readonly localCredentialOnlySockets = new WeakSet<WebSocketLike>();
   /** Direct sockets that run the encrypted channel, with the mode they negotiated. */
   private readonly directSocketSecurityModes = new WeakMap<WebSocketLike, SecurityMode>();
+  /** How each socket's hello was admitted (sudo approval decides who may ask and who may answer). */
+  private readonly socketAdmissionMethods = new WeakMap<WebSocketLike, AdmissionMethod>();
+  /** Open sudo requests; in memory only (sudo/sudo-approvals.ts). */
+  private readonly sudoApprovals: SudoApprovals;
+  private readonly sudoAskerCheck: SudoAskerChecker;
+  /** Each TCP socket's ports, for finding the process behind a sudo ask. */
+  private readonly socketTcpPorts = new WeakMap<WebSocketLike, SudoAskerConnection>();
   private readonly credentialSource: DaemonAuthConfig | undefined;
   private readonly worktreesRoot: string | undefined;
   private readonly daemonConfigStore: DaemonConfigStore;
@@ -912,6 +931,12 @@ export class VoiceAssistantWebSocketServer {
     });
     this.pushNotificationSender = pushNotificationSender ?? this.pushNotifications;
     this.notifier = new Notifier({ logger: this.logger });
+    this.sudoAskerCheck = sudoAskerCheckFor(wsConfig);
+    this.sudoApprovals = new SudoApprovals({
+      enabled: wsConfig.sudoApproval !== false,
+      host: os.hostname(),
+      onRequest: (request) => this.pushSudoRequest(request),
+    });
     this.notifier.addTransport({
       id: "expo",
       // An injected sender (tests) holds its own devices: count it as one.
@@ -1433,6 +1458,10 @@ export class VoiceAssistantWebSocketServer {
         this.passwordHeaderSockets.add(ws);
       }
 
+      // Sudo roles (sudoChannelOf): a header checked against the daemon password proved it, like
+      // a password hello (the daemon-served web app connects this way); without a daemon password
+      // the header proves nothing, like an open hello.
+      if (hasHeaderCredential) this.socketAdmissionMethods.set(ws, password ? "password" : "open");
       await this.attachSocket(
         ws,
         request,
@@ -1557,6 +1586,7 @@ export class VoiceAssistantWebSocketServer {
     this.prepareForShutdown();
     this.unsubscribeAgentQueue?.();
     this.unsubscribeAgentQueue = null;
+    this.sudoApprovals.close();
     this.unsubscribeSpeechReadiness?.();
     this.unsubscribeSpeechReadiness = null;
     this.unsubscribeDaemonConfigChange?.();
@@ -1988,6 +2018,8 @@ export class VoiceAssistantWebSocketServer {
 
     const requestMetadata = extractSocketRequestMetadata(request);
     const identity = createWebSocketConnectionIdentity(requestMetadata, metadata);
+    const tcpPorts = extractTcpPorts(request);
+    if (tcpPorts) this.socketTcpPorts.set(ws, tcpPorts);
     const directSecurityMode = this.directSocketSecurityModes.get(ws);
     if (directSecurityMode) identity.securityMode = directSecurityMode;
     this.socketIdentities.set(ws, identity);
@@ -2120,6 +2152,15 @@ export class VoiceAssistantWebSocketServer {
 
   private createSocketSession(options: SocketSessionOptions): Session {
     return new Session({
+      sudo: {
+        approvals: this.sudoApprovals,
+        channelOf: (source) => this.sudoChannelOf(source),
+        checkAsker: (source, claim) =>
+          this.sudoAskerCheck(
+            source ? (this.socketTcpPorts.get(source as WebSocketLike) ?? null) : null,
+            claim,
+          ),
+      },
       browserToolsBroker: this.browserToolsBroker,
       clientId: options.clientId,
       appVersion: options.appVersion,
@@ -2346,6 +2387,39 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
+  /** Who this socket is to sudo approval (sudo/sudo-channel.ts). */
+  private sudoChannelOf(source: object | undefined): SudoChannel {
+    const ws = source as WebSocketLike | undefined;
+    const identity = ws ? this.socketIdentities.get(ws) : undefined;
+    if (!ws || !identity) return NO_SUDO_CHANNEL;
+    return classifySudoChannel({
+      method: this.socketAdmissionMethods.get(ws) ?? "preadmitted",
+      transport: identity.transport,
+      peer: identity.peer,
+      directE2ee: this.directSocketSecurityModes.has(ws),
+      plugin: this.pluginSocketIds.has(ws),
+    });
+  }
+
+  /** A push for a new sudo request: who and what, never a password (there is none here). */
+  private pushSudoRequest(request: SudoRequest): void {
+    const command = request.argv.join(" ");
+    const body = command.length > 160 ? `${command.slice(0, 157)}...` : command;
+    void this.notifier
+      .notify({
+        source: "daemon",
+        sender: request.requester,
+        urgency: "attention",
+        title: `Sudo request from ${request.requester}`,
+        body: `${body} (open the app to see the full command)`,
+        data: { kind: "sudo_request", serverId: this.serverId },
+        collapseId: request.id,
+      })
+      .catch((err) => {
+        this.logger.warn({ err }, "Failed to send sudo request push");
+      });
+  }
+
   private async admitPendingHello(
     ws: WebSocketLike,
     message: WSHelloMessage,
@@ -2382,6 +2456,7 @@ export class VoiceAssistantWebSocketServer {
         return false;
       }
       pending.admission = resolved.admission;
+      this.socketAdmissionMethods.set(ws, resolved.method);
       if (resolved.method === "sessionToken") this.incrementRuntimeCounter("helloSessionToken");
       this.noteTokenIssue(message, pending, resolved);
       return true;
@@ -2776,6 +2851,8 @@ export class VoiceAssistantWebSocketServer {
         leanTimeline: true,
         // COMPAT(pluginEvents): added in v0.11.3, remove gate after 2027-04-10.
         pluginEvents: true,
+        // COMPAT(sudoApproval): added in v0.11.3, remove gate after 2027-06-10.
+        sudoApproval: this.sudoApprovals.enabled,
         // COMPAT(chatImages): added in v0.11.2, remove gate after 2027-04-10.
         chatImages: true,
         // COMPAT(imageUploads): added in v0.11.3, remove gate after 2027-05-20.
@@ -3761,6 +3838,20 @@ function resolveConnectionPeer(
   if (metadata !== undefined) return "external";
   if (!requestMetadata.remoteAddress) return "local_ipc";
   return isLoopbackAddress(requestMetadata.remoteAddress) ? "loopback" : "external";
+}
+
+function sudoAskerCheckFor(config: WebSocketServerConfig): SudoAskerChecker {
+  return config.sudoAskerCheck ?? createSudoAskerChecker();
+}
+
+/** The upgrade request's TCP ports (none on a Unix socket or an in-process connection). */
+function extractTcpPorts(request: unknown): SudoAskerConnection | null {
+  const socket = (request as { socket?: { localPort?: unknown; remotePort?: unknown } } | null)
+    ?.socket;
+  const { localPort, remotePort } = socket ?? {};
+  return typeof localPort === "number" && typeof remotePort === "number"
+    ? { localPort, remotePort }
+    : null;
 }
 
 function extractSocketRequestMetadata(request: unknown): SocketRequestMetadata {

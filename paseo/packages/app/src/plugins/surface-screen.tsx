@@ -304,6 +304,7 @@ export function PluginSurfaceScreen() {
               key={`${serverId}/${pluginId}/${identity?.kind}/${contributionId}`}
               installation={plugin}
               Surface={surface.Component}
+              topInset={scrollTopInset}
             >
               <ThemedSurfaceRenderer
                 Surface={surface.Component}

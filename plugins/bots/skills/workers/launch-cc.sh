@@ -1,6 +1,7 @@
 # Sourced by launch.sh for --engine cc, and by ../../claude-code/start-bot.sh for a bot on Claude Code (not run on
 # its own): starts the interactive Claude Code TUI in $PANE. One launch path for workers and bots.
-# In: NAME BRIEF CWD PANE TAB SESSION_ID MODEL, launch.sh's fail() and get(). Out: SESSION_FILE, MODEL, CCDIR.
+# In: NAME BRIEF CWD PANE TAB SESSION_ID MODEL, launch.sh's fail() and get(). Out: SESSION_FILE, MODEL, CCDIR,
+# cc_session_file (the transcript as found once the first prompt is in).
 # Bots also set: CCDIR (their state folder), CC_PLUGIN_DIRS (colon-separated --plugin-dir list: the OptChat mods),
 # CC_EXTRA_ARGS (more claude flags), CC_WORKER_EFFORT, CC_COMPACT_WINDOW=auto (no 200k cap), and CC_PLAN_LOGIN=1 (no ANTHROPIC_* from the pane's shell, so
 # the TUI runs on the Claude Code login and never on an API key or a gateway).
@@ -158,18 +159,68 @@ if [ -n "$CCCFG" ]; then
   herdr pane run "$PANE" "unset -f claude 2>/dev/null; export CLAUDE_CONFIG_DIR='$Q'" >/dev/null || fail "cannot set CLAUDE_CONFIG_DIR in pane $PANE"
   sleep 1
 fi
-# A folder Claude Code has not been told to trust stops at its "Is this a project you trust?" question (herdr:
-# blocked during startup). The bot chose the folder for this worker, so launch answers "Yes, I trust this folder".
-if ! OUT=$(herdr agent start "$NAME" --kind claude --pane "$PANE" --timeout 60000 -- "$@"); then
-  herdr pane read "$PANE" --source visible --lines 40 2>/dev/null | grep -q 'trust this folder' ||
-    fail "claude did not start in pane $PANE (tab $TAB left open to inspect: herdr pane read $PANE --source recent)"
-  herdr pane send-keys "$PANE" down enter >/dev/null
-  herdr agent wait "$NAME" --until idle --timeout 30000 >/dev/null ||
-    fail "claude did not get past the folder trust question in pane $PANE (tab $TAB left open)"
+# wait_ready <program> <herdr's start error>: after `herdr agent start` failed, wait until herdr has the agent idle
+# (ready for a prompt), answering the known start-up questions on the way; else fail (exit 1, tab left open).
+# herdr's start fails at once when the agent is "blocked during startup" (agent_not_ready; 11 Dec: every Claude Code
+# worker in a fresh scratch folder, at Claude Code's folder trust question) and after its --timeout on a slow start.
+# Polls `herdr agent get` every LAUNCH_READY_POLL s (default 1) for LAUNCH_READY_TIMEOUT s (default 120).
+# Known questions are answered by where the cursor (❯) is, never by blind keys (Enter on "No, exit" quits claude):
+# - "Yes, I trust this folder" (Claude Code; the bot chose the folder for this worker): on it Enter, else Down.
+# Anything else that blocks (a new notice, a login screen, an API key question) is for a person: the launch fails
+# with the screen in the message.
+wait_ready() {
+  WR_END=$(($(date +%s) + ${LAUNCH_READY_TIMEOUT:-120}))
+  WR_STATUS=
+  while :; do
+    WR_OUT=$(herdr agent get "$NAME" 2>&1) ||
+      fail "$1 did not start in pane $PANE: $2 (tab $TAB left open to inspect: herdr pane read $PANE --source recent)"
+    WR_STATUS=$(printf '%s' "$WR_OUT" | get result.agent.agent_status)
+    case $WR_STATUS in
+      idle | done) return 0 ;;
+      blocked)
+        WR_SCREEN=$(herdr pane read "$PANE" --source visible --lines 40 2>/dev/null || true)
+        case $WR_SCREEN in
+          *'Yes, I trust this folder'*)
+            WR_KEY=down
+            ! printf '%s\n' "$WR_SCREEN" | grep -qE '(❯|>) *([0-9]\. *)?Yes, I trust this folder' || WR_KEY=enter
+            herdr pane send-keys "$PANE" "$WR_KEY" >/dev/null ||
+              fail "cannot answer the folder trust question in pane $PANE (tab $TAB left open)"
+            ;;
+        esac
+        ;;
+    esac
+    if [ "$(date +%s)" -ge "$WR_END" ]; then
+      WR_SCREEN=$(herdr pane read "$PANE" --source visible --lines 40 2>/dev/null | grep -v '^[[:space:]]*$' | tail -n 15 || true)
+      fail "$1 in pane $PANE is not ready for prompts after ${LAUNCH_READY_TIMEOUT:-120} s (status ${WR_STATUS:-none}; herdr: $2); no prompt sent, tab $TAB left open to inspect. Its screen:
+$WR_SCREEN"
+    fi
+    sleep "${LAUNCH_READY_POLL:-1}"
+  done
+}
+# A folder Claude Code has not been told to trust stops at its "Is this a project you trust?" question, which herdr
+# calls blocked during startup: `agent start` fails at once (agent_not_ready). That is expected, not an error, so
+# herdr's message is kept off the console (11 Dec: bots read it as a failed launch and prompted the worker by hand);
+# wait_ready answers the question and waits for the agent to be idle, or fails with the screen.
+SS_ERR="$CCDIR/tmp/agent-start.err"
+if ! OUT=$(herdr agent start "$NAME" --kind claude --pane "$PANE" --timeout 60000 -- "$@" 2>"$SS_ERR"); then
+  wait_ready claude "$(cat "$SS_ERR" 2>/dev/null)"
   OUT=$(herdr agent get "$NAME")
 fi
+rm -f "$SS_ERR"
+# The transcript: herdr reports none for Claude Code, so it is <config dir>/projects/<cwd slug>/<session id>.jsonl.
+# Which config dir the pane's claude uses is known only with CCCFG: without it, the pane's own CLAUDE_CONFIG_DIR or
+# ~/.claude, and NOT this shell's CLAUDE_CONFIG_DIR (a Claude Code bot's own config dir, which the pane does not get;
+# 2026-12-11: every worker of such a bot was recorded with a transcript that never existed). cc_session_file looks
+# for the file by its session id once the first prompt is in; until then, the likely path.
+CC_SESSION_REL="projects/$(printf '%s' "$CWD" | sed 's/[^A-Za-z0-9]/-/g')/$SESSION_ID.jsonl"
+cc_session_file() {
+  for c in ${CCCFG:+"$CCCFG"} "$HOME/.claude" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR"}; do
+    [ ! -f "$c/$CC_SESSION_REL" ] || { printf '%s\n' "$c/$CC_SESSION_REL"; return 0; }
+  done
+  printf '%s\n' "$SESSION_FILE"
+}
 SESSION_FILE=$(printf '%s' "$OUT" | get result.agent.agent_session.value)
 case $SESSION_FILE in
   /*) ;;
-  *) SESSION_FILE="${CCCFG:-${CLAUDE_CONFIG_DIR:-$HOME/.claude}}/projects/$(printf '%s' "$CWD" | sed 's/[^A-Za-z0-9]/-/g')/$SESSION_ID.jsonl" ;;
+  *) SESSION_FILE="${CCCFG:-$HOME/.claude}/$CC_SESSION_REL" ;;
 esac

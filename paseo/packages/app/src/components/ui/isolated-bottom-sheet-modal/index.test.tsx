@@ -31,6 +31,9 @@ const portalStore = vi.hoisted(() => {
   };
 });
 
+/** What the fake sheet was asked to do, in order. */
+const sheetEvents = vi.hoisted(() => [] as string[]);
+
 vi.mock("@gorhom/portal", () => ({
   Portal: ({ children }: { children?: React.ReactNode }) => {
     React.useEffect(() => {
@@ -47,17 +50,27 @@ vi.mock("@gorhom/bottom-sheet", async () => {
     BottomSheetModalProvider: ({ children }: { children?: React.ReactNode }) =>
       React.createElement("div", { "data-bottom-sheet-provider": true }, children),
     BottomSheetModal: React.forwardRef(
-      ({ children, stackBehavior }: { children?: React.ReactNode; stackBehavior?: string }, _ref) =>
-        React.createElement(
+      (
+        { children, stackBehavior }: { children?: React.ReactNode; stackBehavior?: string },
+        ref,
+      ) => {
+        React.useImperativeHandle(ref, () => ({
+          present: () => {
+            sheetEvents.push("present");
+          },
+        }));
+        return React.createElement(
           Portal,
           null,
           React.createElement("div", { "data-stack-behavior": stackBehavior }, children),
-        ),
+        );
+      },
     ),
   };
 });
 
-import { IsolatedBottomSheetModal, type ContextBridge } from ".";
+import { EditingTextInput } from "@/components/ui/text-input";
+import { IsolatedBottomSheetModal, type ContextBridge, type IsolatedBottomSheetModalRef } from ".";
 import { useIsInsideBottomSheet } from "@/components/ui/bottom-sheet-scope";
 
 /** Renders whatever the portal is currently holding, from its own place in the tree. */
@@ -198,5 +211,48 @@ describe("IsolatedBottomSheetModal context bridging", () => {
         node.getAttribute("data-inside-bottom-sheet"),
       ),
     ).toEqual(["false", "true"]);
+  });
+});
+
+describe("IsolatedBottomSheetModal keyboard", () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    sheetEvents.length = 0;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+    portalStore.reset();
+  });
+
+  // The composer's usage meter opened its sheet under the keyboard: only the header showed.
+  it("puts the keyboard away when a sheet opens, and the field keeps its draft", () => {
+    const sheetRef = React.createRef<IsolatedBottomSheetModalRef>();
+    act(() => {
+      root.render(
+        <>
+          <EditingTextInput testID="composer" initialValue="half-written draft" />
+          <IsolatedBottomSheetModal ref={sheetRef} contextBridge={null}>
+            Context window
+          </IsolatedBottomSheetModal>
+          <PortalHostProbe />
+        </>,
+      );
+    });
+    const field = container.querySelector<HTMLInputElement>('[data-testid="composer"]');
+    act(() => field?.focus());
+    expect(document.activeElement).toBe(field);
+
+    act(() => sheetRef.current?.present());
+
+    expect(sheetEvents).toEqual(["present"]);
+    expect(document.activeElement).not.toBe(field);
+    expect(field?.value).toBe("half-written draft");
   });
 });

@@ -358,9 +358,8 @@ export to `src`, but browser and Electron Metro resolve its `browser` export to
 `lib/module`; CommonJS consumers use `lib/commonjs`. A source-only patch leaves
 Electron running the old code.
 
-Register every dependency patch in `scripts/postinstall-patches.mjs`. A file in
-`patches/` is inert unless that script knows which installed package activates
-it.
+Register every dependency patch in `pnpm.patchedDependencies` in `package.json`
+(`name@version`). A file in `patches/` is inert unless it is listed there.
 
 ## Debugging
 

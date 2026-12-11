@@ -12,13 +12,7 @@ export function resolveSubmitAccessibilityLabel(input: {
   if (input.submitButtonAccessibilityLabel) return input.submitButtonAccessibilityLabel;
   if (input.canPressLoadingButton) return input.t("composer.input.interruptAgent");
   if (input.defaultActionQueues) return input.t("composer.input.queueMessage");
-  if (input.isAgentRunning) {
-    return input.t(
-      input.defaultSendBehavior === "steer"
-        ? "composer.input.sendAndSteer"
-        : "composer.input.sendAndInterrupt",
-    );
-  }
+  if (input.isAgentRunning) return input.t("composer.input.sendAndInterrupt");
   return input.t("composer.input.sendMessage");
 }
 

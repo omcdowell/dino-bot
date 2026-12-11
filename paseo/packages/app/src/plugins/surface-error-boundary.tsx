@@ -1,5 +1,5 @@
 import React, { Component, type ErrorInfo, type ReactNode } from "react";
-import { Text } from "react-native";
+import { Pressable, Text, View } from "react-native";
 import { StyleSheet } from "react-native-unistyles";
 
 interface SurfaceErrorBoundaryProps {
@@ -8,19 +8,26 @@ interface SurfaceErrorBoundaryProps {
   resetKey?: unknown;
   Surface: unknown;
   renderError?(error: string): ReactNode;
+  /**
+   * Room the screen keeps free at the top (a floating header and its fade): the error is drawn below
+   * it, never under the header where it cannot be seen.
+   */
+  topInset?: number;
 }
 
 interface SurfaceErrorBoundaryState {
   error: string | null;
+  /** Bumped by Retry: the surface mounts afresh (new state, new queries). */
+  attempt: number;
 }
 
 export class SurfaceErrorBoundary extends Component<
   SurfaceErrorBoundaryProps,
   SurfaceErrorBoundaryState
 > {
-  state: SurfaceErrorBoundaryState = { error: null };
+  state: SurfaceErrorBoundaryState = { error: null, attempt: 0 };
 
-  static getDerivedStateFromError(error: unknown): SurfaceErrorBoundaryState {
+  static getDerivedStateFromError(error: unknown): Partial<SurfaceErrorBoundaryState> {
     return { error: error instanceof Error ? error.message : String(error) };
   }
 
@@ -39,18 +46,48 @@ export class SurfaceErrorBoundary extends Component<
     }
   }
 
+  private retry = (): void => {
+    this.setState((s) => ({ error: null, attempt: s.attempt + 1 }));
+  };
+
   render() {
     if (this.state.error) {
       if (this.props.renderError) return this.props.renderError(this.state.error);
-      return <Text style={styles.errorText}>Plugin failed: {this.state.error}</Text>;
+      return (
+        <View style={[styles.error, { paddingTop: this.props.topInset ?? 0 }]} testID="plugin-surface-error">
+          <Text style={styles.errorText}>Plugin failed: {this.state.error}</Text>
+          <Pressable
+            testID="plugin-surface-retry"
+            accessibilityRole="button"
+            onPress={this.retry}
+            style={styles.retry}
+          >
+            <Text style={styles.retryText}>Retry</Text>
+          </Pressable>
+        </View>
+      );
     }
-    return this.props.children;
+    return <React.Fragment key={this.state.attempt}>{this.props.children}</React.Fragment>;
   }
 }
 
 const styles = StyleSheet.create((theme) => ({
+  error: {
+    padding: theme.spacing[4],
+    gap: theme.spacing[3],
+    alignItems: "flex-start",
+  },
   errorText: {
     color: theme.colors.statusDanger,
-    padding: theme.spacing[4],
+  },
+  retry: {
+    paddingVertical: theme.spacing[2],
+    paddingHorizontal: theme.spacing[4],
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: theme.colors.border,
+  },
+  retryText: {
+    color: theme.colors.foreground,
   },
 }));

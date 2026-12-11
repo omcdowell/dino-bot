@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import { dispatchSudoMessage, type SudoSessionDeps } from "./sudo/sudo-session.js";
+import type { SudoApprovals } from "./sudo/sudo-approvals.js";
+import { NO_SUDO_CHANNEL, type SudoChannel } from "./sudo/sudo-channel.js";
 import { AgentDirectory } from "./agent/directory.js";
 import { inboundEntry, type InboundHandlerGroup } from "./protocol-registry.js";
 import { existingHeadsLog, HeadsSync, headsLogFor } from "./session/sync/heads-sync.js";
@@ -537,6 +540,12 @@ export interface SessionOptions {
   workspaceGitService: WorkspaceGitService;
   workspaceAutoName: WorkspaceAutoName;
   daemonConfigStore: DaemonConfigStore;
+  /** Sudo approval (sudo/): the host's open requests and the role of each socket. */
+  sudo?: {
+    approvals: SudoApprovals;
+    channelOf: (source: object | undefined) => SudoChannel;
+    checkAsker: SudoSessionDeps["checkAsker"];
+  } | null;
   pluginRuntime?: {
     before: import("./plugins/lifecycle/index.js").PluginLifecycle["before"];
     emit: import("./plugins/lifecycle/index.js").PluginLifecycle["emit"];
@@ -814,6 +823,8 @@ export class Session {
   private unsubscribeProjectMutations: (() => void) | null = null;
   private unsubscribePluginChanges: (() => void) | null = null;
   private unsubscribePluginEvents: (() => void) | null = null;
+  private unsubscribeSudoRequests: (() => void) | null = null;
+  private readonly sudo: SessionOptions["sudo"];
   private unsubscribeWorkspaceMutations: (() => void) | null = null;
   private registryMutationQueue: Promise<void> = Promise.resolve();
   private projectUpdateQueue: Promise<void> = Promise.resolve();
@@ -952,6 +963,7 @@ export class Session {
     this.projectIcons = new ProjectIconReader(paseoHome);
     this.worktreesRoot = worktreesRoot;
     this.pluginRuntime = pluginRuntime;
+    this.sudo = options.sudo;
     this.orchestrationSkills = orchestrationSkills;
     this.sessionLogger = logger.child({
       module: "session",
@@ -1127,6 +1139,7 @@ export class Session {
           this.unsubscribeWorkspaceMutations,
           this.unsubscribePluginChanges,
           this.unsubscribePluginEvents,
+          this.unsubscribeSudoRequests,
           this.unsubscribeTerminalWorkspaceContributionEvents,
           this.providerCatalogSession.isObserving,
           this.hubExecutionController?.isObserving,
@@ -1831,6 +1844,14 @@ export class Session {
       this.unsubscribePluginEvents?.();
       this.unsubscribePluginEvents = null;
     }
+    if (this.wantsEvent("sudo.requests.update") && this.sudo)
+      this.unsubscribeSudoRequests ??= this.sudo.approvals.onChange((requests) =>
+        this.emit({ type: "sudo.requests.update", payload: { requests } }),
+      );
+    else {
+      this.unsubscribeSudoRequests?.();
+      this.unsubscribeSudoRequests = null;
+    }
   }
 
   private enqueueRegistryMutation(handleMutation: () => Promise<void>): Promise<void> {
@@ -2468,6 +2489,17 @@ export class Session {
       provider: (msg) => this.dispatchProviderMessage(msg),
       schedule: (msg) => this.dispatchScheduleMessage(msg),
       subscription: (msg, source) => this.dispatchSubscriptionMessage(msg, source),
+      sudo: (msg, source) =>
+        dispatchSudoMessage(msg, source, {
+          approvals: this.sudo?.approvals ?? null,
+          channelOf: (socket) => this.sudo?.channelOf(socket) ?? NO_SUDO_CHANNEL,
+          emit: (message) => this.emit(message),
+          requestSignal: () => this.delivery.requestSignal,
+          checkAsker: (socket, claim) =>
+            this.sudo
+              ? this.sudo.checkAsker(socket, claim)
+              : Promise.resolve({ ok: false, reason: "sudo approval is off" }),
+        }),
       sync: (msg, source) => this.dispatchSyncMessage(msg, source),
       terminal: (msg) => this.dispatchTerminalMessage(msg),
       voiceAndControl: (msg) => this.dispatchVoiceAndControlMessage(msg),
@@ -9375,6 +9407,10 @@ export class Session {
     if (shouldNotify) notified.add(subscription.owner.source);
   }
 
+  private isSudoAppSource(source: object): boolean {
+    return (this.sudo?.channelOf(source) ?? NO_SUDO_CHANNEL).role === "app";
+  }
+
   private emitSubscribedEvent(message: SessionOutboundMessage, onlySource?: object): boolean {
     const event = sessionEventCategory(message);
     if (!event) return false;
@@ -9387,8 +9423,11 @@ export class Session {
         (onlySource && subscription.owner.source !== onlySource)
       )
         continue;
-      this.emitEventToOwner(subscription, message, notified);
       delivered.add(subscription.owner.source);
+      // Like sudo.list_requests: only the app sees open sudo requests (sudo/sudo-channel.ts).
+      if (event === "sudo.requests.update" && !this.isSudoAppSource(subscription.owner.source))
+        continue;
+      this.emitEventToOwner(subscription, message, notified);
     }
     // COMPAT(ownedSubscriptions): added in v0.8.0, remove implicit event delivery after 2027-03-09.
     if (this.onMessageToSource && this.clientSources.size > 0) {
@@ -9510,6 +9549,8 @@ export class Session {
     this.unsubscribePluginChanges = null;
     this.unsubscribePluginEvents?.();
     this.unsubscribePluginEvents = null;
+    this.unsubscribeSudoRequests?.();
+    this.unsubscribeSudoRequests = null;
     this.unsubscribeWorkspaceMutations?.();
     this.unsubscribeWorkspaceMutations = null;
     this.agentUpdates.dispose();
@@ -9595,20 +9636,25 @@ function sessionEventCategory(message: SessionOutboundMessage): SessionEventSubs
     case "hub.execution.agent.update":
     case "hub.execution.agent.stream":
     case "plugin.event":
+    case "sudo.requests.update":
       return message.type;
     case "status":
-      switch (message.payload.status) {
-        case "server_info":
-          return "status.server_info";
-        case "daemon_config_changed":
-          return "status.daemon_config_changed";
-        case "plugin_catalog_changed":
-          return "status.plugin_catalog_changed";
-        case "plugin_settings_changed":
-          return "status.plugin_settings_changed";
-        default:
-          return null;
-      }
+      return statusEventCategory(message.payload.status);
+    default:
+      return null;
+  }
+}
+
+function statusEventCategory(status: unknown): SessionEventSubscription | null {
+  switch (status) {
+    case "server_info":
+      return "status.server_info";
+    case "daemon_config_changed":
+      return "status.daemon_config_changed";
+    case "plugin_catalog_changed":
+      return "status.plugin_catalog_changed";
+    case "plugin_settings_changed":
+      return "status.plugin_settings_changed";
     default:
       return null;
   }
@@ -9629,8 +9675,9 @@ function legacyWantsEvent(
       return !capabilities.has(CLIENT_CAPS.explicitEventSubscriptions);
     case "agent.provider_subagents.update":
       return capabilities.has(CLIENT_CAPS.providerSubagents);
-    // Plugin events only go to clients that ask for them.
+    // Plugin events and sudo requests only go to clients that ask for them.
     case "plugin.event":
+    case "sudo.requests.update":
       return false;
     default:
       return true;

@@ -1,7 +1,7 @@
-diff --git a/node_modules/react-native-uitextview/ios/RNUITextView.mm b/node_modules/react-native-uitextview/ios/RNUITextView.mm
+diff --git a/ios/RNUITextView.mm b/ios/RNUITextView.mm
 index d0c31ed..46be52c 100644
---- a/node_modules/react-native-uitextview/ios/RNUITextView.mm
-+++ b/node_modules/react-native-uitextview/ios/RNUITextView.mm
+--- a/ios/RNUITextView.mm
++++ b/ios/RNUITextView.mm
 @@ -12,6 +12,21 @@
  
  using namespace facebook::react;

@@ -214,6 +214,27 @@ test("queued messages wait for the agent and arrive once each, in order, without
   expect(await queuedIds(client, agent.id)).toEqual([]);
 }, 40_000);
 
+test("a queued message sent mid-turn runs as its own turn, though the engine could steer", async () => {
+  // Plain Send in the app is "queue": the daemon must hold it even when the provider supports
+  // steering, and start it as a new turn once the running one ends. Only force (Send now) steers.
+  const { client, agent } = await setup();
+  await client.sendAgentMessage(agent.id, "long turn", { messageId: "own-first" });
+  const held = await client.sendAgentMessage(agent.id, "after it", {
+    messageId: "own-second",
+    activeTurnBehavior: "queue",
+  });
+  expect(held.disposition).toBe("queued");
+  await expect
+    .poll(() => userMessageIds(client, agent.id), { timeout: 20_000, interval: 250 })
+    .toEqual(["own-first", "own-second"]);
+  const timeline = await client.fetchAgentTimeline(agent.id, { limit: 200 });
+  const turns = timeline.entries
+    .filter((entry) => entry.item.type === "user_message")
+    .map((entry) => entry.turnId);
+  expect(turns).toHaveLength(2);
+  expect(turns[1]).not.toBe(turns[0]);
+}, 40_000);
+
 test("a queued message sent to an idle agent starts at once", async () => {
   const { client, agent } = await setup();
   const result = await client.sendAgentMessage(agent.id, "nothing ahead", {

@@ -1,0 +1,14 @@
+# pnpm workspaces. Keep in step with "workspaces" in package.json, which stays so that
+# `npm run <script> --workspace=<name>` and `npm pack --workspace` keep working
+# (test/pnpm-layout.test.mjs at the repo root checks the two lists match).
+packages:
+  - packages/expo-two-way-audio
+  - packages/highlight
+  - packages/plugin
+  - packages/protocol
+  - packages/client
+  - packages/server
+  - packages/app
+  - packages/relay
+  - packages/desktop
+  - packages/cli

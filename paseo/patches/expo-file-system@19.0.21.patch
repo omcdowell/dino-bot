@@ -1,7 +1,7 @@
-diff --git a/node_modules/expo-file-system/ios/FileSystemFile.swift b/node_modules/expo-file-system/ios/FileSystemFile.swift
+diff --git a/ios/FileSystemFile.swift b/ios/FileSystemFile.swift
 index 4cb36d0..0325284 100644
---- a/node_modules/expo-file-system/ios/FileSystemFile.swift
-+++ b/node_modules/expo-file-system/ios/FileSystemFile.swift
+--- a/ios/FileSystemFile.swift
++++ b/ios/FileSystemFile.swift
 @@ -95,13 +95,13 @@ internal final class FileSystemFile: FileSystemPath {
    }
  

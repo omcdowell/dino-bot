@@ -8,6 +8,8 @@ import {
   resolveActiveSendBehavior,
   resolveAgentSendBehavior,
   resolveSubmitTurnBehavior,
+  resolveWireTurnBehavior,
+  type SendBehavior,
   resolveComposerSurfacePresentation,
   runAlternateSendAction,
   runDefaultSendAction,
@@ -15,6 +17,7 @@ import {
   stopRealtimeVoice,
 } from "./state";
 import { localDictatedFlag } from "../dictated-flag";
+import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
 
 const connected = { isConnected: true } as never;
 const disconnected = { isConnected: false } as never;
@@ -264,7 +267,7 @@ describe("composer send behavior", () => {
   it("sends immediately when queue mode cannot advance past a permission", () => {
     expect(resolveActiveSendBehavior("queue", true)).toBe("interrupt");
     expect(resolveActiveSendBehavior("queue", false)).toBe("queue");
-    expect(resolveActiveSendBehavior("steer", true)).toBe("steer");
+    expect(resolveActiveSendBehavior("interrupt", true)).toBe("interrupt");
   });
 
   function actions() {
@@ -290,29 +293,6 @@ describe("composer send behavior", () => {
     const alternateAction = actions();
     runAlternateSendAction({
       defaultSendBehavior: "interrupt",
-      isAgentRunning: true,
-      onQueue: alternateAction.onQueue,
-      handleSendMessage: alternateAction.handleSendMessage,
-      handleQueueMessage: alternateAction.handleQueueMessage,
-    });
-
-    expect(defaultAction.calls).toEqual(["send"]);
-    expect(alternateAction.calls).toEqual(["queue"]);
-  });
-
-  it("uses Enter to steer and Mod+Enter to queue when steer is selected", () => {
-    const defaultAction = actions();
-    runDefaultSendAction({
-      defaultSendBehavior: "steer",
-      isAgentRunning: true,
-      onQueue: defaultAction.onQueue,
-      handleSendMessage: defaultAction.handleSendMessage,
-      handleQueueMessage: defaultAction.handleQueueMessage,
-    });
-
-    const alternateAction = actions();
-    runAlternateSendAction({
-      defaultSendBehavior: "steer",
       isAgentRunning: true,
       onQueue: alternateAction.onQueue,
       handleSendMessage: alternateAction.handleSendMessage,
@@ -391,37 +371,91 @@ describe("stopRealtimeVoice", () => {
 
 describe("per-agent send behaviour", () => {
   it("lets the paseo.send-behavior label override the setting", () => {
-    expect(resolveAgentSendBehavior("steer", "queue")).toBe("queue");
-    expect(resolveAgentSendBehavior("queue", "steer")).toBe("steer");
+    expect(resolveAgentSendBehavior("interrupt", "queue")).toBe("queue");
+    expect(resolveAgentSendBehavior("queue", "interrupt")).toBe("interrupt");
     expect(resolveAgentSendBehavior("interrupt", undefined)).toBe("interrupt");
-    expect(resolveAgentSendBehavior("steer", "bogus")).toBe("steer");
+    expect(resolveAgentSendBehavior("queue", "bogus")).toBe("queue");
   });
 
-  it("sends a forced message as a steer, never an interrupt, in queue mode", () => {
-    expect(
-      resolveSubmitTurnBehavior({ sendBehavior: "queue", isAgentRunning: true, daemonQueue: true }),
-    ).toBe("steer");
-    expect(
-      resolveSubmitTurnBehavior({
-        sendBehavior: "queue",
-        isAgentRunning: false,
-        daemonQueue: true,
-      }),
-    ).toBe("queue");
-    expect(
-      resolveSubmitTurnBehavior({
-        sendBehavior: "queue",
-        isAgentRunning: false,
-        daemonQueue: false,
-      }),
-    ).toBe("steer");
-    expect(
-      resolveSubmitTurnBehavior({
-        sendBehavior: "interrupt",
-        isAgentRunning: true,
-        daemonQueue: true,
-      }),
-    ).toBe("interrupt");
+  it("a steer label does not make plain Send steer", () => {
+    expect(resolveAgentSendBehavior("queue", "steer")).toBe("queue");
+  });
+});
+
+// Product ruling, 10 Dec: plain Send while the bot works queues (its own turn after this one); only
+// "Send now" steers. Steering is never the default.
+describe("plain Send queues; only Send now steers", () => {
+  const defaults = DEFAULT_CLIENT_SETTINGS.sendBehavior;
+
+  function sendActions(defaultSendBehavior: SendBehavior, isAgentRunning: boolean) {
+    const calls: string[] = [];
+    const ctx = {
+      defaultSendBehavior,
+      isAgentRunning,
+      onQueue: () => calls.push("onQueue"),
+      handleSendMessage: () => calls.push("send"),
+      handleQueueMessage: () => calls.push("queue"),
+    };
+    return { calls, ctx };
+  }
+
+  it("plain Send mid-turn queues with the default settings", () => {
+    const { calls, ctx } = sendActions(defaults, true);
+    runDefaultSendAction(ctx);
+    expect(calls).toEqual(["queue"]);
+  });
+
+  it("a dictation sent mid-turn queues with the default settings", () => {
+    const queued: string[] = [];
+    const submitted: string[] = [];
+    applyDictationTranscript("spoken", {
+      value: "",
+      defaultSendBehavior: defaults,
+      isAgentRunning: true,
+      onQueue: (payload) => queued.push(payload.text),
+      onSubmit: (payload) => submitted.push(payload.text),
+      replaceText: () => undefined,
+      attachments: [],
+      cwd: "/repo",
+      autoSend: true,
+    });
+    expect({ queued, submitted }).toEqual({ queued: ["spoken"], submitted: [] });
+  });
+
+  it("a plain Send goes to the daemon as queue, whatever the app knows of the turn", () => {
+    // Also offline or before the host handshake (J4): the mode is decided here, not guessed
+    // from a turn state that may be stale by the time the outbox drains.
+    expect(resolveSubmitTurnBehavior({ sendBehavior: defaults, sendNow: false })).toBe("queue");
+  });
+
+  it("Send now mid-turn steers", () => {
+    const { calls, ctx } = sendActions(defaults, true);
+    runAlternateSendAction(ctx);
+    expect(calls).toEqual(["send"]);
+    expect(resolveSubmitTurnBehavior({ sendBehavior: defaults, sendNow: true })).toBe("steer");
+  });
+
+  it("an idle agent's plain Send goes at once (the daemon starts a queue message now)", () => {
+    const { calls, ctx } = sendActions(defaults, false);
+    runDefaultSendAction(ctx);
+    expect(calls).toEqual(["send"]);
+    expect(resolveSubmitTurnBehavior({ sendBehavior: defaults, sendNow: false })).toBe("queue");
+  });
+
+  it("the interrupt setting interrupts, also on the forced path", () => {
+    expect(resolveSubmitTurnBehavior({ sendBehavior: "interrupt", sendNow: false })).toBe(
+      "interrupt",
+    );
+    expect(resolveSubmitTurnBehavior({ sendBehavior: "interrupt", sendNow: true })).toBe(
+      "interrupt",
+    );
+  });
+
+  it("only a daemon without agentMessageQueue gets queue as steer", () => {
+    expect(resolveWireTurnBehavior("queue", true)).toBe("queue");
+    expect(resolveWireTurnBehavior("queue", false)).toBe("steer");
+    expect(resolveWireTurnBehavior("steer", true)).toBe("steer");
+    expect(resolveWireTurnBehavior("interrupt", false)).toBe("interrupt");
   });
 });
 

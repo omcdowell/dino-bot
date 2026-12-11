@@ -2435,5 +2435,6 @@ export const ru: TranslationResources = {
     },
   },
   delivery: en.delivery,
+  sudo: en.sudo,
   network: en.network,
 };

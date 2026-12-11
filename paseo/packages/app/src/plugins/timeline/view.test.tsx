@@ -205,7 +205,7 @@ describe("PluginTimelineItemView", () => {
         <PluginTimelineItemView serverId="host-1" agentId="agent-1" item={failingTimelineItem} />,
       );
     });
-    expect(container.textContent).toBe("Plugin failed: transient renderer failure");
+    expect(container.textContent).toBe("Plugin failed: transient renderer failureRetry");
 
     await act(async () => {
       root.render(
