@@ -99,7 +99,7 @@
     "expo-updates": "~29.0.20",
     "fast-deep-equal": "^3.1.3",
     "htmlparser2": "^12.0.0",
-    "i18next": "^26.3.0",
+    "i18next": "^26.3.4",
     "lucide-react-native": "^1.50.0",
     "markdown-it": "^10.0.0",
     "mermaid": "^11.16.0",
