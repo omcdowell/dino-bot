@@ -13,13 +13,15 @@ const BOTS = [
   { id: "bravo", name: "Bravo", order: 20 },
   { id: "charlie", name: "Charlie", order: 30 },
 ];
+/** A bot that is archived (in no group): the archived-sheet check opens the Archived sheet to find it. */
+export const ARCHIVED_BOT = { id: "delta", name: "Delta", order: 40 };
 
 /** Writes the bots root and the rooms root; returns the daemon env that points the plugin at them. */
 export function seedGroupChat(dir) {
   const bots = join(dir, "bots");
   const rooms = join(dir, "rooms");
   const state = join(dir, "state");
-  for (const b of BOTS) {
+  for (const b of [...BOTS, ARCHIVED_BOT]) {
     mkdirSync(join(bots, b.id), { recursive: true });
     writeFileSync(join(bots, b.id, ".bot.json"), `${JSON.stringify({ name: b.name, order: b.order, icon: "Bot" })}\n`);
     // A bot is a folder with an OptChat profile name (the groups file refuses other members).
@@ -28,6 +30,11 @@ export function seedGroupChat(dir) {
   writeFileSync(
     join(bots, ".groups.json"),
     `${JSON.stringify({ v: 1, groups: [{ ...GROUP, members: BOTS.map((b) => b.id), leads: ["alpha"] }] }, null, 2)}\n`,
+  );
+  // The home's pins and archive (plugins/bots/server/manage.ts HOME_FILE).
+  writeFileSync(
+    join(bots, ".home.json"),
+    `${JSON.stringify({ v: 1, pins: [], archived: { [`bot:${ARCHIVED_BOT.id}`]: "2026-10-13T04:50:00.000Z" } }, null, 2)}\n`,
   );
   const t = (s) => `2026-10-13T04:53:${String(s).padStart(2, "0")}.000Z`;
   const line = (id, s, from, text, extra = {}) => ({ v: 1, id, ts: t(s), group: GROUP.id, to: [], from, text, hop: 0, ...extra });
@@ -47,4 +54,9 @@ export function seedGroupChat(dir) {
 export function groupUrl({ scheme, serverId }) {
   const q = `param.groupId=${encodeURIComponent(GROUP.id)}&param.name=${encodeURIComponent(GROUP.name)}`;
   return `${scheme}://h/${encodeURIComponent(serverId)}/plugin/bots/surface/group?${q}`;
+}
+
+/** The bots plugin's phone home as a link (the start screen the app opens on phones). */
+export function homeUrl({ scheme, serverId }) {
+  return `${scheme}://h/${encodeURIComponent(serverId)}/plugin/bots/surface/home`;
 }

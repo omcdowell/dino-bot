@@ -10,6 +10,7 @@ import type {
   FetchWorkspacesResponseMessage,
   GetProvidersSnapshotResponseMessage,
   ListAvailableProvidersResponse,
+  AgentQueueForceResponse,
   ListCommandsResponse,
   ListProviderFeaturesRequestMessage,
   ListProviderFeaturesResponseMessage,
@@ -57,6 +58,15 @@ import type {
   SendMessageOptions,
   WaitForFinishResult,
 } from "./daemon-client.js";
+export { ReconnectTiming } from "./reconnect-timing.js";
+export type {
+  ReconnectOutcome,
+  ReconnectPhase,
+  ReconnectTimingOptions,
+  ReconnectTimingRecord,
+  ReconnectTrigger,
+  ReconnectTry,
+} from "./reconnect-timing.js";
 
 /**
  * Coding turns routinely run for minutes, so the handle waits far longer than
@@ -279,6 +289,7 @@ export interface PaseoAgentTimelineRefetchOptions {
 }
 
 export type PaseoAgentSendOptions = SendMessageOptions;
+export type PaseoAgentForceQueuedResult = AgentQueueForceResponse["payload"];
 
 export interface PaseoAgentRunOptions extends PaseoAgentSendOptions {
   timeoutMs?: number;
@@ -363,6 +374,13 @@ export interface PaseoAgentHandle {
   current(): PaseoAgent | null;
   refresh(requestId?: string): Promise<PaseoAgentRefetchResult | null>;
   send(text: string, options?: PaseoAgentSendOptions): Promise<void>;
+  /**
+   * Delivers a message this agent's queue still holds (sent with
+   * `activeTurnBehavior: "queue"` and this `messageId`) now, steering it into
+   * the running turn. `not_queued`: the daemon no longer holds it (taken,
+   * cancelled or unknown).
+   */
+  forceQueued(messageId: string): Promise<PaseoAgentForceQueuedResult>;
   respondToPermission(options: PaseoAgentRespondToPermissionOptions): Promise<void>;
   /** Sends a prompt and resolves when that turn finishes or needs attention. */
   run(text: string, options?: PaseoAgentRunOptions): Promise<PaseoAgentRunResult>;
@@ -954,6 +972,7 @@ function createAgentHandleFactory(
       send: async (text, options) => {
         await daemonClient.sendAgentMessage(id, text, options);
       },
+      forceQueued: (messageId) => daemonClient.forceQueuedAgentMessage(id, messageId),
       respondToPermission: async ({ requestId, response }) => {
         await daemonClient.respondToPermission(id, requestId, response);
       },

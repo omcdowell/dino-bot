@@ -27,6 +27,7 @@ import {
   type DmStatus,
   type DmStatusValue,
 } from "../shared/dm-schema.ts";
+import { groupWakes, wakeRoomsRoot } from "../server/rooms/wakes.ts";
 import { appendRecord, findMessage, ledgerPath, lastStatus, readRecords, withLocks } from "../server/ledger-write.ts";
 import {
   SCHEDULE_ID_RE,
@@ -50,6 +51,7 @@ import {
   scheduleOwner,
   scheduleSender,
   threadHop,
+  RATE_WINDOW_MS,
   type Inferred,
   type Refusal,
 } from "./policy.ts";
@@ -576,8 +578,10 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
         refusal = threaded.refusal;
       }
       refusal ??= checkSize(body);
-      refusal ??= checkRate(countRecent(outbox, from, to, now.getTime()), to);
-      if (!worker) refusal ??= checkPair(countPair(known as Array<DmMessage | DmStatus>, from, to, now.getTime()), from, to, kind, fc, Number(env.BOT_DM_PAIR_CAP) || undefined);
+      // Group wakes count too (a bot's group post that @named the other), so switching channel dodges no cap.
+      const wakes = worker ? [] : groupWakes(wakeRoomsRoot(env), now.getTime() - RATE_WINDOW_MS);
+      refusal ??= checkRate(countRecent(outbox, from, to, now.getTime(), wakes), to);
+      if (!worker) refusal ??= checkPair(countPair(known as Array<DmMessage | DmStatus>, from, to, now.getTime(), undefined, wakes), from, to, kind, fc, Number(env.BOT_DM_PAIR_CAP) || undefined);
       if (refusal && inferred?.by === "recent" && refusal.code === "hop_cap") {
         refusal = { ...refusal, advice: `${refusal.advice} (bot-dm threaded this onto ${inferred.parent.id}, the open DM from ${to}. If it is a genuinely new topic, resend with --new-thread.)` };
       }

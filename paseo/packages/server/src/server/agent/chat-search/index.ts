@@ -1,4 +1,5 @@
 import MarkdownIt from "markdown-it";
+import { providerSearchPattern } from "@getpaseo/plugin/server/provider";
 import { setImmediate } from "node:timers/promises";
 import type { AgentTimelineRow } from "../agent-timeline-store-types.js";
 import { projectTimelineRows } from "../timeline-projection.js";
@@ -41,13 +42,9 @@ function searchableBlocks(text: string): string[] {
     .filter(Boolean);
 }
 
+/** The query's words in order, any whitespace between, case-insensitive: one rule for the daemon and providers. */
 export function searchPattern(query: string): RegExp {
-  const source = query
-    .trim()
-    .split(/\s+/)
-    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
-    .join("\\s+");
-  return new RegExp(source, "giu");
+  return providerSearchPattern(query);
 }
 
 function countMatches(text: string, pattern: RegExp): number {

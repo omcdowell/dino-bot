@@ -22,6 +22,8 @@ export type PushRequest = {
   title: string;
   body: string;
   data?: Record<string, unknown>;
+  /** APNs collapse id (1-64 bytes): a later push with the same id replaces the earlier one on the phone. */
+  collapseId?: string;
 };
 
 /** What bot-dm needs to know after asking for a push. */

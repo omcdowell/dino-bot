@@ -775,6 +775,12 @@ export interface StoredChatMessage {
   text: string;
 }
 
+export interface StoredMessageSearch {
+  query: string;
+  limit?: number;
+  signal?: AbortSignal;
+}
+
 export interface AgentClient {
   readonly provider: AgentProvider;
   readonly capabilities: AgentCapabilityFlags;
@@ -837,6 +843,15 @@ export interface AgentClient {
    * over chats that are not loaded, archived ones included). Null when it cannot be read.
    */
   readStoredMessages?(handle: AgentPersistenceHandle): Promise<StoredChatMessage[] | null>;
+  /**
+   * Search the chat's whole stored history without starting a session, where the provider keeps more of it than
+   * the chat replays (a plugin bot's log). The matching messages, newest first, at most `limit`; null when the
+   * provider cannot search it (the caller then reads the history itself).
+   */
+  searchStoredMessages?(
+    handle: AgentPersistenceHandle,
+    input: StoredMessageSearch,
+  ): Promise<StoredChatMessage[] | null>;
   /**
    * Unarchive a durable native session in the provider.
    * Called before Paseo clears its archived flag so provider resume can succeed.

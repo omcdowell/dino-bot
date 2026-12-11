@@ -1,10 +1,11 @@
 /**
  * Group chat router (U1): pure rules, no clock, no randomness, no I/O. Plan §2 U1, §3.5.
  *
- * - the owner: every message wakes every lead (they hear everything and may PASS), plus the members he @names;
- *   @all/@everyone -> every member. Non-leads answer the owner only when @named (or @all).
- * - Bot message with no @name -> nobody. Bot @name -> named members except the sender, only while
- *   msg.hop < HOP_CAP and the room's bot-initiated wakes in the last RATE_WINDOW_MS < RATE_CAP.
+ * - the owner (11 Dec ruling): @Name wakes only the members he names; a message naming nobody wakes every lead;
+ *   @all/@everyone -> every member.
+ * - Bot message with no @name -> nobody. Bot @all -> refused (reason "all"): a bot never fans out to everyone.
+ *   Bot @name -> named members except the sender, only while msg.hop < HOP_CAP, the room's bot-initiated wakes in
+ *   the last RATE_WINDOW_MS < RATE_CAP, and the caller's `blocked` map (DM + group pair and rate caps) allows it.
  * - the owner is never capped. System lines wake nobody.
  * - Tasks (`@Name task:`; a run `@a @b`, `@a, @b`, `@a and @b task:` tasks each of them): the owner's always go out. Any lead bot may assign too, to a member its reply woke
  *   (so hop/rate caps apply), never to itself, a non-member or @all, at most LEAD_ASSIGN_CAP per
@@ -154,6 +155,8 @@ export function route(
   state: RouterState,
   now: number,
   names: Record<string, string> = {},
+  /** Bot senders only: members a wake cap outside the room (shared/wake-policy.ts) refuses, with the reason. */
+  blocked: Record<string, string> = {},
 ): RouteResult {
   const to: string[] = [];
   const refused: RoomRefusal[] = [];
@@ -166,16 +169,17 @@ export function route(
     const m = parseMentions(msg.text, group, names);
     for (const b of m.nonMembers) refused.push({ bot: b, reason: "not_member" });
     if (m.all) to.push(...group.members);
-    else to.push(...m.bots, ...group.leads.filter((l) => !m.bots.includes(l)));
+    else if (m.bots.length) to.push(...m.bots);
+    else to.push(...group.leads);
     // Assign toggle (msg.task): every member named by @name gets it as a task (not @all, not the lead by default).
     assign = msg.task ? [...m.tasked, ...m.bots.filter((b) => !m.tasked.includes(b))] : m.tasked.slice();
   } else if (msg.from !== SYSTEM) {
     const m = parseMentions(msg.text, group, names);
     for (const b of m.nonMembers) refused.push({ bot: b, reason: "not_member" });
-    const named = m.all ? group.members.slice() : m.bots;
-    for (const b of named) {
+    if (m.all) refused.push({ bot: "all", reason: "all" });
+    for (const b of m.bots) {
       if (b === msg.from) {
-        if (!m.all) refused.push({ bot: b, reason: "self" });
+        refused.push({ bot: b, reason: "self" });
         continue;
       }
       if (msg.hop >= HOP_CAP) {
@@ -184,6 +188,10 @@ export function route(
       }
       if (wakes.length >= RATE_CAP) {
         refused.push({ bot: b, reason: "rate_cap" });
+        continue;
+      }
+      if (blocked[b]) {
+        refused.push({ bot: b, reason: blocked[b] });
         continue;
       }
       wakes = [...wakes, now];

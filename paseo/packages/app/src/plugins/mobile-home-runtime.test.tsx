@@ -14,7 +14,10 @@ vi.mock("expo-router", () => ({ router: { dismissTo: vi.fn() }, usePathname: () 
 vi.mock("@/stores/navigation-active-workspace-store", () => ({
   useLastWorkspaceSelection: () => null,
 }));
-const workspaceNavigation = vi.hoisted(() => ({ setWorkspaceNavigationMobileHome: vi.fn() }));
+const workspaceNavigation = vi.hoisted(() => ({
+  setWorkspaceNavigationMobileHome: vi.fn(),
+  popToMobileHome: vi.fn(() => false),
+}));
 vi.mock("@/navigation/workspace-route-navigation", () => workspaceNavigation);
 vi.mock("./registry", () => ({
   pluginRegistry: { hasCatalog: () => true },

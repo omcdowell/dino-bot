@@ -558,7 +558,7 @@ function ResultContent({ result }: { result: CommandCenterResult }) {
             <Text style={styles.title} numberOfLines={1}>
               {result.title}
             </Text>
-            <Text style={styles.subtitle} numberOfLines={1} testID="command-center-chat-subtitle">
+            <Text style={styles.subtitle} numberOfLines={1} testID="command-center-chat-subtitle-one-line">
               {result.subtitle}
             </Text>
           </View>

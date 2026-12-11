@@ -20,6 +20,7 @@ import { isAbsolute } from "node:path";
 import { CreationService, type CreatedAgent } from "./creation/index.js";
 import type { CreationSnapshot, AgentCreateRequest } from "@getpaseo/protocol/messages";
 import { runProviderTest, runSpeedTest } from "./network-diagnostics.js";
+import { appendReconnectTimings } from "./reconnect-timings.js";
 import { MessageCancelledError, type MessageReceipts } from "./message-receipts/index.js";
 import type { AgentMessageQueue } from "./agent-queue/index.js";
 import equal from "fast-deep-equal";
@@ -2895,6 +2896,9 @@ export class Session {
     if (msg.type === "diagnostics.speed_test.request") {
       this.emit({ type: "diagnostics.speed_test.response", payload: runSpeedTest(msg) });
       return Promise.resolve();
+    }
+    if (msg.type === "diagnostics.reconnect_timings.request") {
+      return this.handleReconnectTimingsRequest(msg);
     }
     return undefined;
   }
@@ -8634,6 +8638,9 @@ export class Session {
           archivedAt: record.archivedAt ?? null,
           workspaceId: record.workspaceId ?? null,
           lastActivityAt: record.lastActivityAt ?? record.updatedAt ?? null,
+          historyKey: record.persistence
+            ? `${record.persistence.provider}\0${record.persistence.sessionId}`
+            : null,
         })),
         query: msg.query,
         nameLabel: msg.nameLabel,
@@ -8642,7 +8649,10 @@ export class Session {
         limit: msg.limit,
         signal: abort.signal,
         readMessages: async (candidate) =>
-          await this.agentManager.readSearchMessages(byId.get(candidate.id)!),
+          await this.agentManager.readSearchMessages(byId.get(candidate.id)!, {
+            query: msg.query,
+            signal: abort.signal,
+          }),
       });
       reply({ ...result, error: null });
     } catch (error) {
@@ -9178,6 +9188,23 @@ export class Session {
     } catch (error) {
       reply("failed", errorToFriendlyMessage(error));
     }
+  }
+
+  private async handleReconnectTimingsRequest(
+    msg: Extract<SessionInboundMessage, { type: "diagnostics.reconnect_timings.request" }>,
+  ): Promise<void> {
+    let accepted = 0;
+    let error: string | null = null;
+    try {
+      accepted = await appendReconnectTimings({ paseoHome: this.paseoHome, records: msg.records });
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+      this.sessionLogger.warn({ err }, "reconnect_timings_write_failed");
+    }
+    this.emit({
+      type: "diagnostics.reconnect_timings.response",
+      payload: { requestId: msg.requestId, accepted, error },
+    });
   }
 
   private async handleProviderTestRequest(

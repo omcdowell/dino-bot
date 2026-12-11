@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginScreenContribution } from "@getpaseo/plugin/client";
 import { BotScreen } from "./client/bot-screen";
 import { dmCardTransformer, makeDmCardRenderer } from "./client/dm-card";
+import { makeRoomCardRenderer, roomCardTransformer } from "./client/room-card";
 import { rateLimitCardRenderer, rateLimitCardTransformer } from "./client/rate-limit-card";
 import { DMS_PANEL_ID, titleCase } from "./client/dms-format";
 import { DmsPanel, DmsScreen } from "./client/dms-screen";
@@ -87,6 +88,9 @@ export default function contribute(client: PluginClientContext) {
       openPanel: (id, options) => client.openPanel(id, options),
     }),
   );
+  // GD1: group messages delivered to a bot's main chat render as "<group> · from <sender>" cards.
+  client.addTimelineTransformer(roomCardTransformer);
+  client.addTimelineRenderer(makeRoomCardRenderer({ openScreen: (input) => client.openScreen(input) }));
   // Owner-only: provider retries and usage-pool quota errors read as one card with the reset time.
   client.addTimelineTransformer(rateLimitCardTransformer);
   client.addTimelineRenderer(rateLimitCardRenderer);

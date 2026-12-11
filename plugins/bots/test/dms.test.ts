@@ -297,7 +297,7 @@ test("bot ids are checked before any path is built", async () => {
 
 // --- reply ------------------------------------------------------------------------------------
 
-test("reply: sent as Sam in steer mode with the reply id as messageId, then recorded in the bot's inbox", async () => {
+test("reply: sent as Sam in queue mode (plain Send) with the reply id as messageId, then recorded in the bot's inbox", async () => {
   const { root } = fixtureRoot();
   const { dms, opened } = service(root);
   const { paseo, sent } = fakePaseo();
@@ -308,7 +308,7 @@ test("reply: sent as Sam in steer mode with the reply id as messageId, then reco
     {
       agentId: "agent-bitzer",
       text: `Re dm ${T1}: Please also update the README.\nThanks.`,
-      options: { messageId: "01K6ZQ5V8M00000000000000ZZ", activeTurnBehavior: "steer" },
+      options: { messageId: "01K6ZQ5V8M00000000000000ZZ", activeTurnBehavior: "queue" },
     },
   ]);
   const lines = readFileSync(join(root, "bitzer", "dm", "inbox.jsonl"), "utf8").trimEnd().split("\n");
@@ -326,6 +326,48 @@ test("reply: sent as Sam in steer mode with the reply id as messageId, then reco
   // The thread now shows the reply.
   const { messages } = await dms.thread("bitzer", { threadId: T1 });
   assert.equal(messages[messages.length - 1]!.id, "01K6ZQ5V8M00000000000000ZZ");
+});
+
+test("reply: Send now steers into a busy bot; plain Send queues (the owner's 10 Dec rule)", async () => {
+  const { root } = fixtureRoot();
+  const { dms } = service(root);
+  const { paseo, sent } = fakePaseo();
+  await dms.reply("bitzer", T1, "later is fine", paseo);
+  await dms.reply("bitzer", T1, "stop and look", paseo, { now: true });
+  await dms.reply("bitzer", T1, "also later", paseo, { now: false });
+  assert.deepEqual(
+    sent.map((x) => (x.options as { activeTurnBehavior: string }).activeTurnBehavior),
+    ["queue", "steer", "queue"],
+  );
+});
+
+test("send now: a queued reply is forced into the bot's turn by its id; an already-read one reports not_queued", async () => {
+  const { root } = fixtureRoot();
+  const { dms } = service(root);
+  const { paseo } = fakePaseo();
+  const { id } = await dms.reply("bitzer", T1, "when you can", paseo);
+  const forced: Array<[string, string]> = [];
+  let answer = "forced";
+  const withForce = {
+    agents: {
+      ref: (agentId: string) => ({
+        send: async () => {},
+        forceQueued: async (messageId: string) => {
+          forced.push([agentId, messageId]);
+          return { result: answer };
+        },
+      }),
+    },
+  };
+  assert.deepEqual(await dms.sendNow("bitzer", id, withForce), { result: "forced" });
+  assert.deepEqual(forced, [["agent-bitzer", id]]);
+  answer = "not_queued";
+  assert.deepEqual(await dms.sendNow("bitzer", id, withForce), { result: "not_queued" });
+  // An old host without P1, a thrown error, and a message that is not the owner's.
+  assert.equal((await dms.sendNow("bitzer", id, paseo)).result, "failed");
+  const throwing = { agents: { ref: () => ({ send: async () => {}, forceQueued: async () => { throw new Error("gone"); } }) } };
+  assert.deepEqual(await dms.sendNow("bitzer", id, throwing), { result: "failed", error: "gone" });
+  await assert.rejects(dms.sendNow("bitzer", "01K6ZQ5V8M00000000000000QQ", withForce), /No reply/);
 });
 
 test("reply text never starts with a slash, so Paseo cannot fall back to interrupt", () => {

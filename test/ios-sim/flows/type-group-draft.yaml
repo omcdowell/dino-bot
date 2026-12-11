@@ -1,0 +1,7 @@
+# Type into the group screen's composer and leave it unsent. Run with -e TEXT=<draft>.
+appId: ${APP_ID}
+---
+# By id: the field's accessibility text repeats its placeholder, so a text match misses it.
+- tapOn:
+    id: "group-composer-input"
+- inputText: ${TEXT}

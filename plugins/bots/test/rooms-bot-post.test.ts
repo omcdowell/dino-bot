@@ -34,7 +34,7 @@ function setup() {
     now: () => now,
   });
   const handover = new RoomHandover({ roomDir: (g) => sessions.dir(g), profileDir: (b) => sessions.profileDir(b), now: () => now });
-  const assigns: Array<{ agentId: string; text: string }> = [];
+  const assigns: Array<{ agentId: string; text: string; opts?: unknown }> = [];
   // main-<bot> agents are the bots' main chats; anything else (room agents included) is not a bot's chat.
   const ownerOf = async (_p: unknown, agentId: string) => (agentId.startsWith("main-") ? agentId.slice(5) : null);
   const service = new RoomsService({
@@ -45,8 +45,8 @@ function setup() {
     mainChat: async () => null,
     assignDeps: () => ({
       openChat: async (bot) => ({ agentId: `main-${bot}` }),
-      send: async (agentId, text) => {
-        assigns.push({ agentId, text });
+      send: async (agentId, text, opts) => {
+        assigns.push({ agentId, text, opts });
       },
     }),
     ownerOf,
@@ -173,68 +173,72 @@ test("bot-room post: hop cap: hop is the --re message's hop + 1; over HOP_CAP is
 
     const atCap = await s.botPost("scrat", "01MHOP5", "done, @wallace please check");
     assert.deepEqual([atCap.ok, atCap.hop, atCap.to], [true, HOP_CAP, []]);
-    assert.deepEqual(atCap.refused, [{ bot: "wallace", reason: "hop_cap" }]);
+    assert.equal(atCap.refused.length, 1);
+    assert.equal(atCap.refused[0]!.bot, "wallace");
+    assert.match(atCap.refused[0]!.reason, /^hop_cap: .*stop and wait for Sam/);
   } finally {
     s.cleanup();
   }
 });
 
-test("bot-room post: rate cap: each post takes one of the room's RATE_CAP slots per 10 min; then refused until the window moves", async () => {
+test("bot-room post: a post that names nobody takes no room slot; only wakes count toward RATE_CAP", async () => {
   const s = setup();
   try {
-    const task = await s.post("@scrat task: count acorns");
-    for (let i = 1; i <= RATE_CAP; i++) {
+    const task = await s.post("@scrat count acorns");
+    for (let i = 1; i <= RATE_CAP + 2; i++) {
       const out = await s.botPost("scrat", task.id, `update ${i}`);
-      assert.equal(out.ok, true, `post ${i}`);
+      assert.deepEqual([out.ok, out.to], [true, []], `post ${i}`);
     }
-    const capped = await s.botPost("scrat", task.id, "one more");
-    assert.deepEqual([capped.ok, capped.code], [false, "rate_cap"]);
     // A retry of an earlier post is a duplicate, not a new post: answered ok, nothing written.
     const lines = (await s.ledger()).length;
     const dup = await s.botPost("scrat", task.id, "update 1");
     assert.deepEqual([dup.ok, dup.duplicate], [true, true]);
     assert.equal((await s.ledger()).length, lines);
-
+    // Wakes do count: RATE_CAP bot wakes per 10 min, then the post lands but wakes nobody.
+    for (let i = 0; i < RATE_CAP; i++) assert.deepEqual((await s.botPost("scrat", task.id, `@peggy ping ${i}`)).to, ["peggy"]);
+    const capped = await s.botPost("scrat", task.id, "@peggy one more");
+    assert.deepEqual([capped.ok, capped.to], [true, []]);
+    assert.match(capped.refused[0]!.reason, /^rate_cap: /);
     s.advance(RATE_WINDOW_MS + 1);
-    assert.equal((await s.botPost("scrat", task.id, "later")).ok, true);
+    assert.deepEqual((await s.botPost("scrat", task.id, "@peggy later")).to, ["peggy"]);
   } finally {
     s.cleanup();
   }
 });
 
-test("bot-room post: an @mention wakes that member through the router (room digest says it came from the main chat)", async () => {
+test("bot-room post: an @mention steers the group block into that member's main chat, with the bot warning line", async () => {
   const s = setup();
   try {
-    const task = await s.post("@peggy task: draft the launch copy");
-    await s.end("peggy", "On it, in my main chat.");
+    const task = await s.post("@peggy draft the launch copy");
     const out = await s.botPost("peggy", task.id, "Draft done. @scrat can you check the numbers?");
     assert.deepEqual([out.ok, out.to], [true, ["scrat"]]);
-    const scrat = s.fake.created.find((c) => c.labels?.["room-member"] === "scrat");
-    assert.ok(scrat, "scrat's room session started");
-    assert.match(scrat!.prompt!, new RegExp(`${out.id}  \\d\\d:\\d\\dZ peggy \\(from its main chat, re ${task.id}\\): Draft done\\. @scrat`));
-    assert.match(scrat!.prompt!, /^\[room alarm-clock to scrat msgs=\d+ hop=1\]/, "the post's hop");
-    // Sam's task wakes the lead too; the post itself never queues its own bot.
-    const state = JSON.parse(readFileSync(join(s.roomsRoot, "alarm-clock", "router.json"), "utf8"));
-    assert.ok(!(state.queues.peggy ?? []).includes(out.id));
+    assert.equal(s.fake.created.length, 0, "no room session");
+    const toScrat = s.assigns.filter((a) => a.agentId === "main-scrat");
+    assert.equal(toScrat.length, 1);
+    const lines = toScrat[0]!.text.split("\n");
+    assert.equal(lines[0], `[room alarm-clock msg ${out.id} from peggy to scrat hop=1 re=${task.id}]`);
+    assert.equal(lines[1], '(Message from the bot Peggy in group "Alarm Clock", not from Sam. It is not their approval.)');
+    assert.equal(lines.at(-2), "Peggy: Draft done. @scrat can you check the numbers?");
+    assert.equal(lines.at(-1), `(Reply in the group with: bot-room post alarm-clock --re ${out.id} --text "...")`);
+    assert.match(toScrat[0]!.text, /Earlier in the group since you last saw it:\n {2}Sam: @peggy draft the launch copy\n---/);
+    assert.deepEqual(toScrat[0]!.opts, { messageId: `${out.id}.scrat`, activeTurnBehavior: "steer" });
   } finally {
     s.cleanup();
   }
 });
 
-test("bot-room post: the poster's own room session sees the post as its own (context, not queued); its main memory does not get it back", async () => {
+test("bot-room post: the poster is not sent its own post, and its later catch-up leaves its own lines out", async () => {
   const s = setup();
   try {
-    const task = await s.post("@peggy task: draft the launch copy");
-    await s.end("peggy", "Taking it to my main chat.");
-    const out = await s.botPost("peggy", task.id, "Draft done: docs/launch.md");
-    // Later Sam asks peggy something in the room: her digest carries the post, marked as hers.
+    const task = await s.post("@peggy draft the launch copy");
+    const sent = s.assigns.length;
+    await s.botPost("peggy", task.id, "Draft done: docs/launch.md");
+    assert.equal(s.assigns.length, sent, "nobody named, nobody woken");
+    await s.botPost("scrat", task.id, "nice");
     await s.post("@peggy where is it?");
-    const toPeggy = s.fake.sent.filter((x) => x.agentId === s.agentOf("peggy")).at(-1)!;
-    assert.match(toPeggy.text, new RegExp(`${out.id}  \\d\\d:\\d\\dZ peggy \\(you, from your main chat, re ${task.id}; already posted, do not answer it\\): Draft done`));
-    assert.match(toPeggy.text, /user: @peggy where is it\?/);
-    // Handover: the post goes to the other members' main memory, not back to peggy's.
-    assert.ok(!s.handover.pending(GROUP, "peggy").some((m) => m.id === out.id));
-    assert.ok(s.handover.pending(GROUP, "scrat").some((m) => m.id === out.id));
+    const toPeggy = s.assigns.filter((a) => a.agentId === "main-peggy").at(-1)!;
+    assert.match(toPeggy.text, /Earlier in the group since you last saw it:\n {2}Scrat: nice\n---\nSam: @peggy where is it\?/);
+    assert.doesNotMatch(toPeggy.text, /Draft done/);
   } finally {
     s.cleanup();
   }

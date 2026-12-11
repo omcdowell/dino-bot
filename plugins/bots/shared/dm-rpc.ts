@@ -77,7 +77,13 @@ export const dmsThreadRpc = defineRpc({
 
 export const dmsReplyRpc = defineRpc({
   name: "dms.reply",
-  input: z.object({ botId: BotIdSchema, threadId: DmIdSchema, text: z.string().min(1).max(DM_MAX_BODY) }),
+  input: z.object({
+    botId: BotIdSchema,
+    threadId: DmIdSchema,
+    text: z.string().min(1).max(DM_MAX_BODY),
+    /** "Send now": steer into a busy bot's turn. Absent or false: queue behind the current turn. */
+    now: z.boolean().optional(),
+  }),
   output: z.object({
     id: DmIdSchema,
     agentId: z.string(),
@@ -85,6 +91,13 @@ export const dmsReplyRpc = defineRpc({
     recorded: z.boolean(),
     warning: z.string().nullable(),
   }),
+});
+
+/** "Send now" on the owner's reply that may still be queued behind the bot's turn (P1 forceQueued). */
+export const dmsSendNowRpc = defineRpc({
+  name: "dms.send-now",
+  input: z.object({ botId: BotIdSchema, messageId: DmIdSchema }),
+  output: z.object({ result: z.enum(["forced", "not_queued", "failed"]), error: z.string().optional() }),
 });
 
 /** Sender id the plugin stamps on the owner's replies (and the recipient of `bot-dm user`). */

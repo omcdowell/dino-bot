@@ -1,0 +1,22 @@
+# From the phone home: open the group from its row, then go back with the group header's Back
+# (back-to-home), as a person does. Run with -e GROUP_ID=<id> -e TEXT=<regex of a group message>.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: "bots-home-group-${GROUP_ID}"
+    timeout: 60000
+- tapOn:
+    id: "bots-home-group-${GROUP_ID}"
+- extendedWaitUntil:
+    visible:
+      text: ${TEXT}
+    timeout: 30000
+- waitForAnimationToEnd
+- tapOn:
+    id: "back-to-home"
+- extendedWaitUntil:
+    visible:
+      id: "bots-home-group-${GROUP_ID}"
+    timeout: 30000
+- waitForAnimationToEnd

@@ -24,8 +24,12 @@ held; nothing was built), `2` usage or connection problem.
 2. **Lock:** it takes `~/code/paseo-sim/.paseo-build.lock` with `shlock`. The lock is shared with
    other build jobs. A live holder is never broken: the run stops with 75. A lock left by a dead
    process is taken over. The lock is released on exit.
-   While it holds the lock, the tree sits at one fixed path, `$IOS_SIM_ROOT/tree`, and moves back
-   on exit: the app shows some of its paths (a plugin's directory), so they must not change per run.
+   While it holds the lock, the commit's tree is synced (`rsync --delete`, `node_modules` kept) into
+   one fixed checkout, `$IOS_SIM_ROOT/tree`, reused by every run: the app shows some of its paths
+   (a plugin's directory), so they must not change per run, and one checkout's `node_modules` cost
+   disk once, not per run. The copy sent to `src/<stamp>` is removed when the run ends, pass or
+   fail; the last run's tree stays in `tree/` until the next run. Xcode builds into one
+   `derived-data/`.
 3. **Build:** `build/pnpm.sh install --frozen-lockfile` (pnpm-lock.yaml), the server, `expo prebuild` (own flavour; `IOS_SIM_FLAVOUR`), then `xcodebuild` Release for
    `iphonesimulator` with code signing off. It uses the Xcode that `xcode-select` points at and
    writes the version to `tools.json`. Nothing is installed (apart from pnpm itself, fetched by
@@ -40,6 +44,11 @@ held; nothing was built), `2` usage or connection problem.
      every byte, `up()` lets them through, `cut()` resets the connections;
    - the app pairs with the daemon through the proxy (a loopback direct connection);
    - the journeys and checks run, and each one ends with a screenshot.
+6. **Pruning** (`mac/prune.sh`, at the end of every run that held the lock): leftovers in `src/`
+   (keeps the newest 3 and any younger than 12 h), `results/` (keeps the newest 20 and the newest
+   pass; the release gate keeps its own copy on the host), and the TestFlight build scripts'
+   DerivedData `../dd/dinobot-*` (keeps the newest 3). `IOS_SIM_KEEP_SRC`, `IOS_SIM_KEEP_RESULTS`,
+   `IOS_SIM_KEEP_DD`, `IOS_SIM_SRC_GRACE_MIN` change the numbers.
 
 ### Journeys
 
@@ -60,6 +69,10 @@ latency gate; this layer checks behaviour on the real app.
 | `steer-order` | fix/steer-order. A fixture engine (`fixtures/steer-order-plugin`) takes a steer at the next tool result. The steer is typed while the first reply streams: a plain Send queues it, then "Send now" on its queued bubble steers it (the only steer path). Its row must show after the tool call and the first reply, before the closing reply, and only once. |
 | `phone-store` | R10: an offline cold start (link down, app killed) still shows the chat's title and last prompt; a draft survives an app kill; a message sent offline is delivered exactly once when the link returns. |
 | `mermaid` | R6's bundle: the app boots and a mermaid block renders as a diagram. Its labels are drawn and its source is not on screen. |
+| `group-chat` | fix/groupchat-blank: a group opened by link shows its messages and the composer under the chat header. With a draft typed, the composer shows Send now and no Assign toggle (GD1 S5; screen `group-chat-draft`). |
+| `usage-sheet-keyboard` | A sheet opened from the composer with the keyboard up is drawn above the keyboard; the draft stays. |
+| `home-sheets` | fix/archived-sheet-stack: on the bots home, open the group from its row and go Back twice, then open each "⋯" sheet (Archived, New bot, New group chat): closing it once leaves the home (OCR; stacked sheets each need a close), and the archived bot is drawn once. |
+| `reconnect-timing` | fix/reconnect-timing. The app is sent to the back (Settings in front), its socket is cut, and it is brought to the front. A new foreground (or drop) record must reach the daemon's `diagnostics/reconnect-timing.jsonl` with every phase from attempt to ui, in order. |
 
 ### Screens
 
@@ -87,7 +100,13 @@ Each screen has `screens/<name>.png`, its accessibility tree (`.hierarchy.json`)
   Message times come from the wall clock and differ per run; the simulator has no clock of its own
   (only the status bar is fixed), so the check copes with that rather than a fixed clock.
 
-  To waive a deliberate case, add it to `text-allow.json` as
+  A text that is one line by design (`numberOfLines={1}`: a list row's message preview) declares it
+  with a `testID` that ends in `-one-line`. Its ellipsis is then listed under `waived`, not reported
+  as `truncated`. React Native puts the testID on the Text's outer element, so the same text inside
+  it inherits the declaration. `wider`, `offscreen` and `clipped` still apply to it. Use this, not
+  an allow entry, for any one-line preview or subtitle whose full text the user can open.
+
+  To waive another deliberate case the checker cannot know about, add it to `text-allow.json` as
   `{ "kind": "truncated", "id": "<regex>", "text": "<regex>", "reason": "..." }`.
 
 Results go in `results.json`, `summary.txt` (its first line is the verdict), `layer.log`,
@@ -135,7 +154,7 @@ at the given hour it:
 - on a failure, runs the notify command over ssh with one line;
 - sends nothing when the run passes or is not run (on battery, or the lock held), and logs that.
 
-It keeps 30 days of results and the source trees of the last 3 failed runs.
+It keeps 30 days of nightly results; the last run's tree stays in `$IOS_SIM_ROOT/tree` (see Pruning).
 
 ### Removing it
 

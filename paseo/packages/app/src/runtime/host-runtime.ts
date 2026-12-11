@@ -8,7 +8,13 @@ import {
   type ConnectionState,
   type FetchAgentsOptions,
 } from "@getpaseo/client/internal/daemon-client";
+import type { ReconnectTrigger } from "@getpaseo/client";
 import { getSessionTokenRegistry, type SessionTokenRegistry } from "./session-token-store";
+import {
+  createHostReconnectTiming,
+  reconnectTransportLabel,
+  type HostReconnectTiming,
+} from "./reconnect-timing";
 import { getFeatureCacheRegistry } from "./feature-cache-store";
 import {
   connectionFromListen,
@@ -238,6 +244,14 @@ export interface HostRuntimeControllerDeps {
     host: HostProfile;
     connection: HostConnection;
   }) => () => void;
+  /** Reconnect timing (measurement only); none when absent. */
+  createReconnectTiming?: (input: { serverId: () => string }) => HostReconnectTiming;
+}
+
+export interface EnsureConnectedOptions {
+  verify?: boolean;
+  /** Why (for reconnect timing only; it does not change what happens). */
+  trigger?: ReconnectTrigger;
 }
 
 export interface HostRuntimeStorage {
@@ -675,6 +689,7 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
         },
       });
     },
+    createReconnectTiming: createHostReconnectTiming,
     connectToDaemon: ({ host, connection, timeoutMs, pairingTicket }) =>
       connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
@@ -743,6 +758,8 @@ export class HostRuntimeController {
   private probeRequestVersion = 0;
   private probeCycleInFlight: Promise<void> | null = null;
   private readonly authRejectedConnectionIds = new Set<string>();
+  private readonly reconnectTiming: HostReconnectTiming | null;
+  private hadActiveClient = false;
 
   constructor(input: {
     host: HostProfile;
@@ -767,6 +784,10 @@ export class HostRuntimeController {
       probeByConnectionId: new Map(),
       clientGeneration: 0,
     };
+    this.reconnectTiming =
+      this.deps.createReconnectTiming?.({ serverId: () => this.host.serverId }) ?? null;
+    // The first connect of this host counts from now (the app's start).
+    this.reconnectTiming?.timing.expect("launch", performance.now());
   }
 
   getSnapshot(): HostRuntimeSnapshot {
@@ -831,7 +852,9 @@ export class HostRuntimeController {
       const prev = this.activeClient;
       this.activeClient = null;
       await prev.close().catch(() => undefined);
+      if (this.reconnectTiming) prev.setReconnectTiming(null);
     }
+    this.reconnectTiming?.dispose();
     this.applyConnectionEvent({ type: "stopped" });
     this.updateSnapshot({
       ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
@@ -879,7 +902,7 @@ export class HostRuntimeController {
     await this.runProbeCycleNow();
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  ensureConnected(options?: EnsureConnectedOptions): void {
     this.activeClient?.ensureConnected(options);
   }
 
@@ -1355,6 +1378,7 @@ export class HostRuntimeController {
       const previousClient = this.activeClient;
       this.activeClient = null;
       await previousClient.close().catch(() => undefined);
+      if (this.reconnectTiming) previousClient.setReconnectTiming(null);
     }
   }
 
@@ -1422,6 +1446,7 @@ export class HostRuntimeController {
       return;
     }
 
+    this.attachReconnectTiming({ client, connection, adopted: existingClient !== undefined });
     this.activeClient = client;
     this.applyConnectionEvent({
       type: "select_connection",
@@ -1443,6 +1468,7 @@ export class HostRuntimeController {
       this.unsubscribeClientHandlers?.();
       this.unsubscribeClientHandlers = null;
       client.setReconnectEnabled(false);
+      this.reconnectTiming?.timing.failed(toErrorMessage(error));
       this.applyConnectionEvent({ type: "connect_failed", message: toErrorMessage(error) });
       this.updateSnapshot({
         ...toSnapshotConnectionPatch(this.connectionMachineState, this.connectionEpoch),
@@ -1494,6 +1520,23 @@ export class HostRuntimeController {
     } catch (error) {
       await failConnection(error);
     }
+  }
+
+  /** Reconnect timing (measurement only): the host's recorder follows the active client. */
+  private attachReconnectTiming(input: {
+    client: DaemonClient;
+    connection: HostConnection;
+    adopted: boolean;
+  }): void {
+    const rt = this.reconnectTiming;
+    if (!rt) return;
+    const { timing } = rt;
+    timing.setTransport(reconnectTransportLabel(input.connection));
+    if (this.hadActiveClient) timing.expect("switch");
+    this.hadActiveClient = true;
+    input.client.setReconnectTiming(timing);
+    rt.setClient(input.client);
+    if (input.adopted && input.client.isConnected) timing.adoptedConnected();
   }
 
   // The active client is the one place every connection path meets: clients
@@ -2841,7 +2884,7 @@ export class HostRuntimeStore {
     return earliestServerId;
   }
 
-  ensureConnectedAll(options?: { verify?: boolean }): void {
+  ensureConnectedAll(options?: EnsureConnectedOptions): void {
     for (const controller of this.controllers.values()) {
       controller.ensureConnected(options);
     }
@@ -2855,7 +2898,7 @@ export class HostRuntimeStore {
       return;
     }
 
-    this.ensureConnectedAll({ verify: true });
+    this.ensureConnectedAll({ verify: true, trigger: "foreground" });
   }
 
   runProbeCycleNow(serverId?: string): Promise<void> {

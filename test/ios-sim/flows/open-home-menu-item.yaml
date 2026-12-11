@@ -1,0 +1,10 @@
+# The phone home's "⋯" menu, then one of its plugin entries (a regex: ^Archived$, ^New bot$, ...).
+# Run with -e ITEM=<regex>.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "home-menu-trigger"
+- waitForAnimationToEnd
+- tapOn:
+    text: ${ITEM}
+- waitForAnimationToEnd

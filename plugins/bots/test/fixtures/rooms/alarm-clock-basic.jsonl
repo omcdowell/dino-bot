@@ -1,7 +1,7 @@
 {"op":"route","now":0,"id":"m1","from":"user","text":"morning all, where are we on the launch?","hop":0,"expect":{"to":["wallace"],"refused":[],"assign":[]}}
 {"op":"deliver","bot":"wallace","busy":false,"expect":{"ids":["m1"]}}
 {"op":"route","now":1000,"id":"m2","from":"wallace","text":"@scrat do you have the date? @peggy copy status?","hop":1,"expect":{"to":["scrat","peggy"],"refused":[],"assign":[]}}
-{"op":"route","now":2000,"id":"m3","from":"user","text":"@Peggy also send me the draft","hop":0,"expect":{"to":["peggy","wallace"],"refused":[],"assign":[]}}
+{"op":"route","now":2000,"id":"m3","from":"user","text":"@Peggy also send me the draft","hop":0,"expect":{"to":["peggy"],"refused":[],"assign":[]}}
 {"op":"deliver","bot":"peggy","busy":true,"expect":{"ids":[]}}
 {"op":"deliver","bot":"scrat","busy":false,"expect":{"ids":["m1","m2","m3"]}}
 {"op":"deliver","bot":"peggy","busy":false,"expect":{"ids":["m1","m2","m3"]}}

@@ -36,9 +36,15 @@ export type AttentionAgent = {
   lastActivityAt?: string | null;
 };
 
-/** A user message that is a delivered bot DM (or worker report). */
+/** A group message delivered to a bot's main chat (server/rooms/delivery.ts blockHeader). */
+export const ROOM_PROMPT_RE = /^\[room [a-z0-9][a-z0-9-]{0,40} msg [A-Za-z0-9_-]{4,} from [a-z0-9][a-z0-9_-]{0,63} to [a-z0-9][a-z0-9_-]{0,63} [^\]\n]*\]/;
+
+/**
+ * A user message that is a delivered bot DM (or worker report), or a delivered group message: turns started only by
+ * these do not mark the chat unread (the group screen shows the group's own state).
+ */
 export function isDmPrompt(text: string | undefined): boolean {
-  return typeof text === "string" && parseEnvelope(text) !== null;
+  return typeof text === "string" && (parseEnvelope(text) !== null || ROOM_PROMPT_RE.test(text));
 }
 
 type Turn = { turnId: string | null; first: number; last: number; prompts: string[] };

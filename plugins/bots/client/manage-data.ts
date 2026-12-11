@@ -9,12 +9,13 @@
  */
 import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, type ComponentType } from "react";
+import { useEffect, useRef, type ComponentType } from "react";
 import type { HomeState } from "../shared/manage";
 import { homeArchiveRpc, homePinRpc, homeStateRpc } from "../shared/manage-rpc";
 import { BOTS_QUERY_KEY } from "./bot-data";
 import { ROOMS_LIST_KEY } from "./group-data";
 import { hostSvgXml, type SvgXmlComponent } from "./host-svg";
+import { createManageRequestHub, type ManageRequest } from "./manage-requests";
 
 export const HOME_STATE_KEY = ["bots", "home-state"] as const;
 
@@ -93,21 +94,19 @@ export function useHomeActions() {
 
 // ---------- "⋯" menu -> home ----------
 
-export type ManageRequest = "new-bot" | "new-group" | "archived";
-const listeners = new Set<(request: ManageRequest) => void>();
+export type { ManageRequest } from "./manage-requests";
+const requests = createManageRequestHub();
 
-/** Menu entries call this; the mounted home opens the sheet. */
+/** Menu entries call this; the newest mounted home (the one on show) opens the sheet. */
 export function requestManage(request: ManageRequest): void {
-  for (const listener of listeners) listener(request);
+  requests.request(request);
 }
 
+/** Subscribes once per mount, so a re-render with a new callback keeps the home's place in the order. */
 export function useManageRequests(onRequest: (request: ManageRequest) => void): void {
-  useEffect(() => {
-    listeners.add(onRequest);
-    return () => {
-      listeners.delete(onRequest);
-    };
-  }, [onRequest]);
+  const latest = useRef(onRequest);
+  latest.current = onRequest;
+  useEffect(() => requests.subscribe((request) => latest.current(request)), []);
 }
 
 /** The phone home's "⋯" menu entries (apps from build 31 draw them). */

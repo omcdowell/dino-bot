@@ -1,0 +1,19 @@
+# From the phone home: open search from the "⋯" menu (on a phone it is the Command Center) and
+# type a query. Run with -e TEXT=<query>.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: "home-menu-trigger"
+    timeout: 30000
+- tapOn:
+    id: "home-menu-trigger"
+- tapOn:
+    id: "home-menu-search"
+- extendedWaitUntil:
+    visible:
+      id: "command-center-input"
+    timeout: 10000
+- tapOn:
+    id: "command-center-input"
+- inputText: ${TEXT}

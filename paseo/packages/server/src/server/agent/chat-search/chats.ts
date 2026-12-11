@@ -24,6 +24,11 @@ export interface ChatSearchCandidate {
   archivedAt: string | null;
   lastActivityAt: string | null;
   workspaceId?: string | null;
+  /**
+   * Chats with the same key show one history (a plugin bot's chats all replay the bot's one log). Its
+   * text is searched once, for the first of them in search order; the others are found by name or title.
+   */
+  historyKey?: string | null;
 }
 
 export type ChatSearchMatch = "name" | "title" | "message";
@@ -135,6 +140,13 @@ export async function searchChats(input: SearchChatsInput): Promise<ChatSearchRe
     .filter((candidate) => input.includeArchived || !candidate.archivedAt)
     .sort(searchOrder);
 
+  // Where each shared history is searched: the first chat carrying it. Stateless, so pages agree.
+  const historyOwner = new Map<string, number>();
+  ordered.forEach((candidate, at) => {
+    if (candidate.historyKey && !historyOwner.has(candidate.historyKey))
+      historyOwner.set(candidate.historyKey, at);
+  });
+
   let reads = 0;
   let index = input.cursor ?? 0;
   for (; index < ordered.length; index += 1) {
@@ -158,8 +170,16 @@ export async function searchChats(input: SearchChatsInput): Promise<ChatSearchRe
       hits.push({ ...base, match: "title", snippet: null });
       continue;
     }
+    if (candidate.historyKey && historyOwner.get(candidate.historyKey) !== index) continue;
     reads += 1;
-    const messages = await input.readMessages(candidate);
+    let messages: readonly SearchableMessage[] | null;
+    try {
+      messages = await input.readMessages(candidate);
+    } catch (error) {
+      // A read stopped by a newer search is that search's cancellation, not a failure.
+      throwIfCancelled(input.signal);
+      throw error;
+    }
     throwIfCancelled(input.signal);
     const snippet = messages ? snippetOf(messages, pattern) : null;
     if (snippet !== null) hits.push({ ...base, match: "message", snippet });

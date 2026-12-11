@@ -614,7 +614,10 @@ describe("PluginAgentClientRegistry", () => {
           type: "session.prompt_result",
           sessionId: input.sessionId,
           clientMessageId: id,
-          result: id === "plain" ? { type: "turn", turnId: "t-plain" } : { type: "turn", turnId: "t-1", row: "on-take" },
+          result:
+            id === "plain"
+              ? { type: "turn", turnId: "t-plain" }
+              : { type: "turn", turnId: "t-1", row: "on-take" },
         });
         return true;
       },
@@ -1399,5 +1402,72 @@ describe("plugin provider rewind", () => {
       await session.close();
       registry.replace([]);
     }
+  });
+});
+
+describe("chat search over a plugin chat's whole history (session.search)", () => {
+  // A bot chat replays only the newest part of its bot's log, and an archived one has no rows at
+  // all, so a word said long ago is found only when the provider searches its own store.
+  async function archivedChatSearch(capabilities: ProviderConnection["capabilities"]) {
+    const logger = createTestLogger();
+    const harness = createProviderHarness({
+      capabilities,
+      async handleInput(input, emit) {
+        if (input.type !== "session.search") return false;
+        const deep = "Keep the marmalade sandwich for the bear.";
+        const words = input.query.toLowerCase().split(/\s+/).filter(Boolean);
+        const hit = words.every((word) => deep.toLowerCase().includes(word));
+        emit({
+          type: "session.search",
+          requestId: input.requestId,
+          messages: hit ? [{ role: "assistant", text: deep, at: "2026-10-01T00:00:05Z" }] : [],
+        });
+        return true;
+      },
+    });
+    const plugins = new PluginAgentClientRegistry(logger);
+    plugins.replace([harness.registration]);
+    const registry = buildProviderRegistry(logger, { pluginProviders: plugins.definitions() });
+    const clients = { "plugin-direct": registry["plugin-direct"].createClient(logger) };
+    const providerDefinitions = { "plugin-direct": registry["plugin-direct"] };
+    const first = new AgentManager({ logger, clients, providerDefinitions });
+    const agent = await first.createAgent({ provider: "plugin-direct", cwd: "/tmp" }, undefined, {
+      workspaceId: undefined,
+    });
+    const record = { ...toStoredAgentRecord(agent), archivedAt: "2026-12-01T00:00:00Z" };
+    await agent.session?.close();
+    // A fresh daemon: the archived chat is not loaded.
+    const manager = new AgentManager({ logger, clients, providerDefinitions });
+    return {
+      harness,
+      search: (query: string) => manager.readSearchMessages(record, { query }),
+      shutdown: () => plugins.shutdown(),
+    };
+  }
+
+  test("an archived chat is found by a message from deep in its history, without opening it", async () => {
+    const chat = await archivedChatSearch([...CAPABILITIES, "session.search"]);
+    await expect(chat.search("marmalade sandwich")).resolves.toEqual([
+      { role: "assistant", text: "Keep the marmalade sandwich for the bear." },
+    ]);
+    await expect(chat.search("quince")).resolves.toEqual([]);
+    const searches = chat.harness.inputs.filter((input) => input.type === "session.search");
+    expect(searches).toEqual([
+      expect.objectContaining({
+        persistence: { version: 1, data: { token: "root" } },
+        query: "marmalade sandwich",
+        limit: 1,
+      }),
+      expect.objectContaining({ query: "quince" }),
+    ]);
+    expect(chat.harness.inputs.filter((input) => input.type === "session.open")).toHaveLength(1);
+    await chat.shutdown();
+  });
+
+  test("a provider without session.search is not asked (an older plugin): no history to search", async () => {
+    const chat = await archivedChatSearch(CAPABILITIES);
+    await expect(chat.search("marmalade")).resolves.toBeNull();
+    expect(chat.harness.inputs.some((input) => input.type === "session.search")).toBe(false);
+    await chat.shutdown();
   });
 });

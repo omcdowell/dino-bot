@@ -1,6 +1,5 @@
 /**
- * bot-room: a bot's main chat posts into a group chat it is a member of, answering a room message (the task it was
- * given there). Built like bot-dm: the wrapper identifies the caller (PASEO_AGENT_ID, never the message text) and the
+ * bot-room: a bot's main chat posts into a group chat it is a member of, answering a room message. Built like bot-dm: the wrapper identifies the caller (PASEO_AGENT_ID, never the message text) and the
  * Paseo bots plugin (`rooms.bot-post`) does the checks, the ledger write and the routing. See USAGE.
  */
 import { readFileSync } from "node:fs";
@@ -17,23 +16,21 @@ const MAX_TEXT = 8000;
 
 export const USAGE = `Usage: bot-room post <group> --re <msg-id> (--text <body> | --file <path|->)
 
-Post a short result into a group chat from your main chat, as yourself. Use it once when you
-finish, or get stuck on, a task that reached you as "[room <group> task ... msg <id>]"; the task
-message shows the exact command. Not for progress chatter, and never to answer a
-"[room <group> block ...]" record.
+Post into a group chat from your main chat, as yourself. This is the only way the group sees
+anything you say: answer a "[room <group> msg <id> from <sender> ...]" message with it (the
+message shows the exact command). Keep posts short: do long work in your chat, then post the result.
 
   <group>              the group id, e.g. alarm-clock
-  --re <msg-id>        the room message this answers (the task's msg id); the app shows the
-                       post as a reply to it
+  --re <msg-id>        the room message this answers; the app shows the post as a reply to it
   --text <body>        the post (at most ${MAX_TEXT} chars)
   --file <path|->      read the post from a file, or stdin with -
   --from <bot>         operators only, outside any Paseo agent, with BOT_ROOM_OPERATOR=1
 
 The Bots plugin checks it: you must be a member of the group, --re must be a message in that
-group, and the group's caps apply (the post's hop is the --re message's hop + 1, at most 6; it
-takes one of the room's 6 bot wakes per 10 minutes). It wakes nobody, unless it @names members:
-then the usual room rules and caps decide who is woken. The same text re the same message is
-posted once (a retry is answered as a duplicate).
+group, and the post's hop is the --re message's hop + 1, at most 6. A post wakes only the members
+it @names; a post that names nobody wakes nobody. Each wake counts toward the group's 6 bot wakes
+per 10 minutes and the same pair and hourly limits as bot-dm; a refused wake is listed and the post
+still lands. The same text re the same message is posted once (a retry is answered as a duplicate).
 Exit: 0 posted (or already posted), 1 failed (daemon or plugin), 2 usage error, 3 refused.
 Prints one JSON line.`;
 

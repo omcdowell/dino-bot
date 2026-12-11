@@ -4,7 +4,7 @@ import { ScrollView, TextInput, useToast } from "@getpaseo/plugin/client/react-n
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
-import { dmsReplyRpc, dmsThreadRpc, dmsThreadsRpc, type DmThreadSummary, type DmView } from "../shared/dm-rpc";
+import { USER, dmsReplyRpc, dmsSendNowRpc, dmsThreadRpc, dmsThreadsRpc, type DmThreadSummary, type DmView } from "../shared/dm-rpc";
 import { DM_MAX_BODY } from "../shared/dm-schema";
 import { botsListRpc, botsOpenRpc } from "../shared/rpc";
 import { BOTS_QUERY_KEY } from "./sidebar";
@@ -202,6 +202,8 @@ function ThreadView({
 }) {
   const fetchThread = useRpc(dmsThreadRpc);
   const reply = useRpc(dmsReplyRpc);
+  const forceNow = useRpc(dmsSendNowRpc);
+  const [forcing, setForcing] = useState(false);
   const queryClient = useQueryClient();
   const toast = useToast();
   const [draft, setDraft] = useState("");
@@ -222,12 +224,13 @@ function ThreadView({
     if (thread && !threadRef.threadId) onResolved?.(thread.thread);
   }, [thread?.thread, threadRef.threadId]);
 
-  const send = async () => {
+  /** Send queues behind a busy bot's turn; Send now (`now`) steers it in. */
+  const send = async (now = false) => {
     const text = draft.trim();
     if (!text || !thread || sending) return;
     setSending(true);
     try {
-      const result = await reply({ botId, threadId: thread.thread, text });
+      const result = await reply({ botId, threadId: thread.thread, text, ...(now ? { now: true } : {}) });
       setDraft("");
       if (result.warning) toast.show(result.warning, { variant: "warning", durationMs: 5000 });
       else toast.show(`Sent to ${name}`, { variant: "success" });
@@ -236,6 +239,24 @@ function ThreadView({
       toast.error(`Not sent: ${errorText(e)}`);
     } finally {
       setSending(false);
+    }
+  };
+
+  /** Your last reply, while nothing has answered it: it may still be queued behind the bot's turn. */
+  const last = messages[messages.length - 1];
+  const waiting = last && last.from === USER ? last : null;
+  const sendNow = async (id: string) => {
+    if (forcing) return;
+    setForcing(true);
+    try {
+      const out = await forceNow({ botId, messageId: id });
+      if (out.result === "forced") toast.show(`${name} gets it after the current tool call`, { variant: "success" });
+      else if (out.result === "not_queued") toast.show(`${name} already has it`);
+      else toast.error(`Not sent now: ${out.error ?? "failed"}`);
+    } catch (e) {
+      toast.error(`Not sent now: ${errorText(e)}`);
+    } finally {
+      setForcing(false);
     }
   };
 
@@ -291,6 +312,14 @@ function ThreadView({
         {messages.map((m) => (
           <MessageBubble key={m.id} m={m} c={c} names={names} />
         ))}
+        {waiting ? (
+          <View testID="dms-queued-reply" style={{ flexDirection: "row", justifyContent: "flex-end", alignItems: "center", gap: 8, marginTop: -4 }}>
+            <Text style={{ color: c.foregroundMuted, fontSize: 12 }}>If {name} is busy, this waits for the turn to end.</Text>
+            <Pressable accessibilityRole="button" accessibilityLabel="Send now" disabled={forcing} onPress={() => void sendNow(waiting.id)} hitSlop={6}>
+              <Text style={{ color: accentText(c), fontSize: 12, fontWeight: "600", opacity: forcing ? 0.5 : 1 }}>Send now</Text>
+            </Pressable>
+          </View>
+        ) : null}
       </ScrollView>
       {thread ? (
         <View style={{ borderTopWidth: 1, borderTopColor: c.border, padding: 10, backgroundColor: c.surface1 }}>
@@ -317,10 +346,11 @@ function ThreadView({
                 paddingVertical: 8,
               }}
             />
+            <Button label="Send now" onPress={() => void send(true)} c={c} disabled={!draft.trim() || sending} />
             <Button label={sending ? "Sending…" : "Send"} onPress={() => void send()} c={c} primary disabled={!draft.trim() || sending} />
           </View>
           <Text style={{ color: c.foregroundMuted, fontSize: 11, marginTop: 6 }}>
-            Goes into {name}'s chat as your message, quoting this thread. If {name} is busy it lands after the current tool call.
+            Goes into {name}'s chat as your message, quoting this thread. If {name} is busy, Send waits for the current turn to end; Send now lands after the current tool call.
           </Text>
         </View>
       ) : null}

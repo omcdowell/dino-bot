@@ -5,6 +5,7 @@
  * for pi bots. A prompt goes into the bot's engine inbox (engine.ts); the bot's Claude Code TUI in herdr takes it
  * (the inbox mod) and reports its steps and tool calls back, which become the agent's timeline here.
  */
+import { searchBotHistory } from "./history-search";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { realDir } from "../data-root.mjs";
@@ -40,7 +41,7 @@ export const CC_PROVIDER = CC_PROVIDER_ID;
  * engine types it once the TUI is free (it never types into a running turn), so it is answered next.
  * permission: a prompt held in the bot's terminal is a card in the app (and a push); it is answered there.
  * prompt.command: the app's slash commands, as a pi bot's (commandList); /optchat is the profile tools (profile-tools.ts).
- * session.list, session.revert.conversation: sessions.ts.
+ * session.list, session.revert.conversation: sessions.ts. session.search: the whole log, for the app's chat search (history-search.ts).
  */
 const CAPABILITIES = [
   "prompt.message",
@@ -51,6 +52,7 @@ const CAPABILITIES = [
   "session.configure",
   "session.list",
   "session.revert.conversation",
+  "session.search",
   "permission",
 ] as const;
 
@@ -883,6 +885,15 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       }
       case "sessions":
         emit({ type: "sessions", requestId: input.requestId, sessions: listCcSessions(input, deps.botsRoot, deps.optchatHome, deps.host.engines.keys()) });
+        return;
+      case "session.search":
+        // The app's chat search: the bot's whole log, read only (history-search.ts).
+        try {
+          const messages = await searchBotHistory({ ...input, botsRoot: deps.botsRoot, optchatHome: deps.optchatHome });
+          emit({ type: "session.search", requestId: input.requestId, messages });
+        } catch (error) {
+          emit({ type: "request.failed", requestId: input.requestId, error: { message: (error as Error).message } });
+        }
         return;
       case "session.revert": {
         // As pi: not while a turn runs (Paseo stops it first). The chat stops showing the message and what followed.

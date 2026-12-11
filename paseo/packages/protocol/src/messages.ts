@@ -1548,6 +1548,16 @@ export const DiagnosticsSpeedTestRequestSchema = z.object({
 });
 
 /**
+ * Reconnect timing (reconnectTimings): the app's reconnect records, appended by the daemon to a
+ * JSONL file under PASEO_HOME. Records are opaque to the daemon apart from their id.
+ */
+export const DiagnosticsReconnectTimingsRequestSchema = z.object({
+  type: z.literal("diagnostics.reconnect_timings.request"),
+  requestId: z.string(),
+  records: z.array(z.object({ id: z.string() }).passthrough()).max(500),
+});
+
+/**
  * Checks the path from the daemon to the model provider without a model call (no quota):
  * TCP and TLS connect and an HTTP HEAD to the provider's API host, plus Anthropic's public
  * status page.
@@ -3524,6 +3534,7 @@ export const SessionInboundMessageSchema = z.discriminatedUnion("type", [
   DiagnosticsRequestSchema,
   DiagnosticsSpeedTestRequestSchema,
   DiagnosticsProviderTestRequestSchema,
+  DiagnosticsReconnectTimingsRequestSchema,
   PluginCatalogGetRequestSchema,
   PluginListRequestSchema,
   PluginLogsGetRequestSchema,
@@ -4052,6 +4063,9 @@ export const ServerInfoStatusPayloadSchema = z
         imageUploads: z.boolean().optional(),
         // R11: file.upload.request `ack`/`resumeKey` are honoured (file.upload.ack per chunk).
         uploadAcks: z.boolean().optional(),
+        // COMPAT(reconnectTimings): added in v0.11.3, remove gate after 2027-06-11. The daemon
+        // stores diagnostics.reconnect_timings.request records.
+        reconnectTimings: z.boolean().optional(),
         agentMessageProvenance: z.boolean().optional(),
         // COMPAT(agentTurnIdentity): accept peers that observed pre-release v0.2.6 through 2027-01-31.
         agentTurnIdentity: z.boolean().optional(),
@@ -5602,6 +5616,16 @@ export const DiagnosticsSpeedTestResponseSchema = z.object({
     payload: z.string().optional(),
     /** Daemon time between receiving the request and sending the reply. */
     serverMs: z.number(),
+    error: z.string().nullable(),
+  }),
+});
+
+export const DiagnosticsReconnectTimingsResponseSchema = z.object({
+  type: z.literal("diagnostics.reconnect_timings.response"),
+  payload: z.object({
+    requestId: z.string(),
+    /** Records written. */
+    accepted: z.number().int(),
     error: z.string().nullable(),
   }),
 });
@@ -7581,6 +7605,7 @@ export const SessionOutboundMessageSchema = z.discriminatedUnion("type", [
   DiagnosticsResponseSchema,
   DiagnosticsSpeedTestResponseSchema,
   DiagnosticsProviderTestResponseSchema,
+  DiagnosticsReconnectTimingsResponseSchema,
   GetDaemonConfigResponseMessageSchema,
   SetDaemonConfigResponseMessageSchema,
   ReadProjectConfigResponseMessageSchema,
@@ -7825,6 +7850,12 @@ export type DaemonGetPairingOfferResponse = z.infer<typeof DaemonGetPairingOffer
 export type DaemonConfigReloadResponse = z.infer<typeof DaemonConfigReloadResponseSchema>;
 export type DiagnosticsResponse = z.infer<typeof DiagnosticsResponseSchema>;
 export type DiagnosticsSpeedTestResponse = z.infer<typeof DiagnosticsSpeedTestResponseSchema>;
+export type DiagnosticsReconnectTimingsRequest = z.infer<
+  typeof DiagnosticsReconnectTimingsRequestSchema
+>;
+export type DiagnosticsReconnectTimingsResponse = z.infer<
+  typeof DiagnosticsReconnectTimingsResponseSchema
+>;
 export type DiagnosticsProviderTestResponse = z.infer<typeof DiagnosticsProviderTestResponseSchema>;
 export type GetProvidersSnapshotResponseMessage = z.infer<
   typeof GetProvidersSnapshotResponseMessageSchema

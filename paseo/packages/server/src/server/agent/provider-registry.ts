@@ -387,6 +387,34 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
   } satisfies ForwardedAgentSession;
 }
 
+/** The client's stored-session methods, given handles for the inner provider's ID. */
+function wrapStoredSessionMethods(
+  inner: AgentClient,
+): Pick<
+  AgentClient,
+  "archiveNativeSession" | "unarchiveNativeSession" | "readStoredMessages" | "searchStoredMessages"
+> {
+  const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
+  const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
+  const readStoredMessages = inner.readStoredMessages?.bind(inner);
+  const searchStoredMessages = inner.searchStoredMessages?.bind(inner);
+  return {
+    archiveNativeSession: archiveNativeSession
+      ? async (handle) => await archiveNativeSession({ ...handle, provider: inner.provider })
+      : undefined,
+    unarchiveNativeSession: unarchiveNativeSession
+      ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
+      : undefined,
+    readStoredMessages: readStoredMessages
+      ? async (handle) => await readStoredMessages({ ...handle, provider: inner.provider })
+      : undefined,
+    searchStoredMessages: searchStoredMessages
+      ? async (handle, input) =>
+          await searchStoredMessages({ ...handle, provider: inner.provider }, input)
+      : undefined,
+  };
+}
+
 function wrapClientProvider(
   provider: AgentProvider,
   inner: AgentClient,
@@ -398,9 +426,6 @@ function wrapClientProvider(
   const listImportableSessions = inner.listImportableSessions?.bind(inner);
   const importSession = inner.importSession?.bind(inner);
   const listFeatures = inner.listFeatures?.bind(inner);
-  const archiveNativeSession = inner.archiveNativeSession?.bind(inner);
-  const unarchiveNativeSession = inner.unarchiveNativeSession?.bind(inner);
-  const readStoredMessages = inner.readStoredMessages?.bind(inner);
   const configuredModelIds = [...profileModels, ...additionalModels].map((model) => model.id);
 
   return {
@@ -508,15 +533,7 @@ function wrapClientProvider(
           };
         }
       : undefined,
-    archiveNativeSession: archiveNativeSession
-      ? async (handle) => await archiveNativeSession({ ...handle, provider: inner.provider })
-      : undefined,
-    unarchiveNativeSession: unarchiveNativeSession
-      ? async (handle) => await unarchiveNativeSession({ ...handle, provider: inner.provider })
-      : undefined,
-    readStoredMessages: readStoredMessages
-      ? async (handle) => await readStoredMessages({ ...handle, provider: inner.provider })
-      : undefined,
+    ...wrapStoredSessionMethods(inner),
     getCatalogCacheKey: inner.getCatalogCacheKey?.bind(inner),
     isAvailable: (signal, options) => inner.isAvailable(signal, options),
     getDiagnostic: inner.getDiagnostic?.bind(inner),

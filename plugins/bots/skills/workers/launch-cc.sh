@@ -212,10 +212,15 @@ rm -f "$SS_ERR"
 # ~/.claude, and NOT this shell's CLAUDE_CONFIG_DIR (a Claude Code bot's own config dir, which the pane does not get;
 # 2026-12-11: every worker of such a bot was recorded with a transcript that never existed). cc_session_file looks
 # for the file by its session id once the first prompt is in; until then, the likely path.
+# The <cwd slug> is only a guess: Claude Code names the folder after the REAL cwd, so a cwd under a symlink (~/bots
+# after the data migration: data/bots) gets another folder (2026-12-11: scheduled runs waited out their time limit on
+# a transcript that never existed). So the file is found by its session id in any project folder, not by the slug.
 CC_SESSION_REL="projects/$(printf '%s' "$CWD" | sed 's/[^A-Za-z0-9]/-/g')/$SESSION_ID.jsonl"
 cc_session_file() {
   for c in ${CCCFG:+"$CCCFG"} "$HOME/.claude" ${CLAUDE_CONFIG_DIR:+"$CLAUDE_CONFIG_DIR"}; do
-    [ ! -f "$c/$CC_SESSION_REL" ] || { printf '%s\n' "$c/$CC_SESSION_REL"; return 0; }
+    for f in "$c"/projects/*/"$SESSION_ID.jsonl"; do
+      [ ! -f "$f" ] || { printf '%s\n' "$f"; return 0; }
+    done
   done
   printf '%s\n' "$SESSION_FILE"
 }

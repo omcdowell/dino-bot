@@ -37,6 +37,7 @@ import { buildBotSyncRows, type BotSyncRow } from "./bot-sync";
 import { iconStatusUnavailableText, liveActivityRowsShown } from "./live-activity-rows";
 import type { HostLinks, LinkRow, LinkState } from "./model";
 import { formatNetworkReport } from "./report";
+import { formatReconnectTimingSection, getReconnectTimingStore } from "@/runtime/reconnect-timing";
 import type { HostTestResult, NetworkTestRun } from "./run-tests";
 import { formatMs } from "./stats";
 import { startNetworkTestRun, useNetworkTestStore } from "./test-store";
@@ -87,7 +88,9 @@ export function NetworkStatusPage({ focusServerId = null }: NetworkStatusPagePro
       lastRun,
       now: new Date(),
     });
-    void Clipboard.setStringAsync(report)
+    // Reconnect timing records kept on this phone (also uploaded to the computer).
+    const timings = formatReconnectTimingSection(getReconnectTimingStore().all());
+    void Clipboard.setStringAsync(`${report}\n\n${timings}`)
       .then(() => toast.copied(t("network.reportCopied")))
       .catch(() => toast.error(t("network.copyFailed")));
   }, [lastRun, phone, status, t, toast]);

@@ -430,7 +430,7 @@ Used by the test suites only.
 
 `DINOBOT_COSIGN_BASE_URL`, `DINOBOT_IMPORT_RUN`, `DINOBOT_PROC_VERSION`, `DINOBOT_QR_REAPER`, `DINOBOT_QR_TTL_MS`, `DINOBOT_WSL_WINHOME`, `PASEO_DESKTOP_TEST_RESUME_SIGNAL`, `PASEO_ENABLE_MOCK_SLOW`, `PASEO_MOCK_PROVIDERS`, `PASEO_OUTBOUND_CONTRACT`, `PASEO_TEST_APP_NAME`, `PI_REAL_TEST_MODEL`, `RESTART_GUARD_FIXTURE`
 
-### Build time (25)
+### Build time (30)
 
 Read when the apps or tarballs are built, not at run time.
 
@@ -438,6 +438,11 @@ Read when the apps or tarballs are built, not at run time.
 | --- | --- |
 | `APP_VARIANT` |  |
 | `CORE_PACKS` |  |
+| `DINOBOT_TF_BUNDLE_ID` | The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md). |
+| `DINOBOT_TF_EAS_PROJECT_ID` | The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md). |
+| `DINOBOT_TF_HOME` | The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md). |
+| `DINOBOT_TF_LOCK` | The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md). |
+| `DINOBOT_TF_TEAM_ID` | The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md). |
 | `EAS_BUILD` |  |
 | `EXPO_DEV_URL` |  |
 | `EXPO_PORT` |  |

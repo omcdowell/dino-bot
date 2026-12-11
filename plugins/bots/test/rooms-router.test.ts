@@ -89,10 +89,10 @@ test("mentions: task syntax (§3.5)", () => {
 
 // ---------- route ----------
 
-test("route: Sam with no name -> lead; with names -> those plus the lead; @all -> all", () => {
+test("route: Sam with no name -> the leads; with names -> only those; @all -> all", () => {
   const s = emptyRouterState();
   assert.deepEqual(route(G, msg("user", "hello"), s, T0, NAMES).to, ["wallace"]);
-  assert.deepEqual(route(G, msg("user", "@Peggy @scrat hi"), s, T0, NAMES).to, ["peggy", "scrat", "wallace"]);
+  assert.deepEqual(route(G, msg("user", "@Peggy @scrat hi"), s, T0, NAMES).to, ["peggy", "scrat"], "the lead is not woken");
   assert.deepEqual(route(G, msg("user", "@wallace hi"), s, T0, NAMES).to, ["wallace"], "a named lead is not woken twice");
   assert.deepEqual(route(G, msg("user", "@all hi @scrat"), s, T0, NAMES).to, ["wallace", "scrat", "peggy"]);
   assert.deepEqual(route(G, msg("user", "@everyone"), s, T0, NAMES).to, ["wallace", "scrat", "peggy"]);
@@ -117,10 +117,20 @@ test("route: bot @name wakes named members except sender; @scrat from scrat is r
   const r = route(G, msg("scrat", "@scrat note to self, @wallace see this", 1), emptyRouterState(), T0, NAMES);
   assert.deepEqual(r.to, ["wallace"]);
   assert.deepEqual(r.refused, [{ bot: "scrat", reason: "self" }]);
-  // @all from a bot: everyone but the sender, no self refusal
+  // @all from a bot wakes nobody: refused as "all"; naming every other member does wake them all.
   const a = route(G, msg("scrat", "@all ping", 1), emptyRouterState(), T0, NAMES);
-  assert.deepEqual(a.to, ["wallace", "peggy"]);
-  assert.deepEqual(a.refused, []);
+  assert.deepEqual(a.to, []);
+  assert.deepEqual(a.refused, [{ bot: "all", reason: "all" }]);
+  assert.deepEqual(a.state.wakes, []);
+  const both = route(G, msg("scrat", "@wallace @peggy ping", 1), emptyRouterState(), T0, NAMES);
+  assert.deepEqual([both.to, both.refused], [["wallace", "peggy"], []]);
+  // @all next to a name: the name still wakes, @all is refused.
+  const mixed = route(G, msg("scrat", "@all and @peggy ping", 1), emptyRouterState(), T0, NAMES);
+  assert.deepEqual([mixed.to, mixed.refused], [["peggy"], [{ bot: "all", reason: "all" }]]);
+  // Caps the plugin found (DM + group pair or hourly rate) are refused by name.
+  const capped = route(G, msg("scrat", "@wallace @peggy ping", 1), emptyRouterState(), T0, NAMES, { peggy: "pair_cap" });
+  assert.deepEqual([capped.to, capped.refused], [["wallace"], [{ bot: "peggy", reason: "pair_cap" }]]);
+  assert.equal(capped.state.wakes.length, 1, "a refused wake is not counted");
 });
 
 test("route: hop cap stops bot wakes at hop 6; Sam is never hop-capped", () => {
@@ -132,7 +142,7 @@ test("route: hop cap stops bot wakes at hop 6; Sam is never hop-capped", () => {
   const r = route(G, msg("wallace", "@scrat ?", 6), s, T0, NAMES);
   assert.deepEqual(r.to, []);
   assert.deepEqual(r.refused, [{ bot: "scrat", reason: "hop_cap" }]);
-  assert.deepEqual(route(G, msg("user", "@scrat ?", 9), s, T0, NAMES).to, ["scrat", "wallace"]);
+  assert.deepEqual(route(G, msg("user", "@scrat ?", 9), s, T0, NAMES).to, ["scrat"]);
 });
 
 test("route: rate cap 6 bot wakes per 10 min; Sam uncapped and not counted", () => {
@@ -169,7 +179,7 @@ test("route: assignment from Sam and the lead only; a member's task: stays room 
 
 test("route: Sam's Assign toggle (msg.task) makes every @named member a task, without task:", () => {
   const one = route(G, { ...msg("user", "@peggy draft the copy"), task: true }, emptyRouterState(), T0, NAMES);
-  assert.deepEqual([one.to, one.assign], [["peggy", "wallace"], ["peggy"]]);
+  assert.deepEqual([one.to, one.assign], [["peggy"], ["peggy"]]);
   assert.equal(one.message.task, true, "kept on the ledger line");
   const two = route(G, { ...msg("user", "@Peggy and @scrat, sort the launch"), task: true }, emptyRouterState(), T0, NAMES);
   assert.deepEqual(two.assign, ["peggy", "scrat"]);
@@ -194,7 +204,7 @@ test("route: the lead cannot assign to itself, to non-members or to @all", () =>
   assert.deepEqual(outside.assignRefused, [{ bot: "emmet-brickowski", reason: "not_member" }]);
   const all = route(G, msg("wallace", "@all task: everyone review", 1), emptyRouterState(), T0, NAMES);
   assert.deepEqual(all.assign, []);
-  assert.deepEqual(all.to, ["scrat", "peggy"], "@all still wakes the room");
+  assert.deepEqual(all.to, [], "a bot's @all wakes nobody");
   assert.deepEqual(all.assignRefused, [{ bot: "all", reason: "all" }]);
   const everyone = route(G, msg("wallace", "@everyone task: x", 1), emptyRouterState(), T0, NAMES);
   assert.deepEqual(everyone.assignRefused, [{ bot: "all", reason: "all" }]);
@@ -286,8 +296,8 @@ test("route: does not mutate its inputs; message carries to; state is valid JSON
   const r = route(G, m, s, T0, NAMES);
   assert.equal(JSON.stringify(s), before);
   assert.equal(JSON.stringify(m), mBefore);
-  assert.deepEqual(r.message.to, ["peggy", "wallace"]);
-  assert.deepEqual(r.state.queues, { peggy: [m.id], wallace: [m.id] });
+  assert.deepEqual(r.message.to, ["peggy"]);
+  assert.deepEqual(r.state.queues, { peggy: [m.id] });
   RouterStateSchema.parse(JSON.parse(JSON.stringify(r.state)));
 });
 
@@ -419,17 +429,17 @@ test("multi-lead: Sam with no name wakes every lead (not the non-lead)", () => {
   assert.equal(r.state.wakes.length, 0, "Sam's wakes are not counted against the rate cap");
 });
 
-test("multi-lead: Sam @non-lead wakes that bot and every lead; @lead wakes all leads once; @all everyone", () => {
+test("multi-lead: Sam @non-lead wakes only that bot; @lead only that lead; @all everyone", () => {
   const s = emptyRouterState();
-  assert.deepEqual(route(G2, msg("user", "@scrat date?"), s, T0, NAMES).to, ["scrat", "wallace", "peggy"]);
-  assert.deepEqual(route(G2, msg("user", "@Peggy copy?"), s, T0, NAMES).to, ["peggy", "wallace"]);
+  assert.deepEqual(route(G2, msg("user", "@scrat date?"), s, T0, NAMES).to, ["scrat"]);
+  assert.deepEqual(route(G2, msg("user", "@Peggy copy?"), s, T0, NAMES).to, ["peggy"]);
   assert.deepEqual(route(G2, msg("user", "@all go"), s, T0, NAMES).to, ["wallace", "scrat", "peggy"]);
   // Only a non-member named: still every lead, with the refusal.
   const out = route(G2, msg("user", "@emmet-brickowski?"), s, T0, NAMES);
   assert.deepEqual([out.to, out.refused], [["wallace", "peggy"], [{ bot: "emmet-brickowski", reason: "not_member" }]]);
-  // Assign toggle: the task goes to the named member only, not to the leads woken by default.
+  // Assign toggle (old apps): the named member only.
   const t = route(G2, { ...msg("user", "@scrat count acorns"), task: true }, s, T0, NAMES);
-  assert.deepEqual([t.to, t.assign], [["scrat", "wallace", "peggy"], ["scrat"]]);
+  assert.deepEqual([t.to, t.assign], [["scrat"], ["scrat"]]);
 });
 
 test("multi-lead: a bot message with no @name wakes nobody, not even the leads", () => {

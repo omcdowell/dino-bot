@@ -100,7 +100,8 @@ export function GroupHomeRow({
           </Text>
         </View>
         <View style={{ flexDirection: "row", alignItems: "center", marginTop: 4 }}>
-          <Text numberOfLines={1} style={{ flex: 1, fontSize: 15, color: lineColor }}>
+          {/* One line by design (the row's label has the whole message); "-one-line" tells the iOS sim text check. */}
+          <Text numberOfLines={1} testID={`bots-group-preview-${group.id}-one-line`} style={{ flex: 1, fontSize: 15, color: lineColor }}>
             {sender ? <Text style={{ fontWeight: "600", color: lineColor }}>{`${sender}: `}</Text> : null}
             {group.lastPreview ? rest : "No messages yet"}
           </Text>

@@ -19,6 +19,11 @@ test("isDmPrompt: delivered DM and worker report envelopes only", () => {
   assert.equal(isDmPrompt(USER), false);
   assert.equal(isDmPrompt("re [dm 01M4D5X7877ZFH3NTF21XFJJAC from a to b kind=info hop=1 re=-]"), false);
   assert.equal(isDmPrompt(undefined), false);
+  // GD1: a group message delivered to the main chat, from the owner or a bot, is quiet too.
+  assert.equal(isDmPrompt("[room alarm-clock msg 01JF3WK2AB from user to wallace hop=0 re=-]\n(Group \"Alarm Clock\": Sam named you.)\nSam: hi"), true);
+  assert.equal(isDmPrompt("[room alarm-clock msg 01JF3WK2AB from peggy to wallace hop=1 re=01JF3WK1AA]\nx"), true);
+  assert.equal(isDmPrompt("[room alarm-clock block 01Mx msgs 01Ma-01Mb]\nx"), false, "old handover blocks are not delivered messages");
+  assert.equal(isDmPrompt("see [room alarm-clock msg 01JF3WK2AB from user to wallace hop=0 re=-]"), false);
 });
 
 test("a turn started by a DM, with the flag set at its end, is quiet", () => {

@@ -42,6 +42,12 @@ test('tag files a room block as room:<group>, never user; a room task, a quote a
   assert.equal(tag({ kind: 'user', text: '[room Alarm Clock block 01M msgs a-b]' }), 'user', 'not a group id');
   assert.equal(tag({ kind: 'talk', text: FIXTURE.text }), 'talk');
   assert.equal(tag({ kind: 'user', text: '[dm 01ABC from flint to scrat kind=info hop=1 re=-]\nhi' }), 'dm:flint');
+  // GD1 S2: a group message delivered to the main chat. From the user it is theirs; from a bot, a DM-like request.
+  const head = (from: string) => `[room alarm-clock msg 01JF3WK2AB from ${from} to wallace hop=1 re=01JF3WK1AA]\n(Group "Alarm Clock": …)\nhi`;
+  assert.equal(tag({ kind: 'user', text: head('user') }), 'user');
+  assert.equal(tag({ kind: 'user', text: head('peggy') }), 'dm:peggy');
+  assert.equal(tag({ kind: 'user', text: `quoting ${head('peggy')}` }), 'user', 'only as the first line');
+  assert.equal(tag({ kind: 'talk', text: head('peggy') }), 'talk');
 });
 
 test("a task a lead bot assigned from a room is filed as a DM from that bot, never as the user's words", () => {

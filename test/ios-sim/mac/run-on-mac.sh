@@ -45,9 +45,17 @@ exec > >(tee -a "$LOG") 2>&1
 step() { echo "$(date -u +%H:%M:%SZ) $*"; }
 # Every exit, early or not, leaves its code in <out>/exit (run.sh follows a detached run by it).
 CLEANUP=""
+# The incoming tree (a git archive copy under $ROOT/src) is consumed by the run: its files are copied
+# into $ROOT/tree, and it is removed on every exit (pass, fail or not run). The last run's tree stays
+# at $ROOT/tree until the next run; the commit is in tools.json. (Before 11 Dec a failed run kept its
+# 2.6 GB copy with its own node_modules: 46 of them filled ~100 GiB.)
+IN_SRC=${SRC%/}
+case "$IN_SRC" in "$ROOT"/src/?*) ;; *) IN_SRC="" ;; esac
+PRUNE=""
 on_exit() {
   local rc=$?
   [ -n "$CLEANUP" ] && cleanup
+  [ -n "$IN_SRC" ] && rm -rf "$IN_SRC"
   echo "$rc" > "$OUT/exit"
 }
 trap on_exit EXIT
@@ -75,8 +83,8 @@ done
 UDID="" RUN_SRC=""
 cleanup() {
   [ -n "$UDID" ] && xcrun simctl shutdown "$UDID" >/dev/null 2>&1
-  # the tree goes back where run.sh put it (it removes it after a pass, keeps it after a failure)
-  [ -n "$RUN_SRC" ] && [ -d "$SRC" ] && mv "$SRC" "$RUN_SRC"
+  # Old trees, results and TestFlight DerivedData go while the lock is still ours (prune.sh).
+  [ -n "$PRUNE" ] && bash "$PRUNE" --root "$ROOT" --dd "$(dirname "$ROOT")/dd" --except "$IN_SRC" 2>&1 | tail -50
   # release only our own lock
   [ "$(cat "$LOCK" 2>/dev/null)" = "$$" ] && rm -f "$LOCK"
   step "lock released"
@@ -84,14 +92,17 @@ cleanup() {
 CLEANUP=1
 trap 'exit 130' INT TERM
 step "build lock taken (pid $$)"
-# One fixed path for the tree while the run holds the lock. The app shows some of its paths (the
-# fixture plugins' directories on the Plugins page), so a path with the run's stamp in it changed
-# the home screen on every run and failed its screen diff and text check.
+# One fixed path for the tree, reused by every run. The app shows some of its paths (the fixture
+# plugins' directories on the Plugins page), so a path with the run's stamp in it changed the home
+# screen on every run and failed its screen diff and text check. The run's tree is synced into it;
+# node_modules folders stay between runs (pnpm install --frozen-lockfile brings them in line), so
+# one checkout's worth of disk is used, not one per run. Everything else not in the commit goes.
 STABLE="$ROOT/tree"
-rm -rf "$STABLE"
-mv "$SRC" "$STABLE" || fail "could not move the tree to $STABLE"
+mkdir -p "$STABLE"
+rsync -a --delete --exclude node_modules "$SRC/" "$STABLE/" || fail "could not sync the tree into $STABLE"
+[ -f "$STABLE/test/ios-sim/mac/prune.sh" ] && PRUNE="$STABLE/test/ios-sim/mac/prune.sh"
 RUN_SRC=$SRC SRC=$STABLE
-step "tree at $SRC for this run (from $RUN_SRC)"
+step "tree at $SRC for this run (synced from $RUN_SRC, node_modules kept)"
 # No idle or system sleep while the run lasts (-s holds on mains power; a sleeping Mac stalls the
 # daemon, drops the ssh session and fails the run).
 caffeinate -i -s -m -w $$ &
@@ -133,12 +144,11 @@ WS=$(ls -d ios/*.xcworkspace 2>/dev/null | head -1)
 SCHEME=$(basename "$WS" .xcworkspace)
 step "xcodebuild $SCHEME (Release, iphonesimulator)"
 t0=$(date +%s)
-# Xcode 27 rejects pods whose deployment target is below 15.0 (SDWebImage, RNSVG, ...), so the
-# simulator build sets one target for every target: 16.2, the live-activity extension's own minimum.
-# Simulator only and arm64 only (this Mac's simulators); the app's project is not changed.
+# Simulator only and arm64 only (this Mac's simulators). Each target keeps its own deployment
+# target: prebuild raises pods below the app's minimum (plugins/with-ios-pods-min-target.js).
 PASEO_FLAVOUR=$FLAVOUR xcodebuild -workspace "$WS" -scheme "$SCHEME" -configuration Release -sdk iphonesimulator \
   -destination "generic/platform=iOS Simulator" -derivedDataPath "$DD" ONLY_ACTIVE_ARCH=YES ARCHS=arm64 \
-  IPHONEOS_DEPLOYMENT_TARGET="${IOS_SIM_DEPLOYMENT_TARGET:-16.2}" CODE_SIGNING_ALLOWED=NO build > "$OUT/xcodebuild.log" 2>&1 \
+  CODE_SIGNING_ALLOWED=NO build > "$OUT/xcodebuild.log" 2>&1 \
   || { grep -E "error:|\*\* BUILD" "$OUT/xcodebuild.log" | head -20; fail "xcodebuild (see xcodebuild.log)"; }
 step "built in $(( $(date +%s) - t0 )) s"
 # Each flavour builds its own product (own: Paseo.app, public: DinoBot.app) into the same

@@ -10,7 +10,7 @@ import {
   parseHostWorkspaceRouteFromPathname,
 } from "@/utils/host-routes";
 import type { MobileHome } from "@/plugins/mobile-home";
-import { shouldPushWorkspaceOverMobileHome } from "./mobile-home-stack";
+import { popToMountedMobileHome, shouldPushWorkspaceOverMobileHome } from "./mobile-home-stack";
 
 const ROOT_HOST_ROUTE_NAME = "h/[serverId]";
 const HOST_WORKSPACE_ROUTE_NAME = "workspace/[workspaceId]/index";
@@ -152,6 +152,29 @@ function dispatchHostWorkspacePopTo(
     },
   };
   navigation.dispatch(action);
+  return true;
+}
+
+/**
+ * Back to the phone home when it is mounted under the screen on show: pops the host stack to it and
+ * returns true. False when it is not mounted (or navigation is not ready): use `dismissTo` then.
+ */
+/** Whether the home is mounted on the focused path, so `popToMobileHome` would bring it back. */
+export function isMobileHomeMounted(home: MobileHome): boolean {
+  const navigation = rootNavigationRef?.current;
+  if (!navigation?.isReady()) return false;
+  return popToMountedMobileHome(navigation.getRootState(), home) !== null;
+}
+
+export function popToMobileHome(home: MobileHome): boolean {
+  const navigation = rootNavigationRef?.current;
+  if (!navigation?.isReady()) return false;
+  const pops = popToMountedMobileHome(navigation.getRootState(), home);
+  if (!pops) return false;
+  // Innermost first: the hidden host stack goes down to the home, then the routes over it go.
+  for (const pop of pops) {
+    navigation.dispatch({ type: "POP", target: pop.target, payload: { count: pop.count } });
+  }
   return true;
 }
 

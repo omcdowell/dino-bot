@@ -76,8 +76,10 @@ done
 
 mkdir -p "$RESULTS/$STAMP"
 "${SSH[@]}" "COPYFILE_DISABLE=1 tar -C '$OUT' -c --exclude work ." | tar -x -C "$RESULTS/$STAMP" 2>/dev/null
-# The tree is kept only for a failed run (to reproduce it); results stay on the Mac as well.
-[ "$rc" = 0 ] && "${SSH[@]}" "rm -rf '$SRC'"
+# The Mac side removes the sent tree when the run ends, pass or fail (the last run's tree stays at
+# $ROOT/tree there, to reproduce a failure), and keeps the newest results (mac/prune.sh). This is a
+# no-op then; it covers a runner from before that change.
+"${SSH[@]}" "rm -rf '$SRC'" 2>/dev/null
 echo "results: $RESULTS/$STAMP"
 head -1 "$RESULTS/$STAMP/summary.txt" 2>/dev/null
 exit $rc

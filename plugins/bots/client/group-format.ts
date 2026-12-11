@@ -3,7 +3,7 @@
  * No React, no Intl (Hermes), no clock inside: callers pass `now`.
  */
 import { USER, SYSTEM, leadsFirst, type Group, type RoomMessage } from "../shared/rooms/schema";
-import type { MemberState, RoomMemberState } from "./group-types";
+import type { RoomMemberState } from "./group-types";
 import { memberKeys, mentionTokens, parseMentions, resolveToken } from "./group-mentions";
 
 /** Bot id → display name ("peggy" → "Peggy"). Missing names fall back to the title-cased id. */
@@ -49,61 +49,31 @@ export function leadsLabel(group: Pick<Group, "leads" | "members">, names: Names
 // ---------- composer hint ("To Wallace (lead) · @name or @all for others") ----------
 
 /**
- * The hint above the composer: who the draft goes to, from the same mention rules as the router.
+ * The hint above the composer: who the draft goes to, from the same mention rules as the router (GD1, 11 Dec):
+ * a message naming nobody goes to the leads; @name goes to the named members only; @all to everyone.
  * `picking`: the @ picker is open.
  */
-export function composerHint(
-  text: string,
-  group: Group,
-  names: Names,
-  opts: { picking?: boolean; assign?: boolean } = {},
-): Segment[] {
+export function composerHint(text: string, group: Group, names: Names, opts: { picking?: boolean } = {}): Segment[] {
   const m = parseMentions(text, group, names);
   const leads = group.members.filter((id) => group.leads.includes(id));
   const role = leads.length === 1 ? "lead" : "leads";
-  // Every lead hears every message from the owner (it may PASS), so leads he did not name are listed after.
-  const plusLeads = (named: string[]): Segment[] => {
-    const extra = leads.filter((id) => !named.includes(id));
-    return extra.length ? [{ text: ` + ${leadsLabel(group, names, extra)}` }] : [];
-  };
-  const assigning = opts.assign ? assignTargets(text, group, names) : [];
-  if (assigning.length) {
-    return [{ text: "To " }, { text: list(assigning, names), strong: true }, ...plusLeads(m.bots), { text: " · task goes to their main chat" }];
-  }
   if (m.all) {
     return [{ text: "To " }, { text: "everyone", strong: true }, { text: ` (${group.members.length})` }];
   }
   if (m.bots.length === 0) {
     const outside = m.nonMembers.length ? ` · ${list(m.nonMembers, names)} not in this group` : "";
     if (outside) return [{ text: "To " }, { text: list(leads, names), strong: true }, { text: ` (${role})${outside}` }];
-    const tail = opts.picking ? "pick who to wake" : text.trim() ? "add @name to wake others" : "@name or @all for others";
+    const tail = opts.picking ? "pick who to send to" : text.trim() ? "add @name to send to others" : "@name or @all for others";
     return [{ text: "To " }, { text: list(leads, names), strong: true }, { text: ` (${role}) · ${tail}` }];
   }
   const bots = [...m.bots].sort((a, b) => order(group, a) - order(group, b));
-  const head: Segment[] = [{ text: "To " }, { text: list(bots, names), strong: true }, ...plusLeads(bots)];
-  if (m.tasked.length) return [...head, { text: ` · task goes to ${list(m.tasked, names)}'s main chat` }];
-  if (bots.length === 1) return [...head, { text: " · Assign or task: sends it to their main chat" }];
-  return head;
+  return [{ text: "To " }, { text: list(bots, names), strong: true }];
 }
 
-// ---------- Assign toggle ----------
-
-/**
- * The members an Assign-toggled message goes to as a task: every member named with @name (by id or first name),
- * in group order. Not @all: a task goes to named members only. Empty: the toggle is hidden.
- */
-export function assignTargets(text: string, group: Group, names: Names): string[] {
-  return [...parseMentions(text, group, names).bots].sort((a, b) => order(group, a) - order(group, b));
-}
-
-/**
- * What the composer posts: the trimmed draft, and `assign` only while the toggle is on and shown (the draft
- * names a member). Null: nothing to send.
- */
-export function composerPost(draft: string, assignOn: boolean, group: Group, names: Names): { text: string; assign: boolean } | null {
+/** What the composer posts: the trimmed draft. Null: nothing to send. */
+export function composerPost(draft: string): { text: string } | null {
   const text = draft.trim();
-  if (!text) return null;
-  return { text, assign: assignOn && assignTargets(text, group, names).length > 0 };
+  return text ? { text } : null;
 }
 
 /**
@@ -119,20 +89,15 @@ export function sendButton(draft: string, sending: boolean): "hidden" | "send" |
 // ---------- delivery line under the owner's message ----------
 
 /**
- * "Wallace (lead)", "Wallace, Peggy (leads)", "Scrat + Wallace (lead)", "Wallace, Scrat, Peggy": from the router's
- * `to`, so it is always true. Leads woken without being named are listed after the named members.
+ * "Wallace (lead)", "Wallace, Peggy (leads)", "Scrat", "Wallace, Scrat, Peggy": from the router's `to`, so it is
+ * always true. Leads get a message only when it names nobody, so that is when they are labelled.
  */
 export function deliveryLine(msg: RoomMessage, group: Group, names: Names): string {
   if (msg.to.length === 0) return "Nobody";
   const m = parseMentions(msg.text, group, names);
   const ordered = [...msg.to].sort((a, b) => order(group, a) - order(group, b));
-  if (m.all) return list(ordered, names);
-  const named = ordered.filter((id) => m.bots.includes(id));
-  const leads = ordered.filter((id) => !m.bots.includes(id) && group.leads.includes(id));
-  const rest = ordered.filter((id) => !named.includes(id) && !leads.includes(id));
-  if (!leads.length) return list(ordered, names);
-  const head = [...named, ...rest];
-  return head.length ? `${list(head, names)} + ${leadsLabel(group, names, leads)}` : leadsLabel(group, names, leads);
+  if (!m.all && m.bots.length === 0 && ordered.every((id) => group.leads.includes(id))) return leadsLabel(group, names, ordered);
+  return list(ordered, names);
 }
 
 const order = (group: Group, id: string) => {
@@ -207,6 +172,8 @@ const REFUSAL_TEXT: Record<string, string> = {
   hop_cap: "too many bot hops",
   rate_cap: "too many bot wakes in 10 min",
   not_member: "not in this group",
+  pair_cap: "too many messages between these two bots in 30 min",
+  rate_limited: "too many messages to this bot in the last hour",
 };
 
 function systemIcon(text: string): SystemIcon {
@@ -288,7 +255,10 @@ export function threadItems(messages: RoomMessage[], group: Group, names: Names)
       items.push({
         kind: "system",
         key: `${msg.id}-refused-${r.bot}`,
-        text: `Not passed to ${displayName(r.bot, names)} (${REFUSAL_TEXT[r.reason] ?? r.reason})`,
+        text:
+          r.reason === "all"
+            ? "@all from a bot wakes nobody"
+            : `Not passed to ${displayName(r.bot, names)} (${REFUSAL_TEXT[r.reason] ?? r.reason})`,
         icon: "pause",
       });
       last = null;
@@ -325,27 +295,37 @@ export function replyLine(parent: Pick<RoomMessage, "text"> | undefined): string
 
 // ---------- member status ----------
 
-/** Status line in the picker, the info sheet and the members panel. */
+/** A member's status (S2's `status`; apps against an older server derive it from `state`). */
+export function memberStatusValue(state: RoomMemberState | undefined): "idle" | "working" | "queued" | "read" {
+  if (!state) return "idle";
+  if (state.status) return state.status;
+  if (state.state === "queued") return "queued";
+  return state.state === "main-busy" || state.state === "room" ? "working" : "idle";
+}
+
+/** Status line in the picker, the info sheet and the members panel: idle · working · queued n · read, no reply. */
 export function memberStatus(state: RoomMemberState | undefined): string {
-  switch (state?.state) {
-    case "room":
-      return "Replying in the room";
-    case "main-busy":
-      return "Working in main chat";
+  switch (memberStatusValue(state)) {
+    case "working":
+      return "Working";
     case "queued":
-      return state.queued > 0 ? `Working in main chat · ${state.queued} waiting` : "Working in main chat";
+      return state!.queued > 0 ? `Queued ${state!.queued}` : "Queued";
+    case "read":
+      return "Read, no reply";
     default:
       return "Idle";
   }
 }
 
-/** Hollow ring (working) or a plain dot (idle), as the home's StatusTrail. */
-export const memberBusy = (state: MemberState | undefined) => state === "room" || state === "main-busy" || state === "queued";
+/** Hollow ring (working or queued) or a plain dot (idle, read), as the home's StatusTrail. */
+export const memberBusy = (state: RoomMemberState | undefined) => {
+  const v = memberStatusValue(state);
+  return v === "working" || v === "queued";
+};
 
 /**
- * The line above the composer: "**Wallace** is typing · Scrat working in main chat". Only bots the
- * router woke appear (state room or queued); a member merely busy in its main chat does not.
- * Null when nobody is woken. `first`: the bot whose avatar leads the line.
+ * The line above the composer: "**Wallace** working · Scrat: 1 queued". Members that are working or have this
+ * group's messages waiting; null when nobody is. `first`: the bot whose avatar leads the line.
  */
 export function typingLine(
   members: RoomMemberState[],
@@ -353,35 +333,51 @@ export function typingLine(
   names: Names,
 ): { first: string; segments: Segment[] } | null {
   const sorted = [...members].sort((a, b) => order(group, a.botId) - order(group, b.botId));
-  const typing = sorted.filter((m) => m.state === "room").map((m) => m.botId);
-  const waiting = sorted.filter((m) => m.state === "queued").map((m) => m.botId);
-  if (!typing.length && !waiting.length) return null;
+  const working = sorted.filter((m) => memberStatusValue(m) === "working").map((m) => m.botId);
+  const queued = sorted.filter((m) => memberStatusValue(m) === "queued");
+  if (!working.length && !queued.length) return null;
   const segments: Segment[] = [];
-  if (typing.length) {
-    typing.forEach((id, i) => {
-      if (i) segments.push({ text: ", " });
-      segments.push({ text: displayName(id, names), strong: true });
-    });
-    segments.push({ text: typing.length === 1 ? " is typing" : " are typing" });
-  }
-  if (waiting.length) {
+  working.forEach((id, i) => {
+    if (i) segments.push({ text: ", " });
+    segments.push({ text: displayName(id, names), strong: true });
+  });
+  if (working.length) segments.push({ text: " working" });
+  for (const m of queued) {
     if (segments.length) segments.push({ text: " · " });
-    segments.push({ text: `${list(waiting, names)} working in main chat` });
+    segments.push({ text: displayName(m.botId, names), strong: true }, { text: `: ${m.queued || 1} queued` });
   }
-  return { first: typing[0] ?? waiting[0]!, segments };
+  return { first: working[0] ?? queued[0]!.botId, segments };
 }
 
-/** Room sessions stop after this long without a turn (plan U4 QUIET_MS). */
+/**
+ * "queued for Wallace (#1)" under the owner's message: the members that still have it queued behind their turn,
+ * with its place in each one's queue of this group's messages. Empty: nobody is waiting on it.
+ */
+export function queuedFor(msgId: string, members: RoomMemberState[], group: Group, names: Names): { line: string; bots: string[] } | null {
+  const waiting = [...members]
+    .sort((a, b) => order(group, a.botId) - order(group, b.botId))
+    .map((m) => ({ bot: m.botId, at: (m.pending ?? []).indexOf(msgId) }))
+    .filter((w) => w.at >= 0);
+  if (!waiting.length) return null;
+  return { line: `queued for ${waiting.map((w) => `${displayName(w.bot, names)} (#${w.at + 1})`).join(", ")}`, bots: waiting.map((w) => w.bot) };
+}
+
+/** Who read the owner's message and did not reply: "read by Scrat, no reply". */
+export function readNoReply(msgId: string, members: RoomMemberState[], group: Group, names: Names): string | null {
+  const bots = members.filter((m) => (m.read ?? []).includes(msgId)).map((m) => m.botId).sort((a, b) => order(group, a) - order(group, b));
+  return bots.length ? `read by ${list(bots, names)}, no reply` : null;
+}
+
+/** "Quiet since 07:15": nobody working or queued and the last message is old. */
 export const QUIET_MS = 15 * 60_000;
 
-/** "Quiet since 07:15 · room sessions have closed": nobody woken and the last message is old. */
 export function quietLine(messages: RoomMessage[], members: RoomMemberState[], now: number): string | null {
   const lastMsg = messages[messages.length - 1];
   if (!lastMsg) return null;
-  if (members.some((m) => m.state === "room" || m.state === "queued")) return null;
+  if (members.some((m) => memberBusy(m))) return null;
   const at = new Date(lastMsg.ts).getTime();
   if (!Number.isFinite(at) || now - at < QUIET_MS) return null;
-  return `Quiet since ${clockTime(lastMsg.ts)} · room sessions have closed`;
+  return `Quiet since ${clockTime(lastMsg.ts)}`;
 }
 
 // ---------- @ picker ----------
@@ -425,7 +421,7 @@ export function pickerRows(query: string, group: Group, names: Names, states: Ro
       name: displayName(id, names),
       lead: group.leads.includes(id),
       status: memberStatus(byId.get(id)),
-      busy: memberBusy(byId.get(id)?.state),
+      busy: memberBusy(byId.get(id)),
     }));
   if (!q || "all".startsWith(q) || "everyone".startsWith(q)) rows.push({ kind: "all", id: "all", count: group.members.length });
   return rows;

@@ -1,5 +1,33 @@
 # Changelog
 
+## v0.1.24
+
+### Daemon and bots
+
+- Group chats deliver through bots' main chats: a group message lands in each woken bot's main chat and the bot
+  answers with `bot-room post <group> --re <id>`; room sessions no longer answer. @Name wakes only the named bots;
+  a message from the owner naming nobody wakes the group's leads; a bot's @all posts but wakes nobody; replies to the
+  phone are collapsed within 60 s. One shared wake policy for DMs and groups.
+- Client: `agent.forceQueued(messageId)` sends a queued message now.
+- Scheduled jobs find the Claude Code transcript by session id instead of the working-directory slug (no more
+  60-minute timeouts when the bots folder is a symlink).
+- Search covers bot chat history (Claude Code and Antigravity chats, archived bots included).
+- Reconnect timing: one record per phone reconnect, kept on the phone and on the daemon.
+
+### App
+
+- Group chat screen: "Send now" beside Send and under a queued message; member states (idle, working, queued, read
+  no reply); the Assign toggle is gone. DMs tab: "Send now" on a reply still queued behind the bot's turn.
+
+### Fixed
+
+- Archived bots and other home sheets no longer stack two or three deep after going back from a group.
+
+### Build
+
+- iOS: pods below the app's minimum iOS are raised at pod install; TestFlight build scripts are in the repo; build
+  22; the simulator gate reuses one checkout on the Mac and prunes old runs.
+
 ## v0.1.23
 
 ### Daemon and bots

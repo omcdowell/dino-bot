@@ -24,21 +24,30 @@ import {
   WORKER_NAME_RE,
   type DmKind,
   type DmMessage,
-  type DmRefusalCode,
-  type DmStatus,
 } from "../shared/dm-schema.ts";
 import { isUserParty, userName } from "../shared/party.ts";
+import { HOP_CAP, type Refusal } from "../shared/wake-policy.ts";
+
+// The wake caps live in shared/wake-policy.ts (rooms count against them too); re-exported so
+// bot-dm callers keep one import.
+export {
+  HOP_CAP,
+  PAIR_CAP,
+  PAIR_WINDOW_MS,
+  RATE_LIMIT_PER_HOUR,
+  RATE_WINDOW_MS,
+  checkPair,
+  checkRate,
+  countPair,
+  countRecent,
+  threadHop,
+  type Refusal,
+  type Wake,
+} from "../shared/wake-policy.ts";
 
 /** No default escalation bot: it is the `escalation` setting (server/settings.ts) or BOT_DM_FC. */
-/** 2026-10-08: 6 (was 3), now that hops are counted honestly; the pair cap is the hard loop guard. */
-export const HOP_CAP = 6;
-export const RATE_LIMIT_PER_HOUR = 20;
-export const RATE_WINDOW_MS = 60 * 60 * 1000;
 /** A DM sent without --re is threaded onto the latest DM with the same bot inside this window. */
 export const THREAD_WINDOW_MS = 30 * 60 * 1000;
-/** Backstop for lost threading: at most this many DMs between one pair of bots per window, any thread (FC and PM pairs alike; escalate exempt). */
-export const PAIR_CAP = 10;
-export const PAIR_WINDOW_MS = 30 * 60 * 1000;
 
 /**
  * Senders allowed to send kind=resume (system nudges, not the owner, no reply expected). Add new
@@ -46,8 +55,6 @@ export const PAIR_WINDOW_MS = 30 * 60 * 1000;
  */
 export const SYSTEM_SENDERS: readonly string[] = ["worker:ratelimit-watchdog", "worker:stall-watch", "worker:push-slot"];
 export const isSystemSender = (party: string) => SYSTEM_SENDERS.includes(party);
-
-export type Refusal = { code: DmRefusalCode; reason: string; advice: string };
 
 export const isWorker = (party: string) => WORKER_NAME_RE.test(party);
 
@@ -193,32 +200,6 @@ export function checkReply(ctx: ReplyContext, fc: string, cap = HOP_CAP): { thre
   return { thread, hop, refusal: null };
 }
 
-/** DMs between two bots (either direction, any thread) in the window that were not refused. */
-export function countPair(records: Array<DmMessage | DmStatus>, a: string, b: string, now: number, windowMs = PAIR_WINDOW_MS): number {
-  const refused = new Set(records.filter((r) => r.type === "status" && r.status === "refused").map((r) => r.id));
-  const seen = new Set<string>();
-  for (const r of records) {
-    if (r.type !== "message" || refused.has(r.id)) continue;
-    if (!((r.from === a && r.to === b) || (r.from === b && r.to === a))) continue;
-    if (now - Date.parse(r.ts) < windowMs) seen.add(r.id);
-  }
-  return seen.size;
-}
-
-export function checkPair(count: number, from: string, to: string, kind: DmKind, fc: string, cap = PAIR_CAP): Refusal | null {
-  if (kind === "escalate" || count < cap) return null;
-  return {
-    code: "hop_cap",
-    reason: `already ${count} DMs between ${from} and ${to} in the last ${PAIR_WINDOW_MS / 60000} minutes (any thread); the limit is ${cap}`,
-    advice:
-      !fc || from === fc
-        ? `Stop the exchange here and decide, or ask ${userName()}.`
-        : to === fc
-          ? `Stop this exchange. If something still needs ${fc}'s decision, send one escalate that sums it up (escalations are exempt from this limit): bot-dm ${fc} --kind escalate --text 'Our exchange hit the DM limit; decision needed: …'.`
-          : `Escalate to ${fc} (escalations are exempt from this limit): bot-dm ${fc} --kind escalate --text 'Exchange with ${to} hit the DM limit: …'.`,
-  };
-}
-
 const ID_TOKEN_RE = /\b[0-9A-HJKMNP-TV-Z]{8,26}\b/g;
 
 export type Inferred = { parent: DmMessage; by: "mention" | "recent" };
@@ -265,37 +246,6 @@ export function inferParent(
     .sort((a, b) => a.ts.localeCompare(b.ts))
     .at(-1);
   return open ? { parent: latestOn(open.thread) ?? open, by: "recent" } : null;
-}
-
-/** Highest hop recorded on a thread. */
-export function threadHop(messages: DmMessage[], thread: string): number {
-  return messages.filter((m) => m.thread === thread).reduce((max, m) => Math.max(max, m.hop), 0);
-}
-
-/** Messages from `from` to `to` in the last hour that were not refused. */
-export function countRecent(
-  outbox: Array<DmMessage | DmStatus>,
-  from: string,
-  to: string,
-  now: number,
-): number {
-  const refused = new Set(outbox.filter((r) => r.type === "status" && r.status === "refused").map((r) => r.id));
-  const seen = new Set<string>();
-  for (const r of outbox) {
-    if (r.type !== "message" || r.from !== from || r.to !== to || refused.has(r.id) || seen.has(r.id)) continue;
-    if (now - Date.parse(r.ts) < RATE_WINDOW_MS) seen.add(r.id);
-  }
-  return seen.size;
-}
-
-export function checkRate(count: number, to: string): Refusal | null {
-  return count >= RATE_LIMIT_PER_HOUR
-    ? {
-        code: "rate_limited",
-        reason: `already ${count} DMs to ${to} in the last hour; the limit is ${RATE_LIMIT_PER_HOUR}`,
-        advice: "Wait, or batch what you have into one message. If this is a loop, stop and escalate.",
-      }
-    : null;
 }
 
 export function checkSize(body: string): Refusal | null {

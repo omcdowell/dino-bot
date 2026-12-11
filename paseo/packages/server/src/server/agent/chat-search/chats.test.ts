@@ -11,6 +11,7 @@ function chat(
     labels: options.labels ?? { bot: "some-bot" },
     archivedAt: options.archivedAt ?? null,
     lastActivityAt: options.lastActivityAt ?? "2026-12-01T00:00:00Z",
+    historyKey: options.historyKey ?? null,
     messages: options.messages ?? [],
   };
 }
@@ -203,4 +204,28 @@ it("returns nothing for a blank query", async () => {
     readMessages: async () => null,
   });
   expect(result).toEqual({ hits: [], nextCursor: null });
+});
+
+it("reads a history that several chats share once, and shows its hit on the most recent chat", async () => {
+  // A bot's chats replay one log; a hit in it would otherwise show once per chat.
+  const shared = [{ role: "assistant" as const, text: "the marmalade sandwich" }];
+  const chats = [
+    chat("older", { lastActivityAt: "2026-10-01T00:00:00Z", messages: shared, historyKey: "kit" }),
+    chat("newer", { lastActivityAt: "2026-12-01T00:00:00Z", messages: shared, historyKey: "kit" }),
+    chat("other-bot", {
+      lastActivityAt: "2026-11-01T00:00:00Z",
+      messages: shared,
+      historyKey: "other",
+    }),
+  ];
+  const { readMessages, reads } = reader(chats);
+  const result = await searchChats({
+    candidates: chats,
+    query: "marmalade",
+    nameLabel: "bot",
+    includeArchived: true,
+    readMessages,
+  });
+  expect(result.hits.map((hit) => hit.agentId)).toEqual(["newer", "other-bot"]);
+  expect(reads).toEqual(["newer", "other-bot"]);
 });

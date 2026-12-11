@@ -499,7 +499,7 @@ test("pair cap: an 11th DM between two bots in 30 minutes is refused across thre
   }
   assert.equal((await w.as("bitzer", ["flint", "--new-thread", "--text", "t10"])).exit, 3);
   assert.equal(w.outs.at(-1).detail, "hop_cap");
-  assert.match(w.outs.at(-1).reason, /10 DMs between bitzer and flint/);
+  assert.match(w.outs.at(-1).reason, /10 messages between bitzer and flint in the last 30 minutes \(DMs and group @names together/);
   assert.match(w.outs.at(-1).advice, /^Escalate to the-fat-controller \(escalations are exempt/);
   assert.equal((await w.as("bitzer", [FC, "--kind", "escalate", "--text", "bitzer/flint loop"])).exit, 0);
   assert.equal((await w.as(FC, ["bitzer", "--text", "other pair unaffected"])).exit, 0);

@@ -6,12 +6,16 @@ const withAndroidProfileable = require("./plugins/with-android-profileable");
 const withFdroidAutolinking = require("./plugins/with-fdroid-autolinking");
 const withPasteInput = require("./plugins/with-paste-input");
 const withIosSceneLifecycle = require("./plugins/with-ios-scene-lifecycle");
+const withIosPodsMinTarget = require("./plugins/with-ios-pods-min-target");
 const withAndroidScroll = require("./modules/paseo-scroll/app.plugin");
 const withIosDevSigning = require("./plugins/with-ios-dev-signing");
 const withFlavourSources = require("./plugins/with-flavour-sources");
 const { getNativeReleaseVersion } = require("./native-release-version");
 const { resolveFlavour, resolveEas, resolveShownVersion } = require("./release-flavour");
 const { resolveOta } = require("./ota-config");
+// The app's minimum iOS: the app target and the Podfile platform (expo-build-properties), and the
+// floor for every pod (plugins/with-ios-pods-min-target.js). The widget keeps its own (16.2).
+const IOS_DEPLOYMENT_TARGET = "15.1";
 // Build flavour (release-flavour.js): "own" (the owner's build, default) or "public" (TestFlight).
 const flavour = resolveFlavour();
 const appVariant = process.env.APP_VARIANT ?? "production";
@@ -302,6 +306,8 @@ export default {
       withPasteInput,
       // UIScene lifecycle: required to launch when built with the iOS 27 SDK (Xcode 27).
       withIosSceneLifecycle,
+      // Xcode 27 refuses pods below iOS 15.0: raise them to IOS_DEPLOYMENT_TARGET.
+      withIosPodsMinTarget,
       withAndroidScroll,
       [withAndroidAsyncStorageSize, 64],
       ...buildProfile.cameraPlugins,
@@ -331,6 +337,9 @@ export default {
       [
         "expo-build-properties",
         {
+          ios: {
+            deploymentTarget: IOS_DEPLOYMENT_TARGET,
+          },
           android: {
             minSdkVersion: 29,
             kotlinVersion: "2.1.20",

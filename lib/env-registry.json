@@ -218,6 +218,26 @@
       "kind": "internal",
       "note": "install.sh -> wizard hand-over."
     },
+    "DINOBOT_TF_BUNDLE_ID": {
+      "kind": "build",
+      "note": "The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md)."
+    },
+    "DINOBOT_TF_EAS_PROJECT_ID": {
+      "kind": "build",
+      "note": "The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md)."
+    },
+    "DINOBOT_TF_HOME": {
+      "kind": "build",
+      "note": "The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md)."
+    },
+    "DINOBOT_TF_LOCK": {
+      "kind": "build",
+      "note": "The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md)."
+    },
+    "DINOBOT_TF_TEAM_ID": {
+      "kind": "build",
+      "note": "The Mac's iOS TestFlight build values, set in its env.sh (paseo/scripts/ios-testflight/README.md)."
+    },
     "DINOBOT_VERIFY": {
       "kind": "override",
       "note": "Signature check: auto, minisign, cosign, ssh."

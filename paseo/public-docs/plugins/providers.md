@@ -281,6 +281,13 @@ without inspecting it.
 When `history` is `"replay"`, publish the native session's existing `timeline.item` snapshots before
 `session.ready`. Use `history: "skip"` to open without replaying old rows.
 
+Advertise `session.search` when a session's history is longer than what you replay, or when an
+archived session has no rows in Paseo. Chat search then sends `session.search` with the stored
+`persistence`, a `query` and a `limit`, without opening the session. Answer with a `session.search`
+event carrying the matching user and assistant messages, newest first. Match with
+`providerSearchPattern(query)` so your results agree with Paseo's own search. Without the
+capability, Paseo searches only the rows it has, and an archived session by title.
+
 Paseo refreshes an agent by closing its current provider session and opening it again with current
 configuration and persistence. Re-read credentials, environment, global configuration, and MCP
 servers during `session.open`. There is no separate reload operation.

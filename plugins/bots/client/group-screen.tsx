@@ -32,8 +32,8 @@ import {
   type NativeSyntheticEvent,
   type TextInputKeyPressEventData,
 } from "react-native";
-import { HOP_CAP, LEAD_ASSIGN_CAP, leadsFirst, type Group, type RoomMessage } from "../shared/rooms/schema";
-import { ROOM_POST_MAX, roomsPostRpc } from "../shared/rooms/rpc";
+import { HOP_CAP, leadsFirst, type Group, type RoomMessage } from "../shared/rooms/schema";
+import { ROOM_POST_MAX, roomsPostRpc, roomsSendNowRpc } from "../shared/rooms/rpc";
 import type { RoomMemberState, RoomSummary } from "./group-types";
 import { botsOpenRpc, type Bot } from "../shared/rpc";
 import { BotAvatar, type AvatarSource } from "./bot-avatar";
@@ -69,7 +69,6 @@ import {
   addableBots,
   applyMemberOp,
   avatarStack,
-  assignTargets,
   composerHint,
   composerPost,
   displayName,
@@ -88,7 +87,9 @@ import {
   type MemberOp,
   pickerRows,
   newestScrollOffset,
+  queuedFor,
   quietLine,
+  readNoReply,
   threadItems,
   typingLine,
   type ActiveMention,
@@ -190,6 +191,9 @@ function UserBubble({
   failed,
   onRetry,
   onRemove,
+  queued,
+  read,
+  onSendNow,
 }: {
   msg: { text: string };
   delivery: string;
@@ -198,6 +202,12 @@ function UserBubble({
   failed?: boolean;
   onRetry?(): void;
   onRemove?(): void;
+  /** "queued for Wallace (#1)": members that still have it queued behind their turn (S5). */
+  queued?: string | null;
+  /** "read by Scrat, no reply". */
+  read?: string | null;
+  /** Send now: steer it into the queued members' turns. */
+  onSendNow?(): void;
 }) {
   const { c } = ctx;
   return (
@@ -231,6 +241,17 @@ function UserBubble({
         </View>
         <Text style={[{ color: failed ? c.statusDanger : c.foregroundMuted, fontSize: 12, lineHeight: 16 }, subtle]}>{delivery}</Text>
       </View>
+      {queued ? (
+        <View testID="group-queued-for" style={{ flexDirection: "row", alignItems: "center", marginTop: 3, gap: 10 }}>
+          <Text style={[{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16 }, subtle]}>{queued}</Text>
+          {onSendNow ? (
+            <Pressable testID="group-send-now-queued" accessibilityRole="button" accessibilityLabel="Send now" onPress={onSendNow} hitSlop={8}>
+              <Text style={{ color: accentText(c), fontSize: 12, lineHeight: 16, fontWeight: "600" }}>Send now</Text>
+            </Pressable>
+          ) : null}
+        </View>
+      ) : null}
+      {read ? <Text style={[{ color: c.foregroundMuted, fontSize: 12, lineHeight: 16, marginTop: 3 }, subtle]}>{read}</Text> : null}
       {failed ? (
         <View style={{ flexDirection: "row", gap: 16, marginTop: 4 }}>
           {onRetry ? (
@@ -384,8 +405,11 @@ function Transcript({
   now,
   headerInset,
   onRetry,
+  onSendNow,
 }: {
   ctx: Ctx;
+  /** Send now on a message still queued for members. */
+  onSendNow?(msgId: string): void;
   messages: RoomMessage[];
   members: RoomMemberState[];
   pending: readonly PendingBubble[];
@@ -444,13 +468,23 @@ function Transcript({
       {error ? <LoadError testID="group-thread-error" text={errorText(error)} onRetry={onRetry} c={c} /> : null}
       {!isLoading && !error && !items.length && !pending.length ? (
         <Text style={{ color: c.foregroundMuted, textAlign: "center", marginTop: 24, fontSize: 14 }}>
-          No messages yet. Every message goes to {leadsLabel(ctx.group, ctx.names)}; @name wakes others too.
+          No messages yet. A message that names nobody goes to {leadsLabel(ctx.group, ctx.names)}; @name sends it to others.
         </Text>
       ) : null}
       {items.map((item) => {
         switch (item.kind) {
           case "user":
-            return <UserBubble key={item.key} msg={item.msg} delivery={item.delivery} ctx={ctx} />;
+            return (
+              <UserBubble
+                key={item.key}
+                msg={item.msg}
+                delivery={item.delivery}
+                ctx={ctx}
+                queued={queuedFor(item.msg.id, members, ctx.group, ctx.names)?.line}
+                read={readNoReply(item.msg.id, members, ctx.group, ctx.names)}
+                onSendNow={onSendNow ? () => onSendNow(item.msg.id) : undefined}
+              />
+            );
           case "bot":
             // A run's later bubbles sit 4 pt under the one above (the list gap is 14).
             return (
@@ -619,7 +653,8 @@ function Composer({
   web: boolean;
   /** The keyboard is up: the box sits on it, no home-indicator gap. */
   keyboardOpen: boolean;
-  onSend(text: string, opts: { assign: boolean; dictated: boolean }): Promise<boolean>;
+  /** `now`: Send now (steer into busy bots' turns); plain Send queues behind them. */
+  onSend(text: string, opts: { now: boolean; dictated: boolean }): Promise<boolean>;
 }) {
   const { c, group, names } = ctx;
   // Saved by the app (survives a remount, a plugin reload and an app kill). Older apps: kept outside the bundle
@@ -639,8 +674,6 @@ function Composer({
     if (saved?.markDictated) saved.markDictated();
     else localDictated.current = true;
   };
-  /** Assign toggle: off by default, shown only while the draft @names a member, reset after each send. */
-  const [assignOn, setAssignOn] = useState(false);
   const [cursor, setCursor] = useState(0);
   const [selection, setSelection] = useState<{ start: number; end: number } | undefined>(undefined);
   const [sending, setSending] = useState(false);
@@ -675,9 +708,7 @@ function Composer({
   const mention: ActiveMention | null = activeMention(draft, cursor);
   const rows = mention && dismissed !== mention.start && !dictating ? pickerRows(mention.query, group, names, members) : [];
   const picking = rows.length > 0;
-  const targets = assignTargets(draft, group, names);
-  const showAssign = targets.length > 0;
-  const hint = composerHint(draft, group, names, { picking, assign: assignOn && showAssign });
+  const hint = composerHint(draft, group, names, { picking });
   useEffect(() => setHighlight(0), [mention?.query, mention?.start]);
 
   const change = (text: string) => {
@@ -709,18 +740,17 @@ function Composer({
     input.current?.focus();
   };
 
-  const send = async (raw: string = draft, justDictated = false) => {
-    const out = composerPost(raw, assignOn, group, names);
+  const send = async (raw: string = draft, justDictated = false, now = false) => {
+    const out = composerPost(raw);
     if (!out || sending) return;
     setSending(true);
-    const ok = await onSend(out.text, { assign: out.assign, dictated: justDictated || draftDictated() });
+    const ok = await onSend(out.text, { now, dictated: justDictated || draftDictated() });
     setSending(false);
     if (ok) {
       localDictated.current = false;
       setDraft("");
       setCursor(0);
       setSelection(undefined);
-      setAssignOn(false);
     }
   };
 
@@ -787,6 +817,7 @@ function Composer({
         {/* Marks touches that start on the text for the swipe-to-dismiss (swipe-dismiss.ts). */}
         <View {...swipeDismiss.textHandlers}>
         <TextInput
+          testID="group-composer-input"
           ref={input as never}
           value={draft}
           onChangeText={change}
@@ -842,32 +873,29 @@ function Composer({
                 <Icon name="Mic" size={20} color={c.foregroundMuted} />
               </Pressable>
             ) : null}
-            {showAssign ? (
-              <Pressable
-                testID="group-composer-assign"
-                accessibilityRole="switch"
-                accessibilityState={{ checked: assignOn }}
-                accessibilityLabel={`Assign as a task to ${targets.map((id) => displayName(id, names)).join(", ")}`}
-                onPress={() => setAssignOn((on) => !on)}
-                hitSlop={6}
-                style={({ pressed }) => ({
-                  flexDirection: "row",
-                  alignItems: "center",
-                  gap: 4,
-                  paddingVertical: 4,
-                  paddingHorizontal: 10,
-                  borderRadius: 14,
-                  borderWidth: 1,
-                  borderColor: assignOn ? accentFill(c) : c.border,
-                  backgroundColor: assignOn ? accentFill(c) : pressed ? c.surface2 : "transparent",
-                })}
-              >
-                <Icon name="CornerUpRight" size={14} color={assignOn ? accentOn(c) : c.foregroundMuted} />
-                <Text style={{ color: assignOn ? accentOn(c) : c.foregroundMuted, fontSize: 13, fontWeight: "600" }}>Assign</Text>
-              </Pressable>
-            ) : null}
           </View>
           {sendState === "hidden" ? null : (
+            <View style={{ flexDirection: "row", alignItems: "center" }}>
+            {/* Send now: as the DM screen's second button; busy bots get it at their next tool call. */}
+            <Pressable
+              testID="group-composer-send-now"
+              accessibilityRole="button"
+              accessibilityLabel="Send now"
+              disabled={!canSend}
+              onPress={() => void send(draft, false, true)}
+              hitSlop={6}
+              style={({ pressed }) => ({
+                paddingVertical: 6,
+                paddingHorizontal: 10,
+                borderRadius: 14,
+                borderWidth: 1,
+                borderColor: c.border,
+                backgroundColor: pressed ? c.surface2 : "transparent",
+                opacity: canSend ? 1 : SEND_DISABLED_OPACITY,
+              })}
+            >
+              <Text style={{ color: c.foregroundMuted, fontSize: 13, fontWeight: "600" }}>Send now</Text>
+            </Pressable>
             <Pressable
               testID="group-composer-send"
               accessibilityRole="button"
@@ -891,6 +919,7 @@ function Composer({
                 <Icon name="ArrowUp" size={sendIconSize(web)} color={accentOn(c)} />
               )}
             </Pressable>
+            </View>
           )}
         </View>
         {/* Recording: the app's dictation bar covers the box, as in the agent composer. */}
@@ -958,7 +987,7 @@ function MemberRows({
     <View>
       {order.map((id) => {
         const state = byId.get(id);
-        const busy = memberBusy(state?.state);
+        const busy = memberBusy(state);
         const name = displayName(id, names);
         const blocked = removeBlocked(group, id);
         const isLead = group.leads.includes(id);
@@ -988,7 +1017,7 @@ function MemberRows({
                   }}
                 />
                 <Text numberOfLines={1} style={{ flexShrink: 1, color: c.foregroundMuted, fontSize: dense ? 12 : 13 }}>
-                  {editing && isLead && !dense ? "Lead: hears every message" : memberStatus(state)}
+                  {editing && isLead && !dense ? "Lead: gets messages that name nobody" : memberStatus(state)}
                 </Text>
               </View>
             </View>
@@ -1185,25 +1214,6 @@ function MembersSection({ ctx, members, dense, title = "Members" }: { ctx: Ctx; 
   );
 }
 
-function RoomRow({ icon, label, value, c, onPress }: { icon: string; label: string; value: string; c: Colors; onPress?: () => void }) {
-  const body = (
-    <>
-      <Icon name={icon} size={18} color={c.foregroundMuted} />
-      <Text style={{ flex: 1, color: c.foreground, fontSize: 15 }}>{label}</Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: 14 }}>{value}</Text>
-      {onPress ? <Icon name="ChevronRight" size={14} color={c.foregroundMuted} /> : null}
-    </>
-  );
-  const style = { minHeight: 44, flexDirection: "row" as const, alignItems: "center" as const, gap: 12, paddingHorizontal: 16 };
-  return onPress ? (
-    <Pressable accessibilityRole="button" onPress={onPress} style={({ pressed }) => ({ ...style, opacity: pressed ? 0.6 : 1 })}>
-      {body}
-    </Pressable>
-  ) : (
-    <View style={style}>{body}</View>
-  );
-}
-
 function SectionLabel({ children, c }: { children: ReactNode; c: Colors }) {
   return <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingHorizontal: 16, paddingTop: 12, paddingBottom: 4 }}>{children}</Text>;
 }
@@ -1220,23 +1230,6 @@ function InfoSheet({ ctx, members, open, onOpenChange }: { ctx: Ctx; members: Ro
           <Text style={{ color: c.foregroundMuted, fontSize: 13, marginTop: 2 }}>{groupSubtitle(group, names)}</Text>
         </View>
         <MembersSection ctx={ctx} members={members} />
-        <View style={{ height: 1, backgroundColor: c.border, marginVertical: 8 }} />
-        <SectionLabel c={c}>Room</SectionLabel>
-        <RoomRow
-          icon="Crown"
-          label={group.leads.length === 1 ? "Lead" : "Leads"}
-          value={leadsFirst(group).filter((id) => group.leads.includes(id)).map((id) => displayName(id, names)).join(", ")}
-          c={c}
-          onPress={
-            group.leads.length === 1
-              ? () => {
-                  onOpenChange(false);
-                  ctx.openMain(group.leads[0]!);
-                }
-              : undefined
-          }
-        />
-        <RoomRow icon="MessageSquareText" label="Room talk into main memory" value="not yet" c={c} />
       </Modal.Content>
     </Modal>
   );
@@ -1245,11 +1238,10 @@ function InfoSheet({ ctx, members, open, onOpenChange }: { ctx: Ctx; members: Ro
 function RoutingSummary({ ctx }: { ctx: Ctx }) {
   const { c, group, names } = ctx;
   const lines = [
-    `Every message → ${leadsLabel(group, names)}, who may stay silent`,
-    "@name → that bot too · @all → everyone",
-    "@name task: or Assign → that bot's main chat",
-    `${group.leads.length === 1 ? "The lead" : "Leads"} can assign tasks too, ${LEAD_ASSIGN_CAP} per 10 min${group.leads.length === 1 ? "" : " in all"}`,
-    `Bots wake each other up to ${HOP_CAP} hops`,
+    `A message naming nobody → ${leadsLabel(group, names)}, who may stay silent`,
+    "@name → only that bot · @all → everyone",
+    "Each bot gets it in its main chat; Send now steers it into a busy turn",
+    `Bots @name each other up to ${HOP_CAP} hops`,
   ];
   return (
     <View style={{ paddingHorizontal: 16, paddingTop: 12 }}>
@@ -1348,6 +1340,7 @@ export function GroupScreen({
   const summary = groups.find((g) => g.id === groupId);
   const toast = useToast();
   const post = usePostToRoom(groupId);
+  const forceNow = useRpc(roomsSendNowRpc);
   const thread = useRoomThread(groupId);
   const { markSeen } = useRoomsSeen();
   const openMain = useOpenMain(navigation, bots);
@@ -1422,18 +1415,15 @@ export function GroupScreen({
     openMain,
   };
 
-  const send = async (
-    text: string,
-    opts: { assign: boolean; dictated?: boolean } = { assign: false },
-  ): Promise<boolean> => {
-    const hint = composerHint(text, group, names, { assign: opts.assign });
+  const send = async (text: string, opts: { now: boolean; dictated?: boolean } = { now: false }): Promise<boolean> => {
+    const hint = composerHint(text, group, names);
     const delivery = hint[1]?.text ?? "";
     if (outbox) {
       // Saved on the device before the composer clears; the app delivers it (same id every retry).
       try {
         await outbox.send({
           method: roomsPostRpc.name,
-          input: { groupId, text, ...(opts.assign ? { assign: true } : {}), ...(opts.dictated ? { dictated: true } : {}) },
+          input: { groupId, text, ...(opts.now ? { now: true } : {}), ...(opts.dictated ? { dictated: true } : {}) },
           text,
           ...(opts.dictated ? { dictated: true } : {}),
         });
@@ -1445,7 +1435,7 @@ export function GroupScreen({
     }
     setPending(startPending(text, `Sending to ${delivery}…`, thread.messages));
     try {
-      const result = await post(text, { assign: opts.assign, ...(opts.dictated ? { dictated: true } : {}) });
+      const result = await post(text, { now: opts.now, ...(opts.dictated ? { dictated: true } : {}) });
       setPending((p) => (p ? { ...p, id: result.id } : p));
       const refused = result.refused.filter((r) => r.reason !== "self");
       if (refused.length) {
@@ -1456,6 +1446,19 @@ export function GroupScreen({
       setPending(null);
       toast.error(`Not sent: ${errorText(cause)}`);
       return false;
+    }
+  };
+
+  /** Send now on a message already sent: members that still have it queued get it steered into their turn. */
+  const sendNow = async (msgId: string) => {
+    try {
+      const out = await forceNow({ groupId, msgId });
+      void thread.refetch();
+      if (out.forced.length) toast.show(`Sent now to ${out.forced.map((b) => displayName(b, names)).join(", ")}`, { variant: "success" });
+      else if (out.failed.length) toast.error(`Not sent now to ${out.failed.map((b) => displayName(b, names)).join(", ")}`);
+      else toast.show("Already delivered");
+    } catch (cause) {
+      toast.error(`Not sent now: ${errorText(cause)}`);
     }
   };
 
@@ -1484,6 +1487,7 @@ export function GroupScreen({
         now={now}
         headerInset={floatingHeaderInset}
         onRetry={() => void thread.refetch()}
+        onSendNow={(msgId) => void sendNow(msgId)}
       />
       <TypingLine ctx={ctx} members={thread.members} />
       <Composer

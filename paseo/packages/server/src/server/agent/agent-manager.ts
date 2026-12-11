@@ -846,7 +846,10 @@ export class AgentManager {
    * (AgentSession.takesPromptRow), per agent: the prompt (its images and files) and the turn it was sent for,
    * until that row comes.
    */
-  private readonly rowsOnTake = new Map<string, Map<string, { prompt: AgentPromptInput; turnId: string }>>();
+  private readonly rowsOnTake = new Map<
+    string,
+    Map<string, { prompt: AgentPromptInput; turnId: string }>
+  >();
   private readonly providerSubagents = new ProviderSubagentStore();
   private readonly agentsAwaitingInitialSnapshotPersist = new Set<string>();
   private readonly sessionEventTails = new Map<string, Promise<void>>();
@@ -1342,18 +1345,38 @@ export class AgentManager {
   }
 
   /**
-   * A chat's user and assistant text for cross-chat search, without loading or resuming it: the
-   * live timeline when the agent is loaded with its history, else the provider's stored session
-   * (archived chats). Null when neither is available; the chat is then found by title only.
+   * A chat's user and assistant text for cross-chat search, without loading or resuming it.
+   * A provider that searches its own store (a plugin bot's OptChat log, which a chat only replays
+   * the newest part of) answers with the matching messages from the whole history; the live
+   * timeline adds what is not stored yet (a turn in progress). Otherwise: the live timeline when
+   * the agent is loaded with its history, else the provider's stored session (archived pi chats).
+   * Null when none is available; the chat is then found by title only.
    */
-  async readSearchMessages(record: StoredAgentRecord): Promise<StoredChatMessage[] | null> {
+  async readSearchMessages(
+    record: StoredAgentRecord,
+    search: { query: string; signal?: AbortSignal },
+  ): Promise<StoredChatMessage[] | null> {
+    const handle = toAgentPersistenceHandle(this.clients.keys(), record.persistence);
+    const client = handle ? this.clients.get(handle.provider) : undefined;
+    let searched: StoredChatMessage[] | null = null;
+    if (handle && client?.searchStoredMessages) {
+      try {
+        searched = await client.searchStoredMessages(handle, { ...search, limit: 1 });
+      } catch (error) {
+        search.signal?.throwIfAborted();
+        this.logger.warn(
+          { err: error, agentId: record.id, provider: handle.provider },
+          "Chat search: the provider could not search the chat's history",
+        );
+      }
+      if (searched?.length) return searched;
+    }
     const live = this.agents.get(record.id);
     if (live?.historyPrimed && this.timelineStore.has(record.id)) {
       return timelineMessages(await this.getTimelineRows(record.id));
     }
-    const handle = toAgentPersistenceHandle(this.clients.keys(), record.persistence);
+    if (searched) return searched;
     if (!handle) return null;
-    const client = this.clients.get(handle.provider);
     return (await client?.readStoredMessages?.(handle)) ?? null;
   }
 

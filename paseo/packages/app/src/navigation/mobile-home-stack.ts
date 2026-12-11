@@ -74,6 +74,60 @@ export function findFocusedHostStack(
   return null;
 }
 
+/** One stack pop: `count` routes off the stack whose state key is `target`. */
+export interface StackPop {
+  target: string;
+  count: number;
+}
+
+/**
+ * Back to the home when it is still mounted: the pops that bring it on show, innermost first (the
+ * host stack down to the home, then any app-wide route such as Settings above the host route).
+ * Empty when the home is on show. Null when the home is not mounted on the focused path; the
+ * caller then falls back to `dismissTo`.
+ *
+ * `dismissTo` alone is a POP_TO by route name (and a link is a NAVIGATE, which updates a focused
+ * route of the same name in place). The home shares its route name with every other plugin
+ * screen, so Back from a group thread, or from a chat opened from one, turned the thread into a
+ * second home over the first. Each trip left one more home mounted, and everything a home opens
+ * through a module-level request ("⋯" -> New bot, New group chat, Archived) opened once per home,
+ * stacked (reported 11 Dec). The home is found by its params instead (docs/expo-router.md: no
+ * `getId` for this).
+ */
+export function popToMountedMobileHome(rootState: unknown, home: MobileHome): StackPop[] | null {
+  let state: unknown = rootState;
+  for (let depth = 0; depth < 8; depth += 1) {
+    const routes = routesOf(state);
+    const focused = focusedIndex(state);
+    // The host route on this level, on show or under app-wide routes (Settings) pushed over it.
+    for (let index = focused; index >= 0; index -= 1) {
+      const route = routes[index];
+      if (route?.name !== HOST_ROUTE_NAME || param(route, "serverId") !== home.serverId) continue;
+      const inner = popsToHomeInHostStack(route.state, home);
+      if (!inner || index === focused) return inner;
+      const stackKey = (state as { key?: unknown } | null)?.key;
+      if (typeof stackKey !== "string") return null;
+      return [...inner, { target: stackKey, count: focused - index }];
+    }
+    state = routes[focused]?.state;
+    if (!state) return null;
+  }
+  return null;
+}
+
+function popsToHomeInHostStack(hostState: unknown, home: MobileHome): StackPop[] | null {
+  const key = (hostState as { key?: unknown } | null)?.key;
+  if (typeof key !== "string") return null;
+  const routes = routesOf(hostState);
+  const focused = focusedIndex(hostState);
+  for (let index = focused; index >= 0; index -= 1) {
+    if (isMobileHomeRoute(routes[index], home)) {
+      return index < focused ? [{ target: key, count: focused - index }] : [];
+    }
+  }
+  return null;
+}
+
 /** The phone home is the screen on show (so a chat opened now should be pushed over it). */
 export function isMobileHomeFocused(rootState: unknown, home: MobileHome): boolean {
   const host = findFocusedHostStack(rootState);

@@ -23,6 +23,7 @@ import {
   type ProviderPersistence,
   type ProviderPrompt,
   type ProviderRegistration,
+  type ProviderSearchMessage,
   type ProviderSessionConfig,
   type ProviderContent,
   type ProviderTimelineItem,
@@ -57,6 +58,8 @@ import type {
   ProviderRefreshContext,
   SteerActiveTurnOptions,
   SteerResult,
+  StoredChatMessage,
+  StoredMessageSearch,
 } from "./agent-sdk-types.js";
 import {
   resolveProviderLaunch,
@@ -114,11 +117,16 @@ function providerError(error: ProviderError): Error {
   });
 }
 
+type ProviderRequestReply = "request.completed" | "catalog" | "sessions" | "session.search";
+
 function isProviderRequestReply(
   event: ProviderEvent,
-): event is Extract<ProviderEvent, { type: "request.completed" | "catalog" | "sessions" }> {
+): event is Extract<ProviderEvent, { type: ProviderRequestReply }> {
   return (
-    event.type === "request.completed" || event.type === "catalog" || event.type === "sessions"
+    event.type === "request.completed" ||
+    event.type === "catalog" ||
+    event.type === "sessions" ||
+    event.type === "session.search"
   );
 }
 
@@ -272,6 +280,22 @@ class ProviderRuntime {
       this.providerSessions.delete(input.sessionId);
       throw error;
     }
+  }
+
+  /** Null when the provider does not search its stored sessions (no `session.search`). */
+  async searchSession(
+    input: { persistence: ProviderPersistence; query: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<ProviderSearchMessage[] | null> {
+    const connection = await this.getConnection();
+    if (!connection.capabilities.includes("session.search")) return null;
+    const event = await this.complete(
+      { type: "session.search", requestId: randomUUID(), ...input },
+      signal,
+    );
+    if (event.type !== "session.search")
+      throw new Error("Provider returned an invalid session search response");
+    return event.messages;
   }
 
   async archive(persistence: ProviderPersistence): Promise<void> {
@@ -566,9 +590,7 @@ class ProviderRuntime {
     this.sessions.get(sessionId)?.requestFailed(event);
   }
 
-  private finishRequest(
-    event: Extract<ProviderEvent, { type: "request.completed" | "catalog" | "sessions" }>,
-  ): void {
+  private finishRequest(event: Extract<ProviderEvent, { type: ProviderRequestReply }>): void {
     const request = this.requests.get(event.requestId);
     if (!request) return;
     this.requests.delete(event.requestId);
@@ -1031,6 +1053,17 @@ class PluginAgentClient implements AgentClient {
     };
   }
 
+  async searchStoredMessages(
+    handle: AgentPersistenceHandle,
+    input: StoredMessageSearch,
+  ): Promise<StoredChatMessage[] | null> {
+    const messages = await this.runtime.searchSession(
+      { persistence: decodePersistence(handle), query: input.query, limit: input.limit },
+      input.signal,
+    );
+    return messages?.map(({ role, text }) => ({ role, text })) ?? null;
+  }
+
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.runtime.archive(decodePersistence(handle));
   }
@@ -1065,7 +1098,9 @@ class PluginAgentClient implements AgentClient {
         this.rootsBySession.delete(bridge.id);
       },
       // As built-in providers give their harness env: the provider's env with this session's launch env on top.
-      definedEnv(createProviderEnv({ runtimeSettings: this.runtimeSettings, overlays: [config.env] })),
+      definedEnv(
+        createProviderEnv({ runtimeSettings: this.runtimeSettings, overlays: [config.env] }),
+      ),
     );
     this.rootsBySession.set(bridge.id, session);
     this.attachPendingChildren();
@@ -1210,7 +1245,8 @@ class PluginAgentSession implements AgentSession {
         : { outputSchema: toJsonValue(options.outputSchema, "output schema") }),
       clearPendingPermissions: options.clearPendingPermissions,
     });
-    if (result.type !== "steer" || result.turnId !== options.expectedTurnId) return { status: "unavailable" };
+    if (result.type !== "steer" || result.turnId !== options.expectedTurnId)
+      return { status: "unavailable" };
     if (result.row === "on-take") this.rowOnTake.add(clientMessageId);
     return { status: "accepted" };
   }

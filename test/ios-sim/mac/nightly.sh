@@ -36,12 +36,14 @@ git -C "$IOS_SIM_REPO" archive --format=tar "$SHA" | tar -x -C "$SRC" && echo "$
 bash "$SRC/test/ios-sim/mac/run-on-mac.sh" --src "$SRC" --out "$OUT"
 rc=$?
 case $rc in
-  0) echo "pass" ; rm -rf "$SRC" ;;
-  75) echo "not run: $(head -1 "$OUT/summary.txt")"; rm -rf "$SRC" ;;
+  0) echo "pass" ;;
+  75) echo "not run: $(head -1 "$OUT/summary.txt")" ;;
   *) notify "ios-sim nightly $DAY ${SHA:0:12} FAILED: $(head -1 "$OUT/summary.txt" | sed 's/^ios-sim FAILED[^:]*: //'); results $OUT" ;;
 esac
-# Keep the last 3 failed trees and 30 days of results.
-ls -dt "$ROOT"/src/nightly-* 2>/dev/null | tail -n +4 | xargs rm -rf
+# run-on-mac.sh removes the incoming tree on every exit (the failed run's tree stays at $ROOT/tree
+# until the next run) and prunes src/, results/ and the build DerivedData (prune.sh). Belt and braces:
+rm -rf "$SRC"
+# 30 days of nightly results.
 find "$ROOT/nightly" -mindepth 1 -maxdepth 1 -type d -mtime +30 -exec rm -rf {} +
 echo "$(date -u +%FT%TZ) nightly end ($rc)"
 exit 0

@@ -1,3 +1,4 @@
+import { StackRouter } from "@react-navigation/routers";
 import { describe, expect, it } from "vitest";
 import type { MobileHome } from "@/plugins/mobile-home";
 import {
@@ -8,6 +9,7 @@ import {
   leavesTouchToNativeBack,
   NATIVE_BACK_EDGE_WIDTH,
   pluginScreenOptions,
+  popToMountedMobileHome,
   shouldPushWorkspaceOverMobileHome,
   workspaceScreenOptions,
 } from "./mobile-home-stack";
@@ -236,6 +238,115 @@ describe("plugin screens that open like a chat", () => {
     expect(isFocusedChatOverMobileHome(rootWithHostStack([homeRoute, groupRoute]), HOME)).toBe(
       false,
     );
+  });
+});
+
+describe("popToMountedMobileHome (Back to the home from a group thread)", () => {
+  // Reported 2026-12-11: "opening the archived bots seems to open 3+ layers on top of each other?"
+  // Each home -> group -> Back left one more home mounted; every home opened its own sheet.
+  const PLUGIN_ROUTE = "plugin/[pluginId]/[contributionKind]/[contributionId]";
+  const router = StackRouter({});
+  const routeNames = ["index", "workspace/[workspaceId]/index", PLUGIN_ROUTE];
+  const options = { routeNames, routeParamList: {}, routeGetIdList: {} };
+  const groupParams = {
+    serverId: "srv",
+    pluginId: "bots",
+    contributionKind: "surface",
+    contributionId: "group",
+    groupId: "alarm-clock",
+  };
+  const homeParams = homeRoute.params;
+  // The host stack after home -> group (the group pushed over the home).
+  function homeThenGroup() {
+    return router.getRehydratedState(
+      {
+        stale: true,
+        index: 1,
+        routes: [
+          { key: "home-1", name: PLUGIN_ROUTE, params: homeParams },
+          { key: "group-1", name: PLUGIN_ROUTE, params: groupParams },
+        ],
+      } as never,
+      options,
+    );
+  }
+  const homesIn = (state: { routes: readonly { name: string; params?: object }[] }) =>
+    state.routes.filter((route) => isHome(route)).length;
+  const isHome = (route: { name: string; params?: object }) =>
+    route.name === PLUGIN_ROUTE &&
+    (route.params as { contributionId?: string } | undefined)?.contributionId === "home";
+
+  it("dismissTo's POP_TO by route name turns the group into a second home (the bug)", () => {
+    const state = homeThenGroup();
+    const next = router.getStateForAction(
+      state,
+      { type: "POP_TO", payload: { name: PLUGIN_ROUTE, params: homeParams } } as never,
+      options,
+    );
+    expect(next && "routes" in next ? homesIn(next) : 0).toBe(2);
+  });
+
+  it("pops the host stack back to the mounted home: one home left", () => {
+    const state = homeThenGroup();
+    const pops = popToMountedMobileHome(
+      {
+        key: "root-stack",
+        index: 0,
+        routes: [{ key: "host", name: "h/[serverId]", params: { serverId: "srv" }, state }],
+      },
+      HOME,
+    );
+    expect(pops).toEqual([{ target: state.key, count: 1 }]);
+    const next = router.getStateForAction(
+      state,
+      { type: "POP", target: state.key, payload: { count: pops?.[0]?.count ?? 0 } } as never,
+      options,
+    );
+    expect(next && "routes" in next ? next.routes.map((route) => route.key) : null).toEqual([
+      "home-1",
+    ]);
+  });
+
+  it("pops past every screen above the home (group, then a chat opened from it)", () => {
+    expect(
+      popToMountedMobileHome(rootWithHostStack([homeRoute, otherPluginRoute, chatRoute]), HOME),
+    ).toEqual([{ target: "host-stack", count: 2 }]);
+  });
+
+  it("pops nothing when the home is on show", () => {
+    expect(popToMountedMobileHome(rootWithHostStack([homeRoute]), HOME)).toEqual([]);
+  });
+
+  it("from Settings over the host: the host stack down to the home, then Settings off the root", () => {
+    expect(
+      popToMountedMobileHome(
+        rootWithHostStack([homeRoute, chatRoute], {
+          overlay: { key: "settings", name: "settings" },
+        }),
+        HOME,
+      ),
+    ).toEqual([
+      { target: "host-stack", count: 1 },
+      { target: "root-stack", count: 1 },
+    ]);
+    expect(
+      popToMountedMobileHome(
+        rootWithHostStack([homeRoute], { overlay: { key: "settings", name: "settings" } }),
+        HOME,
+      ),
+    ).toEqual([{ target: "root-stack", count: 1 }]);
+  });
+
+  it("leaves it to dismissTo when the home is not mounted or is on another host", () => {
+    expect(popToMountedMobileHome(rootWithHostStack([otherPluginRoute, chatRoute]), HOME)).toBe(
+      null,
+    );
+    expect(
+      popToMountedMobileHome(
+        rootWithHostStack([homeRoute, chatRoute], { serverId: "other" }),
+        HOME,
+      ),
+    ).toBe(null);
   });
 });
 

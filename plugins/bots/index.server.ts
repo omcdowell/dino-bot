@@ -44,7 +44,7 @@ import { botEnv, loadSettings, readSettingsAt, writeRoomFullTools } from "./serv
 import { isUserParty, setUserName } from "./shared/party";
 import { PushSlotNotifier, SLOT_SENDER, TICK_MS } from "./server/push-slot-notify";
 import { httpPush } from "./server/apns-push";
-import { dmsReplyRpc, dmsSummaryRpc, dmsThreadRpc, dmsThreadsRpc } from "./shared/dm-rpc";
+import { dmsReplyRpc, dmsSendNowRpc, dmsSummaryRpc, dmsThreadRpc, dmsThreadsRpc } from "./shared/dm-rpc";
 import { DmTurnsService, TIMELINE_TAIL } from "./server/dm-turns";
 import { botsListRpc, botsNewChatRpc, botsOpenRpc, botsQuietRpc } from "./shared/rpc";
 import { botsWorkersRpc, workersSettingsRpc, workersSettingsSetRpc } from "./shared/workers-rpc";
@@ -66,9 +66,10 @@ import { INTRO_PROMPT } from "./shared/templates";
 import { botsRevRpc, type PushKind } from "./shared/push-rpc";
 import { BotsPush, type Emit } from "./server/push";
 import { BusyFeed, WeeklyGate } from "./server/live-activity";
-import { RoomHandover } from "./server/rooms/handover";
 import { GroupsFile } from "./server/rooms/groups";
 import { roomsRoot } from "./server/rooms/ledger";
+import { ledgerPath, readRecords } from "./server/ledger-write";
+import type { DmMessage, DmStatus } from "./shared/dm-schema";
 import { CHECK_MS as ROOMS_CHECK_MS, procMemAvailable, RoomSessions, type RoomsPaseo } from "./server/rooms/sessions";
 import { RoomsService } from "./server/rooms/service";
 import { BotFiles, HomeStateFile, defaultPiAgentDir, piSignIns } from "./server/manage";
@@ -108,6 +109,7 @@ import {
   roomsBotPostRpc,
   roomsListRpc,
   roomsPostRpc,
+  roomsSendNowRpc,
   roomsSetMembersRpc,
   roomsSettingsRpc,
   roomsSettingsSetRpc,
@@ -354,12 +356,13 @@ export default function contribute(server: PluginServerContext) {
     push.touch();
     return dms.thread(botId, { threadId, messageId });
   });
-  server.handle(dmsReplyRpc, async ({ botId, threadId, text }, { paseo }) => {
-    const result = await dms.reply(botId, threadId, text, paseo as unknown as DmsPaseo);
+  server.handle(dmsReplyRpc, async ({ botId, threadId, text, now }, { paseo }) => {
+    const result = await dms.reply(botId, threadId, text, paseo as unknown as DmsPaseo, { now });
     // Other devices see the reply now rather than at the next watch tick.
     void publishDms().catch(() => {});
     return result;
   });
+  server.handle(dmsSendNowRpc, ({ botId, messageId }, { paseo }) => dms.sendNow(botId, messageId, paseo as unknown as DmsPaseo));
 
   // Phone home (layout A): one-line previews (last reply or sent DM) and the latest turn's start.
   const previews = new PreviewsService();
@@ -543,12 +546,7 @@ export default function contribute(server: PluginServerContext) {
   const roomsSdk = (paseo: unknown) => paseo as RoomsPaseo;
   let roomsRev = 0;
   const roomSessions = new RoomSessions({ roomsRoot: roomsRoot(), botsRoot: root, memAvailable: () => procMemAvailable() });
-  // U2: room talk reaches each member's main memory as blocks in <profile>/memory/room-blocks/ (never the bot's lock).
-  const handover = new RoomHandover({
-    roomDir: (group) => roomSessions.dir(group),
-    profileDir: (bot) => roomSessions.profileDir(bot),
-    onError: (error) => console.warn(`[bots] room handover: ${error instanceof Error ? error.message : String(error)}`),
-  });
+  // No handover any more (GD1): the main chat sees the group message itself.
   const groupsFile = new GroupsFile(root);
   // The "DinoBot bot" system-prompt section, one file per bot, given to each bot's OptChat session (server/bot-prompt.ts).
   const botPrompts = new BotPrompts({
@@ -576,7 +574,19 @@ export default function contribute(server: PluginServerContext) {
   const rooms = new RoomsService({
     groups: groupsFile,
     sessions: roomSessions,
-    handover,
+    // GD1 S2: group messages go to the bots' main chats as `[room …]` blocks (queue for the owner, steer for bots).
+    deliverDeps: (api) => ({
+      openChat: (botId) => service.open(botId, sdk(api)),
+      send: (agentId, text, opts) => (api as unknown as DmsPaseo).agents.ref(agentId).send(text, opts),
+      forceQueued: (agentId, messageId) =>
+        (api as unknown as { agents: { ref(id: string): { forceQueued(m: string): Promise<{ result?: string }> } } }).agents.ref(agentId).forceQueued(messageId),
+    }),
+    // The shared wake caps count a bot's DMs with its group wakes.
+    dmRecords: (botId) => {
+      const dir = join(root, botId, "dm");
+      return [...readRecords(ledgerPath(dir, "outbox")), ...readRecords(ledgerPath(dir, "inbox"))] as Array<DmMessage | DmStatus>;
+    },
+    push: apns,
     bots: async (api) =>
       (await withAvatarHashes(await service.list(sdk(api)), avatars)).map((bot) => ({
         id: bot.id,
@@ -602,14 +612,16 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(roomsListRpc, (_input, { paseo }) => rooms.list(roomsSdk(paseo)));
   server.handle(roomsThreadRpc, ({ groupId, before, limit }, { paseo }) => rooms.thread(roomsSdk(paseo), groupId, before, limit));
-  server.handle(roomsPostRpc, ({ groupId, text, assign, dictated, clientMessageId }, { paseo }) =>
+  server.handle(roomsPostRpc, ({ groupId, text, assign, dictated, clientMessageId, now }, { paseo }) =>
     rooms.post(roomsSdk(paseo), groupId, text, {
       assign: assign === true,
+      ...(now === true ? { now: true } : {}),
       ...(dictated === true ? { dictated: true } : {}),
       ...(clientMessageId ? { clientMessageId } : {}),
     }),
   );
   server.handle(roomsBotPostRpc, (input, { paseo }) => rooms.botPost(roomsSdk(paseo), input));
+  server.handle(roomsSendNowRpc, ({ groupId, msgId, botId }, { paseo }) => rooms.sendNow(roomsSdk(paseo), groupId, msgId, botId));
   // Group chat tools (settings `rooms.fullTools`): read fresh from the file, written keeping every other key.
   // pi-optchat reads the same file on each room turn, so no plugin reload or daemon restart is needed.
   // Settings › Host › Agents › Workers: the global default engine for herdr workers (server/worker-default.ts).

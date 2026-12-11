@@ -31,7 +31,8 @@ export const DIGEST_MAX_BYTES = 8 * 1024;
 /** How many recent room messages the router keeps in its state for digests. */
 export const ROUTER_LOG_KEEP = 200;
 
-export const REFUSAL_REASONS = ["hop_cap", "rate_cap", "not_member", "self"] as const;
+/** Why a bot's @name did not wake: room caps, `self`, `all` (a bot's @all wakes nobody), `pair_cap` / `rate_limited` (the DM + group caps). */
+export const REFUSAL_REASONS = ["hop_cap", "rate_cap", "not_member", "self", "all", "pair_cap", "rate_limited"] as const;
 
 /**
  * `bot-room post` (a bot's main chat posts a task result to a group). Why a post was refused:

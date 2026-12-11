@@ -19,7 +19,10 @@ import {
   type IsPluginChatScreen,
 } from "@/navigation/mobile-home-stack";
 import { pluginScreenOpensLikeChat } from "./surface-contribution";
-import { setWorkspaceNavigationMobileHome } from "@/navigation/workspace-route-navigation";
+import {
+  popToMobileHome,
+  setWorkspaceNavigationMobileHome,
+} from "@/navigation/workspace-route-navigation";
 import { isPublicDesktopApp } from "@/desktop/public-desktop";
 
 const recordStore = createMobileHomeRecordStore({
@@ -111,6 +114,9 @@ export function useIsChatOverMobileHome(): boolean {
 
 /** Back to the home: pops to it when it is in the stack, else replaces the current screen. */
 export function goToMobileHome(home: MobileHome): void {
+  // Pop back to the mounted home; dismissTo alone matched a plugin screen on show by route name
+  // and made it a second home (see popToMountedMobileHome).
+  if (popToMobileHome(home)) return;
   router.dismissTo(buildMobileHomeRoute(home) as Href);
 }
 

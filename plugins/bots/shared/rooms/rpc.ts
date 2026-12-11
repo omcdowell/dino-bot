@@ -32,15 +32,30 @@ export const roomsListRpc = defineRpc({
   }),
 });
 
+/** Old member states (apps before S5 read these): `main-busy` is a busy main chat; `room` is no longer sent. */
 export const MemberStateSchema = z.enum(["idle", "room", "main-busy", "queued"]);
 export type MemberState = z.infer<typeof MemberStateSchema>;
+/** Member status (S2): idle, working (its main chat is busy), queued (n of this group's messages wait), read (its last block got no reply). */
+export const MemberStatusSchema = z.enum(["idle", "working", "queued", "read"]);
+export type MemberStatusValue = z.infer<typeof MemberStatusSchema>;
 
 export const roomsThreadRpc = defineRpc({
   name: "rooms.thread",
   input: z.object({ groupId: GroupIdSchema, before: z.string().optional(), limit: z.number().int().min(1).max(500).optional() }),
   output: z.object({
     messages: z.array(RoomMessageSchema),
-    members: z.array(z.object({ botId: z.string(), state: MemberStateSchema, queued: z.number().int() })),
+    members: z.array(
+      z.object({
+        botId: z.string(),
+        state: MemberStateSchema,
+        queued: z.number().int(),
+        status: MemberStatusSchema.optional(),
+        /** Ids of this group's messages still queued for the bot (oldest first): "queued for Wallace (#1)". */
+        pending: z.array(z.string()).optional(),
+        /** Ids of recent messages the bot read without replying. */
+        read: z.array(z.string()).optional(),
+      }),
+    ),
   }),
 });
 
@@ -51,8 +66,10 @@ export const roomsPostRpc = defineRpc({
   input: z.object({
     groupId: GroupIdSchema,
     text: z.string().min(1).max(ROOM_POST_MAX),
-    /** Composer Assign toggle: the @named members get the message as a task (same path as "@Name task:"). */
+    /** Old composer Assign toggle: ignored since group messages go to the main chats (kept so older apps still post). */
     assign: z.boolean().optional(),
+    /** "Send now": steer the message into busy bots' running turns instead of queueing it after them. */
+    now: z.boolean().optional(),
     /** Some of the text was dictated: the room message starts with the dictation marker ("[dictated] "). */
     dictated: z.boolean().optional(),
     /**
@@ -99,6 +116,16 @@ export const roomsBotPostRpc = defineRpc({
     code: z.enum(POST_REFUSAL_CODES).optional(),
     reason: z.string().optional(),
   }),
+});
+
+/**
+ * "Send now" on a message already sent with plain Send: each member that still has it queued gets it steered into its
+ * running turn. `botId`: only that member.
+ */
+export const roomsSendNowRpc = defineRpc({
+  name: "rooms.send-now",
+  input: z.object({ groupId: GroupIdSchema, msgId: z.string().min(1).max(80), botId: z.string().regex(BOT_ID_RE, "not a bot id").optional() }),
+  output: z.object({ forced: z.array(z.string()), notQueued: z.array(z.string()), failed: z.array(z.string()) }),
 });
 
 /**

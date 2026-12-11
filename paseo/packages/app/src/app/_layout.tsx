@@ -424,7 +424,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
     () =>
       startDesktopPowerResume({
         onResume: () => {
-          getHostRuntimeStore().ensureConnectedAll({ verify: true });
+          getHostRuntimeStore().ensureConnectedAll({ verify: true, trigger: "resume" });
           getOutboxSender()?.retryNow();
         },
       }),
@@ -437,7 +437,7 @@ function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
         onReconnectNeeded: () => {
           // A path change can leave a socket that looks open but is dead: probe it now rather
           // than at the next heartbeat, and stop the outbox waiting out its backoff.
-          getHostRuntimeStore().ensureConnectedAll({ verify: true });
+          getHostRuntimeStore().ensureConnectedAll({ verify: true, trigger: "network" });
           getOutboxSender()?.retryNow();
         },
       }),

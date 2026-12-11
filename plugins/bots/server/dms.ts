@@ -20,7 +20,9 @@ import { LedgerCache } from "./ledger";
 export interface DmsPaseo {
   agents: {
     ref(id: string): {
-      send(text: string, options?: { messageId?: string; activeTurnBehavior?: "interrupt" | "steer" }): Promise<void>;
+      send(text: string, options?: { messageId?: string; activeTurnBehavior?: "interrupt" | "steer" | "queue" }): Promise<void>;
+      /** P1: steer a message still waiting in the queue into the running turn. */
+      forceQueued?(messageId: string): Promise<{ result?: string } | void>;
     };
   };
 }
@@ -243,11 +245,13 @@ export class DmsService {
   }
 
   /**
-   * Sends the owner's reply into the bot's chat as his own message, in steer mode (lands at the next
-   * tool-call boundary, never cancels a turn), then records it in the bot's inbox so the thread shows it.
-   * The reply id doubles as Paseo's messageId, so a retried send is deduplicated by the daemon.
+   * Sends the owner's reply into the bot's chat as their own message, then records it in the bot's
+   * inbox so the thread shows it. Plain Send queues (a busy bot gets it after the current turn);
+   * `now` ("Send now") steers it in at the next tool-call boundary, never cancelling a turn. The
+   * owner's 10 Dec rule; bot-to-bot DMs keep steering (bot-dm). The reply id doubles as Paseo's
+   * messageId, so a retried send is deduplicated by the daemon.
    */
-  async reply(botId: string, threadId: string, text: string, paseo: DmsPaseo) {
+  async reply(botId: string, threadId: string, text: string, paseo: DmsPaseo, options: { now?: boolean } = {}) {
     assertBotId(botId);
     const body = text.trim();
     if (!body) throw new Error("Empty reply");
@@ -258,7 +262,7 @@ export class DmsService {
 
     const { agentId } = await this.options.openChat(botId, paseo);
     const id = this.newId();
-    await paseo.agents.ref(agentId).send(replyText(threadId, body), { messageId: id, activeTurnBehavior: "steer" });
+    await paseo.agents.ref(agentId).send(replyText(threadId, body), { messageId: id, activeTurnBehavior: options.now ? "steer" : "queue" });
 
     const ts = new Date(this.now()).toISOString();
     const record: DmMessage = {
@@ -288,5 +292,26 @@ export class DmsService {
       warning = `Sent, but not recorded in the ledger: ${error instanceof Error ? error.message : String(error)}`;
     }
     return { id, agentId, recorded: warning === null, warning };
+  }
+
+  /**
+   * "Send now" for a reply already sent with plain Send (GD1 S5): if it is still queued behind the bot's turn, it is
+   * steered in at the next tool-call boundary (P1 `forceQueued`). `not_queued`: the bot already has it.
+   */
+  async sendNow(botId: string, messageId: string, paseo: DmsPaseo): Promise<{ result: "forced" | "not_queued" | "failed"; error?: string }> {
+    assertBotId(botId);
+    const { views } = await this.views(botId);
+    const m = views.find((v) => v.id === messageId);
+    if (!m || m.from !== USER) throw new Error(`No reply ${messageId} from you in ${botId}'s DMs`);
+    const agentId = m.to_agent_id ?? (await this.options.openChat(botId, paseo)).agentId;
+    const ref = paseo.agents.ref(agentId);
+    if (!ref.forceQueued) return { result: "failed", error: "this host cannot force a queued message" };
+    try {
+      const res = await ref.forceQueued(messageId);
+      const result = res && typeof res === "object" ? res.result : undefined;
+      return result === "not_queued" ? { result: "not_queued" } : result === "failed" ? { result: "failed", error: "the daemon could not force it" } : { result: "forced" };
+    } catch (error) {
+      return { result: "failed", error: error instanceof Error ? error.message : String(error) };
+    }
   }
 }

@@ -16,6 +16,7 @@ export const PROVIDER_CAPABILITIES = [
   "session.revert.both",
   "session.revert.conversation",
   "session.revert.files",
+  "session.search",
   "session.subsession",
   "session.unarchive",
   "permission",
@@ -277,6 +278,18 @@ export type ProviderInput =
     }
   | { type: "session.archive"; requestId: string; persistence: ProviderPersistence }
   | { type: "session.unarchive"; requestId: string; persistence: ProviderPersistence }
+  /**
+   * Search a stored session's whole history without opening it (the app's chat search). The answer is a
+   * `session.search` event with the matching user and assistant messages, newest first, at most `limit` (default 1);
+   * none when nothing matches. Match with `providerSearchPattern(query)`.
+   */
+  | {
+      type: "session.search";
+      requestId: string;
+      persistence: ProviderPersistence;
+      query: string;
+      limit?: number;
+    }
   | { type: "session.close"; requestId: string; sessionId: string };
 
 export interface ProviderThinkingOption {
@@ -351,6 +364,28 @@ export interface ProviderSessionSummary {
   title?: string;
   description?: string;
   updatedAt?: string;
+}
+
+/** A message of a stored session that matched a `session.search`, as the reader saw it. */
+export interface ProviderSearchMessage {
+  role: "user" | "assistant";
+  text: string;
+  /** When it was written (ISO 8601), if known. */
+  at?: string;
+}
+
+/**
+ * How a `session.search` query matches, the same rule as the daemon's own chat search: the query's words, in order,
+ * separated by any whitespace, case-insensitive. A provider builds its pattern with this, so a chat is found the same
+ * way whichever side reads its history.
+ */
+export function providerSearchPattern(query: string): RegExp {
+  const source = query
+    .trim()
+    .split(/\s+/)
+    .map((part) => part.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+    .join("\\s+");
+  return new RegExp(source, "giu");
 }
 
 export interface ProviderCommand {
@@ -567,6 +602,7 @@ export type ProviderTimelineItem =
 export type ProviderEvent =
   | { type: "catalog"; requestId: string; catalog: ProviderCatalog }
   | { type: "sessions"; requestId: string; sessions: ProviderSessionSummary[] }
+  | { type: "session.search"; requestId: string; messages: ProviderSearchMessage[] }
   | { type: "request.completed"; requestId: string }
   | { type: "request.failed"; requestId: string; error: ProviderError }
   | {
@@ -676,6 +712,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       return ["session.archive"];
     case "session.unarchive":
       return ["session.unarchive"];
+    case "session.search":
+      return ["session.search"];
   }
 }
 
@@ -972,6 +1010,15 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       type: z.literal("session.unarchive"),
       requestId: idSchema,
       persistence: persistenceSchema,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("session.search"),
+      requestId: idSchema,
+      persistence: persistenceSchema,
+      query: z.string(),
+      limit: z.number().int().positive().optional(),
     })
     .strict(),
   z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strict(),
@@ -1324,6 +1371,21 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       ),
     })
     .strip(),
+  z
+    .object({
+      type: z.literal("session.search"),
+      requestId: idSchema,
+      messages: z.array(
+        z
+          .object({
+            role: z.enum(["user", "assistant"]),
+            text: z.string(),
+            at: z.string().optional(),
+          })
+          .strip(),
+      ),
+    })
+    .strip(),
   z.object({ type: z.literal("request.completed"), requestId: idSchema }).strip(),
   z
     .object({ type: z.literal("request.failed"), requestId: idSchema, error: providerErrorSchema })
@@ -1377,8 +1439,20 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       sessionId: idSchema,
       clientMessageId: idSchema,
       result: z.union([
-        z.object({ type: z.literal("turn"), turnId: idSchema, row: z.literal("on-take").optional() }).strip(),
-        z.object({ type: z.literal("steer"), turnId: idSchema, row: z.literal("on-take").optional() }).strip(),
+        z
+          .object({
+            type: z.literal("turn"),
+            turnId: idSchema,
+            row: z.literal("on-take").optional(),
+          })
+          .strip(),
+        z
+          .object({
+            type: z.literal("steer"),
+            turnId: idSchema,
+            row: z.literal("on-take").optional(),
+          })
+          .strip(),
         z.object({ type: z.literal("completed") }).strip(),
         z.object({ type: z.literal("failed"), error: providerErrorSchema }).strip(),
       ]),

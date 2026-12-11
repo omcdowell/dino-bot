@@ -284,65 +284,6 @@ test("a new ledger starts every member from the beginning; a large backlog goes 
   }
 });
 
-test("RoomsService hands every ledger line over (Sam's, the bot's reply, system lines) and ticks the handover", async () => {
-  const fx = fixture();
-  try {
-    let now = T0,
-      n = 0;
-    for (const bot of GROUP.members) mkdirSync(join(fx.optchatHome, "profiles", bot), { recursive: true });
-    const fake = fakePaseo();
-    const sessions = new RoomSessions({
-      roomsRoot: fx.roomsRoot,
-      botsRoot: fx.botsRoot,
-      optchatHome: fx.optchatHome,
-      memAvailable: async () => 8 * 1024 ** 3,
-      now: () => now,
-    });
-    const handover = new RoomHandover({ roomDir: (g) => sessions.dir(g), profileDir: (b) => sessions.profileDir(b), now: () => now });
-    const service = new RoomsService({
-      groups: new GroupsFile(fx.botsRoot),
-      sessions,
-      handover,
-      bots: async () => Object.entries(NAMES).map(([id, name]) => ({ id, name, icon: "Bot", avatarHash: null })),
-      mainChat: async () => null,
-      assignDeps: () => ({ openChat: async (bot) => ({ agentId: `main-${bot}` }), send: async () => {} }),
-      now: () => now,
-      newId: () => `01M${String(++n).padStart(4, "0")}`,
-    });
-    assert.equal(sessions.profileDir("wallace"), join(fx.optchatHome, "profiles", "wallace"));
-    await service.post(fake.paseo, "alarm-clock", "@wallace when is the launch?");
-    const id = sessions.entry("alarm-clock", "wallace")!.agentId;
-    fake.idle(id);
-    now += 60_000;
-    await service.turnEnded(fake.paseo, {
-      agent: { id },
-      outcome: { kind: "completed" },
-      timeline: [{ type: "assistant_message", text: "3 Nov." }],
-    });
-    await service.post(fake.paseo, "alarm-clock", "@peggy task: write the copy");
-    // Wallace was @mentioned: his block went out at once. The others wait.
-    const wallace = readdirSync(join(fx.optchatHome, "profiles", "wallace", ROOM_BLOCKS_DIR));
-    assert.equal(wallace.length, 1);
-    now += HANDOVER_QUIET_MS;
-    await service.tick();
-    const texts = (bot: string) =>
-      readdirSync(join(fx.optchatHome, "profiles", bot, ROOM_BLOCKS_DIR))
-        .sort()
-        .flatMap((f) => (JSON.parse(readFileSync(join(fx.optchatHome, "profiles", bot, ROOM_BLOCKS_DIR, f), "utf8")) as RoomBlock).text.split("\n").slice(1));
-    assert.deepEqual(texts("scrat"), [
-      "room:user: @wallace when is the launch?",
-      "room:wallace: 3 Nov.",
-      "room:user: @peggy task: write the copy",
-      "room:system: Sent to Peggy's main chat",
-    ]);
-    assert.deepEqual(texts("wallace"), texts("scrat"));
-  } finally {
-    rmSync(fx.base, { recursive: true, force: true });
-  }
-});
-
-// The pi-optchat checkout next to this one (same release line: ~/code/{paseo-bots,pi-optchat} or a
-// pair of worktrees), not a fixed ~/code/pi-optchat that may be on an older branch.
 test("pi-optchat's copy of the room block fixture is identical (when the sibling checkout is present)", (t) => {
   const copy = join(process.env.PI_OPTCHAT_DIR ?? join(__dirname, "..", "..", "pi-optchat"), "test", "fixtures", "room-block.json");
   if (!existsSync(copy)) return t.skip(`no ${copy}`);

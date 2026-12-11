@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 
@@ -200,6 +200,50 @@ esac`,
   const add = readFileSync(log, "utf8").split("\n").find((l) => l.startsWith("bot-worker add "))!;
   assert.match(add, new RegExp(` --session ${expected.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
   assert.equal(JSON.parse(run.stdout).session_file, expected);
+});
+
+// 2026-12-11 (scheduled runs waited out their whole time limit): Claude Code names its project folder after the REAL
+// cwd, so a worker started in a folder reached through a symlink (~/bots -> data/bots since the data migration) wrote
+// its transcript under the real path's slug, and the path built from the cwd as given never existed.
+test("launch.sh --engine cc: finds the transcript by session id when the cwd is reached through a symlink", () => {
+  const root = mkdtempSync(join(tmpdir(), "launch-sh-cc-link-"));
+  const [bin, bots, real, home] = ["bin", "bots", "data/work", "home"].map((d) => join(root, d));
+  const botDir = join(bots, "tmp-bot");
+  for (const d of [bin, botDir, real, home]) mkdirSync(d, { recursive: true });
+  const work = join(root, "link-work");
+  symlinkSync(real, work);
+  const log = join(root, "calls.log");
+  const realSlug = realpathSync(real).replace(/[^A-Za-z0-9]/g, "-");
+  assert.notEqual(realSlug, work.replace(/[^A-Za-z0-9]/g, "-"));
+  fakeBin(
+    bin,
+    "herdr",
+    `printf '%s\\n' "$*" >> "${log}"
+case "$1 $2" in
+  "agent get") exit 1 ;;
+  "workspace list") echo '{"result":{"workspaces":[]}}' ;;
+  "workspace create") echo '{"result":{"workspace":{"workspace_id":"w9"},"tab":{"tab_id":"w9:t1"},"root_pane":{"pane_id":"w9:p1"}}}' ;;
+  "agent start")
+    prev=""; for a in "$@"; do [ "$prev" = --session-id ] && echo "$a" > "${root}/sid"; prev=$a; done
+    echo '{"result":{"agent":{"agent_session":null}}}' ;;
+  "agent prompt")
+    mkdir -p "${home}/.claude/projects/${realSlug}"
+    echo "$4" > "${home}/.claude/projects/${realSlug}/$(cat "${root}/sid").jsonl"; echo '{}' ;;
+  *) echo '{}' ;;
+esac`,
+  );
+  fakeBin(bin, "claude", "exit 0");
+  fakeBin(bin, "bot-worker", `printf '%s\\n' "bot-worker $*" >> "${log}"`);
+  const brief = join(botDir, "task.md");
+  writeFileSync(brief, "# task\n");
+  const run = spawnSync("sh", [LAUNCH, "--engine", "cc", "tmp-bot-cc", brief, "240", work], {
+    cwd: botDir,
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, PASEO_BOTS_ROOT: bots, BOT: "tmp-bot", WORKER_MODEL: "" },
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const sid = readFileSync(join(root, "sid"), "utf8").trim();
+  assert.equal(JSON.parse(run.stdout).session_file, join(home, ".claude", "projects", realSlug, `${sid}.jsonl`));
 });
 
 // 2026-12-11: every Claude Code launch into a new folder printed herdr's `agent_not_ready` ("blocked during startup")

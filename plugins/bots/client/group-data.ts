@@ -159,11 +159,11 @@ export function usePostToRoom(groupId: string) {
   const post = useRpc(roomsPostRpc);
   const queryClient = useQueryClient();
   return useCallback(
-    async (text: string, opts: { assign?: boolean; dictated?: boolean } = {}) => {
+    async (text: string, opts: { now?: boolean; dictated?: boolean } = {}) => {
       const result = await post({
         groupId,
         text,
-        ...(opts.assign ? { assign: true } : {}),
+        ...(opts.now ? { now: true } : {}),
         ...(opts.dictated ? { dictated: true } : {}),
       });
       void queryClient.invalidateQueries({ queryKey: roomsThreadKey(groupId) });

@@ -2839,6 +2839,8 @@ export class VoiceAssistantWebSocketServer {
         compressedFrames: process.env.PASEO_COMPRESSED_FRAMES !== "0",
         // COMPAT(networkDiagnostics): added in v0.11.2, remove gate after 2027-04-10.
         networkDiagnostics: true,
+        // COMPAT(reconnectTimings): added in v0.11.3, remove gate after 2027-06-11.
+        reconnectTimings: true,
         // COMPAT(compactTimeline): added in v0.11.2, remove gate after 2027-04-10.
         compactTimeline: true,
         // COMPAT(checkedUplink): added in v0.11.3, remove gate after 2027-04-10.

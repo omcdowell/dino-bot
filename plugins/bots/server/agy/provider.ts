@@ -11,6 +11,7 @@
  * The model list is agy's own (`agy models`), read when the app asks for it: the app's model and thinking pickers
  * need no build of their own.
  */
+import { searchBotHistory } from "../cc/history-search";
 import { join, resolve } from "node:path";
 import {
   negotiateProviderCapabilities,
@@ -44,6 +45,7 @@ const CAPABILITIES = [
   "session.configure",
   "session.list",
   "session.revert.conversation",
+  "session.search",
   "permission",
 ] as const;
 
@@ -610,6 +612,15 @@ function connection(deps: AgyProviderDeps & { models: (env: Env) => Promise<AgyM
       }
       case "sessions":
         emit({ type: "sessions", requestId: input.requestId, sessions: listCcSessions(input, deps.botsRoot, deps.optchatHome, deps.host.engines.keys(), "antigravity") });
+        return;
+      case "session.search":
+        // The app's chat search: the bot's whole log, read only (history-search.ts).
+        try {
+          const messages = await searchBotHistory({ ...input, botsRoot: deps.botsRoot, optchatHome: deps.optchatHome });
+          emit({ type: "session.search", requestId: input.requestId, messages });
+        } catch (error) {
+          emit({ type: "request.failed", requestId: input.requestId, error: { message: (error as Error).message } });
+        }
         return;
       case "session.revert": {
         const s = sessions.get(input.sessionId)!;

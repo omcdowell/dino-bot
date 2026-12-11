@@ -6,7 +6,7 @@
 // failure.
 //
 // node test/ios-sim/run-layer.mjs --tree <paseo dir> --udid <sim> --app-id <bundle id> --scheme <scheme>
-//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat]
+//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat,usage-sheet-keyboard,home-sheets,chat-search-history]
 //   [--port 6797] [--maestro <maestro binary>]
 import { mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
@@ -19,7 +19,8 @@ import { createSimulatorDriver, simClock, chatUrl } from "./lib/simulator-driver
 import { compareScreens, DEFAULTS } from "./lib/compare.mjs";
 import { checkText } from "./lib/text-check.mjs";
 import { CHECKS } from "./checks.mjs";
-import { seedGroupChat, groupUrl } from "./fixtures/group-chat.mjs";
+import { seedGroupChat, groupUrl, homeUrl } from "./fixtures/group-chat.mjs";
+import { seedChatSearch, botsHomeUrl } from "./fixtures/chat-search.mjs";
 import j2 from "../lab/journeys/j2-send.mjs";
 import j3 from "../lab/journeys/j3-blackout.mjs";
 import j4 from "../lab/journeys/j4-outbox.mjs";
@@ -72,13 +73,19 @@ async function main() {
   // The bots plugin (group chat) runs from the source tree next to paseo/ once its pnpm install is done;
   // its bots, groups and rooms are the fixture's, under the run folder.
   const botsPlugin = resolve(a.tree, "..", "plugins", "bots");
-  const withBots = want("group-chat") && existsSync(join(botsPlugin, "node_modules"));
+  // The chat-search-history check uses the same bots, an OptChat log and an archived chat under the run folder.
+  const withBots = (want("group-chat") || want("home-sheets") || want("chat-search-history")) && existsSync(join(botsPlugin, "node_modules"));
+  const daemonHome = join(workDir, "daemon-home");
+  const botsEnv = withBots ? seedGroupChat(join(workDir, "group-chat")) : {};
+  if (withBots && want("chat-search-history")) {
+    Object.assign(botsEnv, seedChatSearch({ dir: join(workDir, "chat-search"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT }));
+  }
   daemon = await startDaemon({
     tree: resolve(a.tree),
-    home: join(workDir, "daemon-home"),
+    home: daemonHome,
     port: Number(a.port),
     plugins: { "ios-sim-steer-fixture": join(HERE, "fixtures", "steer-order-plugin"), ...(withBots ? { bots: botsPlugin } : {}) },
-    env: withBots ? seedGroupChat(join(workDir, "group-chat")) : {},
+    env: botsEnv,
     log: join(out, "daemon.log"),
   });
   log(`daemon on 127.0.0.1:${daemon.port} (${daemon.serverId})`);
@@ -157,7 +164,10 @@ async function main() {
         maestro,
         snap,
         appId: a["app-id"],
+        daemonHome: daemon.home,
+        botsHomeUrl: withBots ? botsHomeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         groupUrl: withBots ? groupUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
+        homeUrl: withBots ? homeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         chatUrl: (ref) => chatUrl({ scheme: a.scheme, serverId: daemon.serverId, workspaceId: ref.workspaceId, agentId: ref.agentId }),
       });
     } catch (e) {

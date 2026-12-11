@@ -81,32 +81,17 @@ test("add a member: file rewritten, other groups untouched, .bak kept, system li
   }
 });
 
-test("remove a member: its live room session is archived and forgotten, its queue dropped", async () => {
+test("remove a member: its group deliveries are forgotten; a system line; the thread lists the others", async () => {
   const s = setup();
   try {
-    // Scrat gets a room session (first delivery) and then one more message waits in his queue.
     await s.service.post(s.fake.paseo, "alarm-clock", "@scrat one");
-    const agentId = s.sessions.entry("alarm-clock", "scrat")!.agentId;
-    await s.service.post(s.fake.paseo, "alarm-clock", "@scrat two");
-    const queued = (await s.service.thread(s.fake.paseo, "alarm-clock")).members.find((m) => m.botId === "scrat");
-    assert.equal(queued?.queued, 1);
-
+    const dir = join(s.roomsRoot, "alarm-clock");
+    assert.equal(JSON.parse(readFileSync(join(dir, "delivery.json"), "utf8")).deliveries.length, 1);
     const out = await s.set(["wallace", "peggy"], ["wallace"]);
     assert.deepEqual(out.removed, ["scrat"]);
-    assert.deepEqual(s.fake.archived, [agentId]);
-    assert.equal(s.sessions.entry("alarm-clock", "scrat"), null);
-    const router = JSON.parse(readFileSync(join(s.roomsRoot, "alarm-clock", "router.json"), "utf8"));
-    assert.equal(router.queues.scrat, undefined);
+    const delivery = JSON.parse(readFileSync(join(dir, "delivery.json"), "utf8"));
+    assert.deepEqual([delivery.deliveries, delivery.seen], [[], {}]);
     assert.equal((await s.ledger()).at(-1)!.text, "Scrat left the group");
-    // A late turn_ended from the archived agent is not his room's any more: ignored.
-    assert.equal(
-      await s.service.turnEnded(s.fake.paseo, {
-        agent: { id: agentId },
-        outcome: { kind: "completed" },
-        timeline: [{ type: "assistant_message", text: "late" }],
-      }),
-      false,
-    );
     const thread = await s.service.thread(s.fake.paseo, "alarm-clock");
     assert.deepEqual(thread.members.map((m) => m.botId), ["wallace", "peggy"]);
   } finally {
@@ -135,7 +120,7 @@ test("two leads: toggle one on, Sam's message wakes both; a lead can be removed 
     assert.deepEqual(s.file().groups[0].leads, ["wallace", "peggy"]);
     assert.deepEqual((await s.ledger()).map((m) => m.text), ["Peggy is now a lead"]);
     assert.deepEqual((await s.service.post(s.fake.paseo, "alarm-clock", "morning")).to, ["wallace", "peggy"]);
-    assert.deepEqual((await s.service.post(s.fake.paseo, "alarm-clock", "@scrat date?")).to, ["scrat", "wallace", "peggy"]);
+    assert.deepEqual((await s.service.post(s.fake.paseo, "alarm-clock", "@scrat date?")).to, ["scrat"], "a named member only");
     // Leads are written in member order, whatever order the app sent.
     await s.set(["wallace", "scrat", "peggy"], ["peggy", "wallace"]);
     assert.deepEqual(s.file().groups[0].leads, ["wallace", "peggy"]);

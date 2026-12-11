@@ -309,6 +309,55 @@ test("agent handles send permission responses for their agent", async () => {
   await client.close();
 });
 
+test("agent handles force a queued message through the existing queue force RPC", async () => {
+  const { client, ws } = await connectClient();
+
+  const forcePromise = client.agents.ref("agent_sdk").forceQueued("msg-1.wallace");
+  const request = parseSentSessionMessage(ws.sent.at(-1));
+  expect(request).toMatchObject({
+    type: "agent.queue.force.request",
+    agentId: "agent_sdk",
+    messageId: "msg-1.wallace",
+  });
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.force.response",
+      payload: {
+        requestId: request.requestId,
+        agentId: "agent_sdk",
+        messageId: "msg-1.wallace",
+        result: "forced",
+        error: null,
+      },
+    }),
+  );
+  await expect(forcePromise).resolves.toEqual({
+    requestId: request.requestId,
+    agentId: "agent_sdk",
+    messageId: "msg-1.wallace",
+    result: "forced",
+    error: null,
+  });
+
+  const notQueued = client.agents.ref("agent_sdk").forceQueued("gone");
+  const second = parseSentSessionMessage(ws.sent.at(-1));
+  ws.message(
+    sessionMessage({
+      type: "agent.queue.force.response",
+      payload: {
+        requestId: second.requestId,
+        agentId: "agent_sdk",
+        messageId: "gone",
+        result: "not_queued",
+        error: null,
+      },
+    }),
+  );
+  await expect(notQueued).resolves.toMatchObject({ result: "not_queued" });
+
+  await client.close();
+});
+
 test("project actions list registered projects through the existing RPC", async () => {
   const { client, ws } = await connectClient();
 

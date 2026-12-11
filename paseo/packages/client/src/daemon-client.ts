@@ -8,6 +8,12 @@ import {
   type TimelineSubscription,
 } from "./connection/index.js";
 import { CreationClient } from "./creation/index.js";
+import type {
+  ReconnectClientStatus,
+  ReconnectSocketTiming,
+  ReconnectTiming,
+  ReconnectTrigger,
+} from "./reconnect-timing.js";
 import type { CreationSnapshot, WSHelloRejectedMessage } from "@getpaseo/protocol/messages";
 import type { z } from "zod";
 import type { SessionEventSubscription } from "@getpaseo/protocol/messages";
@@ -54,6 +60,7 @@ import type {
   AgentStreamEventPayload,
   AgentMessageCancelResponse,
   DiagnosticsProviderTestResponse,
+  DiagnosticsReconnectTimingsResponse,
   AgentQueueForceResponse,
   SendAgentMessageResponseMessage,
   AgentSnapshotPayload,
@@ -380,6 +387,8 @@ interface RaceCandidate {
   buffered: unknown[];
   cleanup: Array<() => void>;
   timer: ReturnType<typeof setTimeout> | null;
+  /** Reconnect timing for this socket (null when nothing records). */
+  timing: ReconnectSocketTiming | null;
 }
 
 function extractCorrelatedResponseIdentity(input: unknown): CorrelatedResponseIdentity | null {
@@ -1593,6 +1602,41 @@ function isBatchFrame(value: unknown): value is { type: "batch"; m: unknown[] } 
   );
 }
 
+/**
+ * Reconnect timing: note when the raw socket opens (before the E2EE handshake). The listener is
+ * added first, before any consumer's, and only when something records.
+ */
+/** Reconnect timing: the client's status as the recorder sees it. */
+function timingStatusOf(status: ConnectionState["status"]): ReconnectClientStatus {
+  if (status === "connected") return "connected";
+  if (status === "connecting") return "connecting";
+  return "other";
+}
+
+/**
+ * Reconnect timing: whether a session message is the first real data after hello. Status frames,
+ * ping answers and the timing upload's own answer are not.
+ */
+function countsAsSessionData(type: SessionOutboundMessage["type"]): boolean {
+  return type !== "status" && type !== "pong" && type !== "diagnostics.reconnect_timings.response";
+}
+
+function tapSocketOpen(
+  factory: DaemonTransportFactory,
+  timing: ReconnectSocketTiming | null,
+): DaemonTransportFactory {
+  if (!timing) return factory;
+  return (options) => {
+    const transport = factory(options);
+    try {
+      transport.onOpen(() => timing.wsOpen());
+    } catch {
+      // Measurement never breaks the connection.
+    }
+    return transport;
+  };
+}
+
 export class DaemonClient {
   private readonly providerSnapshotUpdates = new ProviderSnapshotUpdates({
     active: (message) => this.owned.owns(message),
@@ -1704,6 +1748,8 @@ export class DaemonClient {
   private uplinkDrainDeadline = 0;
   private lastLargeFrameSentAt = 0;
   private consecutiveLivenessFailures = 0;
+  /** Reconnect timing (measurement only): see setReconnectTiming. */
+  private timing: ReconnectTiming | null = null;
 
   constructor(private config: DaemonClientConfig) {
     this.logger = config.logger ?? consoleLogger;
@@ -1771,6 +1817,7 @@ export class DaemonClient {
     }
 
     this.shouldReconnect = true;
+    this.timing?.connectCalled();
     this.connectPromise = new Promise((resolve, reject) => {
       this.connectResolve = resolve;
       this.connectReject = reject;
@@ -1813,7 +1860,8 @@ export class DaemonClient {
       // Reconnect can overlap with browser close/error delivery ordering.
       // Always dispose previous transport before constructing the next one.
       this.disposeTransport();
-      const { transport, isDirectE2ee } = adopted ?? this.buildAttemptTransport(selected);
+      const { transport, isDirectE2ee, timing } = adopted ?? this.buildAttemptTransport(selected);
+      this.timing?.attemptStarted(timing);
       this.transport = transport;
       this.frameDecompressor = new JsonFrameDecompressor();
       this.checkedDecoder = new CheckedJsonFrameDecoder();
@@ -1863,6 +1911,7 @@ export class DaemonClient {
         if (transportOpened || this.transport !== transport) return;
         transportOpened = true;
         this.transportOpenedValue = true;
+        timing?.opened();
         // This attempt opened before a second socket racing it: that one is not needed.
         this.cancelConnectionRace("attempt_opened_first");
         this.clearFastRetryOpenTimeout();
@@ -1987,13 +2036,21 @@ export class DaemonClient {
   }
 
   /** One attempt's socket to the daemon: upgrade, credentials on the upgrade, E2EE. No listeners. */
-  private buildAttemptTransport(selected: SelectedConnectionAuth): {
+  private buildAttemptTransport(
+    selected: SelectedConnectionAuth,
+    race = false,
+  ): {
     transport: DaemonTransport;
     isDirectE2ee: boolean;
+    timing: ReconnectSocketTiming | null;
   } {
+    const timing = this.timing?.socket(race) ?? null;
     const baseTransportFactory =
       this.config.transportFactory ??
-      createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory);
+      tapSocketOpen(
+        createWebSocketTransportFactory(this.config.webSocketFactory ?? defaultWebSocketFactory),
+        timing,
+      );
     const isRelayTransport = isRelayClientWebSocketUrl(this.config.url);
     this.assertEncryptedRelayAuth(selected.helloAuth, isRelayTransport);
     // A direct socket with a pinned daemon key runs the same encrypted channel as the relay.
@@ -2036,7 +2093,7 @@ export class DaemonClient {
       headers: selected.headers,
       ...(selected.protocols ? { protocols: selected.protocols } : {}),
     });
-    return { transport, isDirectE2ee };
+    return { transport, isDirectE2ee, timing };
   }
 
   /** Direct E2EE has no legacy peers to stay compatible with: protected (replay-safe) only. */
@@ -2074,6 +2131,7 @@ export class DaemonClient {
       return;
     }
     this.shouldReconnect = false;
+    this.timing?.closed();
     this.connectPromise = null;
     this.connectResolve = null;
     this.connectReject = null;
@@ -2104,9 +2162,16 @@ export class DaemonClient {
     );
   }
 
-  ensureConnected(options?: { verify?: boolean }): void {
+  /**
+   * `trigger` names what prompted the call (app to the front, network change) for reconnect
+   * timing only; it changes nothing here.
+   */
+  ensureConnected(options?: { verify?: boolean; trigger?: ReconnectTrigger }): void {
     if (this.connectionState.status === "disposed") {
       return;
+    }
+    if (options?.trigger) {
+      this.timing?.trigger(options.trigger, timingStatusOf(this.connectionState.status));
     }
     if (!this.shouldReconnect) {
       this.shouldReconnect = true;
@@ -2141,7 +2206,10 @@ export class DaemonClient {
     })
       .then(() => {
         // Answered both ways: a second socket racing this one is not needed.
-        if (this.transport === transport) this.raceOldAnswered();
+        if (this.transport === transport) {
+          this.raceOldAnswered();
+          this.timing?.verified();
+        }
         return undefined;
       })
       .catch((error: unknown) => {
@@ -4480,6 +4548,28 @@ export class DaemonClient {
       requestId,
       message,
       responseType: "diagnostics.provider_test.response",
+      timeout: 30_000,
+      options: { skipQueue: true },
+    });
+  }
+
+  /**
+   * Sends finished reconnect timing records to the daemon (reconnectTimings), which appends them
+   * to its JSONL file. Records are opaque objects with an `id`; at most 500 per call.
+   */
+  async uploadReconnectTimings(
+    records: ReadonlyArray<{ id: string }>,
+  ): Promise<DiagnosticsReconnectTimingsResponse["payload"]> {
+    const requestId = this.createRequestId();
+    const message = SessionInboundMessageSchema.parse({
+      type: "diagnostics.reconnect_timings.request",
+      requestId,
+      records,
+    });
+    return this.sendCorrelatedRequest({
+      requestId,
+      message,
+      responseType: "diagnostics.reconnect_timings.response",
       timeout: 30_000,
       options: { skipQueue: true },
     });
@@ -7762,9 +7852,9 @@ export class DaemonClient {
 
   private openRaceCandidate(transport: DaemonTransport, selected: SelectedConnectionAuth): void {
     if (this.raceCandidate || !this.raceTargetLive(transport)) return;
-    let built: { transport: DaemonTransport; isDirectE2ee: boolean };
+    let built: ReturnType<DaemonClient["buildAttemptTransport"]>;
     try {
-      built = this.buildAttemptTransport(selected);
+      built = this.buildAttemptTransport(selected, true);
     } catch {
       return;
     }
@@ -7777,9 +7867,11 @@ export class DaemonClient {
       buffered: [],
       cleanup: [],
       timer: null,
+      timing: built.timing,
     };
     this.raceCandidate = candidate;
     this.raceStats.started += 1;
+    if (built.timing) this.timing?.raceStarted(built.timing);
     const dropped = (outcome: string) => {
       if (this.raceCandidate !== candidate) return;
       this.cancelConnectionRace(outcome);
@@ -7788,6 +7880,7 @@ export class DaemonClient {
       built.transport.onOpen(() => {
         if (this.raceCandidate !== candidate || candidate.opened) return;
         candidate.opened = true;
+        candidate.timing?.opened();
         if (candidate.timer) clearTimeout(candidate.timer);
         candidate.timer = null;
         this.raceCandidateOpened(candidate);
@@ -7883,6 +7976,7 @@ export class DaemonClient {
     if (!candidate) return;
     this.raceCandidate = null;
     this.releaseRaceCandidate(candidate);
+    if (candidate.timing) this.timing?.raceDropped(candidate.timing, outcome);
     if (outcome === "old_answered" || outcome === "attempt_opened_first") {
       this.raceStats.oldWon += 1;
     } else {
@@ -8405,6 +8499,31 @@ export class DaemonClient {
     }
   }
 
+  /**
+   * Record the timing of every reconnect of this client (measurement only: the recorder is told
+   * what happens and never changes it). null stops recording.
+   */
+  /** Reconnect timing: the socket was declared dead or an attempt failed (before the status changes). */
+  private noteDropped(event: string | undefined, reason: string | undefined): void {
+    const wasConnected = this.connectionState.status === "connected";
+    this.timing?.dropped(event ?? "TRANSPORT_CLOSE", reason ?? null, wasConnected);
+  }
+
+  /** Reconnect timing: a session message arrived. */
+  private noteSessionMessage(type: SessionOutboundMessage["type"]): void {
+    if (countsAsSessionData(type)) this.timing?.dataReceived();
+  }
+
+  /** Reconnect timing: reconnecting was turned off with a reconnect still wanted. */
+  private noteReconnectOff(reason: string | undefined): void {
+    if (this.shouldReconnect) this.timing?.failed(reason ?? null);
+  }
+
+  setReconnectTiming(timing: ReconnectTiming | null): void {
+    this.timing = timing;
+    timing?.setE2ee(this.config.e2ee?.enabled === true);
+  }
+
   setReconnectEnabled(enabled: boolean): void {
     this.config = { ...this.config, reconnect: { ...this.config.reconnect, enabled } };
     if (!enabled && this.reconnectTimeout) {
@@ -8446,10 +8565,12 @@ export class DaemonClient {
       this.rejectConnect(new Error(reason ?? "Daemon client is disposed"));
       return;
     }
+    this.noteDropped(input?.event, reason);
     this.emitDisconnectedStateForReconnect(reason, input);
     // The socket died while a second one was racing it: that one is the next attempt, now.
     if (this.raceCandidate) this.immediateReconnect = true;
     if (!this.shouldReconnect || this.config.reconnect?.enabled === false) {
+      this.noteReconnectOff(reason);
       this.cancelConnectionRace("reconnect_disabled");
       this.rejectConnect(
         this.authFailureReasonValue
@@ -8481,6 +8602,7 @@ export class DaemonClient {
 
   private armReconnectTimer(): void {
     const delay = this.nextReconnectDelayMs();
+    this.timing?.backoffArmed();
     this.reconnectTimeout = setTimeout(() => {
       this.reconnectTimeout = null;
       if (!this.shouldReconnect) {
@@ -8596,6 +8718,7 @@ export class DaemonClient {
       this.config.providerSnapshots !== "wire",
     );
 
+    this.noteSessionMessage(consumerMessage.type);
     if (consumerMessage.type === "status") {
       const serverInfo = parseServerInfoStatusPayload(consumerMessage.payload);
       if (serverInfo) {
@@ -8609,6 +8732,7 @@ export class DaemonClient {
           this.fastRetryUntil = 0;
           this.immediateReconnect = false;
           this.updateConnectionState({ status: "connected" }, { event: "HELLO_SERVER_INFO" });
+          this.timing?.helloDone();
           this.startLivenessHeartbeat();
           this.owned.restore(serverInfo, {
             ...DEFAULT_CLIENT_CAPABILITIES,

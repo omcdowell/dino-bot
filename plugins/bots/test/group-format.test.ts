@@ -11,7 +11,6 @@ import {
   leadToggleBlocked,
   groupSubtitle,
   avatarStack,
-  assignTargets,
   composerHint,
   composerPost,
   sendButton,
@@ -23,7 +22,9 @@ import {
   memberStatus,
   mentionSpans,
   pickerRows,
+  queuedFor,
   quietLine,
+  readNoReply,
   segmentsText,
   splitPreview,
   threadItems,
@@ -93,18 +94,18 @@ test("mentionTokens: same token rules as the router", () => {
 
 test("composer hint: no name goes to the lead", () => {
   assert.equal(segmentsText(composerHint("", group, names)), "To Wallace (lead) · @name or @all for others");
-  assert.equal(segmentsText(composerHint("did it fire?", group, names)), "To Wallace (lead) · add @name to wake others");
-  assert.equal(segmentsText(composerHint("@", group, names, { picking: true })), "To Wallace (lead) · pick who to wake");
+  assert.equal(segmentsText(composerHint("did it fire?", group, names)), "To Wallace (lead) · add @name to send to others");
+  assert.equal(segmentsText(composerHint("@", group, names, { picking: true })), "To Wallace (lead) · pick who to send to");
   assert.deepEqual(composerHint("", group, names)[1], { text: "Wallace", strong: true });
 });
 
-test("composer hint: named, task, several, all", () => {
-  assert.equal(segmentsText(composerHint("@scrat also log it", group, names)), "To Scrat + Wallace (lead) · Assign or task: sends it to their main chat");
-  assert.equal(segmentsText(composerHint("@scrat task: log it", group, names)), "To Scrat + Wallace (lead) · task goes to Scrat's main chat");
+test("composer hint: @name goes to the named members only (no lead added, no task or Assign wording); @all to everyone", () => {
+  assert.equal(segmentsText(composerHint("@scrat also log it", group, names)), "To Scrat");
   assert.equal(segmentsText(composerHint("@peggy @wallace hi", group, names)), "To Wallace, Peggy Olson");
   assert.equal(segmentsText(composerHint("@all anything else?", group, names)), "To everyone (3)");
-  assert.equal(segmentsText(composerHint("@Peggy hi", group, names)), "To Peggy Olson + Wallace (lead) · Assign or task: sends it to their main chat");
-  assert.equal(segmentsText(composerHint("@wallace hi", group, names)), "To Wallace · Assign or task: sends it to their main chat");
+  assert.equal(segmentsText(composerHint("@Peggy hi", group, names)), "To Peggy Olson");
+  assert.equal(segmentsText(composerHint("@wallace hi", group, names)), "To Wallace");
+  for (const text of ["@scrat task: log it", "@scrat hi", "", "x"]) assert.doesNotMatch(segmentsText(composerHint(text, group, names)), /task|Assign|main chat/);
   assert.equal(segmentsText(composerHint("@flint hi", group, names)), "To Wallace (lead) · Flint not in this group");
 });
 
@@ -113,8 +114,8 @@ test("composer hint: named, task, several, all", () => {
 test("delivery line comes from the router's to", () => {
   assert.equal(deliveryLine(msg("user", "alarm didn't go off", { to: ["wallace"] }), group, names), "Wallace (lead)");
   assert.equal(deliveryLine(msg("user", "@wallace hi", { to: ["wallace"] }), group, names), "Wallace");
-  assert.equal(deliveryLine(msg("user", "@scrat hi", { to: ["scrat", "wallace"] }), group, names), "Scrat + Wallace (lead)");
-  // Lines written before multi-lead (a named bot only) still read right.
+  // Older lines (the lead woken with a named member) list everyone the router sent it to.
+  assert.equal(deliveryLine(msg("user", "@scrat hi", { to: ["scrat", "wallace"] }), group, names), "Wallace, Scrat");
   assert.equal(deliveryLine(msg("user", "@scrat hi", { to: ["scrat"] }), group, names), "Scrat");
   assert.equal(deliveryLine(msg("user", "@all hi", { to: ["peggy", "wallace", "scrat"] }), group, names), "Wallace, Scrat, Peggy Olson");
   assert.equal(deliveryLine(msg("user", "hi", { to: [] }), group, names), "Nobody");
@@ -239,38 +240,56 @@ test("thread: system lines and refusals", () => {
 
 // ---------- members ----------
 
-test("member status text", () => {
+test("member status text: idle · working · queued n · read, no reply (and the old states for older servers)", () => {
   assert.equal(memberStatus(undefined), "Idle");
   assert.equal(memberStatus(idle("x")), "Idle");
-  assert.equal(memberStatus({ botId: "x", state: "room", queued: 0 }), "Replying in the room");
-  assert.equal(memberStatus({ botId: "x", state: "main-busy", queued: 0 }), "Working in main chat");
-  assert.equal(memberStatus({ botId: "x", state: "queued", queued: 2 }), "Working in main chat · 2 waiting");
+  assert.equal(memberStatus({ botId: "x", state: "main-busy", queued: 0, status: "working" }), "Working");
+  assert.equal(memberStatus({ botId: "x", state: "queued", queued: 2, status: "queued" }), "Queued 2");
+  assert.equal(memberStatus({ botId: "x", state: "idle", queued: 0, status: "read" }), "Read, no reply");
+  // A server before S2 sends only `state`.
+  assert.equal(memberStatus({ botId: "x", state: "main-busy", queued: 0 }), "Working");
+  assert.equal(memberStatus({ botId: "x", state: "room", queued: 0 }), "Working");
+  assert.equal(memberStatus({ botId: "x", state: "queued", queued: 1 }), "Queued 1");
 });
 
-test("typing line: only woken bots", () => {
-  assert.equal(typingLine([idle("wallace"), { botId: "scrat", state: "main-busy", queued: 0 }], group, names), null);
+test("working line: working and queued members; nobody, no line", () => {
+  assert.equal(typingLine([idle("wallace"), { botId: "scrat", state: "idle", queued: 0, status: "read" }], group, names), null);
   const line = typingLine(
     [
-      { botId: "scrat", state: "queued", queued: 1 },
-      { botId: "wallace", state: "room", queued: 0 },
+      { botId: "scrat", state: "queued", queued: 1, status: "queued" },
+      { botId: "wallace", state: "main-busy", queued: 0, status: "working" },
       idle("peggy"),
     ],
     group,
     names,
   )!;
   assert.equal(line.first, "wallace");
-  assert.equal(segmentsText(line.segments), "Wallace is typing · Scrat working in main chat");
+  assert.equal(segmentsText(line.segments), "Wallace working · Scrat: 1 queued");
   assert.deepEqual(line.segments[0], { text: "Wallace", strong: true });
-  const two = typingLine([{ botId: "peggy", state: "room", queued: 0 }, { botId: "wallace", state: "room", queued: 0 }], group, names)!;
-  assert.equal(segmentsText(two.segments), "Wallace, Peggy Olson are typing");
+  const two = typingLine([{ botId: "peggy", state: "main-busy", queued: 0, status: "working" }, { botId: "wallace", state: "main-busy", queued: 0, status: "working" }], group, names)!;
+  assert.equal(segmentsText(two.segments), "Wallace, Peggy Olson working");
 });
 
-test("quiet line after the quiet period, never while someone is woken", () => {
+test("queued for Wallace (#1) under the owner's message, and read by …, no reply", () => {
+  const members: RoomMemberState[] = [
+    { botId: "peggy", state: "queued", queued: 2, status: "queued", pending: ["m0", "m1"], read: [] },
+    { botId: "wallace", state: "queued", queued: 1, status: "queued", pending: ["m1"], read: [] },
+    { botId: "scrat", state: "idle", queued: 0, status: "read", pending: [], read: ["m1", "m0"] },
+  ];
+  assert.deepEqual(queuedFor("m1", members, group, names), { line: "queued for Wallace (#1), Peggy Olson (#2)", bots: ["wallace", "peggy"] });
+  assert.deepEqual(queuedFor("m0", members, group, names), { line: "queued for Peggy Olson (#1)", bots: ["peggy"] });
+  assert.equal(queuedFor("m9", members, group, names), null);
+  assert.equal(queuedFor("m1", [idle("wallace")], group, names), null, "older servers send no pending");
+  assert.equal(readNoReply("m1", members, group, names), "read by Scrat, no reply");
+  assert.equal(readNoReply("m9", members, group, names), null);
+});
+
+test("quiet line after the quiet period, never while someone is working or queued", () => {
   const messages = [msg("wallace", "done", { ts: "2026-10-13T07:15:00Z" })];
   const at = new Date("2026-10-13T07:15:00Z").getTime();
   assert.equal(quietLine(messages, [], at + 60_000), null);
-  assert.match(quietLine(messages, [idle("wallace")], at + 16 * 60_000)!, /^Quiet since \d\d:\d\d · room sessions have closed$/);
-  assert.equal(quietLine(messages, [{ botId: "wallace", state: "room", queued: 0 }], at + 16 * 60_000), null);
+  assert.match(quietLine(messages, [idle("wallace")], at + 16 * 60_000)!, /^Quiet since \d\d:\d\d$/);
+  assert.equal(quietLine(messages, [{ botId: "wallace", state: "main-busy", queued: 0, status: "working" }], at + 16 * 60_000), null);
   assert.equal(quietLine([], [], at), null);
 });
 
@@ -291,7 +310,7 @@ test("picker rows: lead first, filter, @all last", () => {
   const all = pickerRows("", group, names, states);
   assert.deepEqual(all.map((r) => r.id), ["wallace", "scrat", "peggy", "all"]);
   assert.deepEqual(all[0], { kind: "member", id: "wallace", name: "Wallace", lead: true, status: "Idle", busy: false });
-  assert.equal(all[1]!.kind === "member" && all[1]!.status, "Working in main chat");
+  assert.equal(all[1]!.kind === "member" && all[1]!.status, "Working");
   assert.deepEqual(pickerRows("sc", group, names, states).map((r) => r.id), ["scrat"]);
   assert.deepEqual(pickerRows("ol", group, names, states).map((r) => r.id), ["peggy"]);
   assert.deepEqual(pickerRows("ev", group, names, states).map((r) => r.id), ["all"]);
@@ -358,24 +377,10 @@ test("members edit: add, remove, toggle lead, and the limits", () => {
   assert.deepEqual(addableBots(g, bots).map((b) => b.id), ["flint", "the-fat-controller"]);
 });
 
-test("Assign toggle: shown only when the draft @names a member; the hint and the post follow it", () => {
-  assert.deepEqual(assignTargets("no names here", group, names), []);
-  assert.deepEqual(assignTargets("@all hi", group, names), [], "@all alone: no toggle");
-  assert.deepEqual(assignTargets("@flint hi", group, names), [], "non-member: no toggle");
-  assert.deepEqual(assignTargets("@Peggy and @wallace", group, names), ["wallace", "peggy"], "group order");
-  assert.deepEqual(assignTargets("@all and @scrat", group, names), ["scrat"]);
-
-  assert.equal(segmentsText(composerHint("@peggy draft it", group, names, { assign: true })), "To Peggy Olson + Wallace (lead) · task goes to their main chat");
-  assert.equal(segmentsText(composerHint("@peggy @scrat go", group, names, { assign: true })), "To Scrat, Peggy Olson + Wallace (lead) · task goes to their main chat");
-  assert.equal(segmentsText(composerHint("hello", group, names, { assign: true })), "To Wallace (lead) · add @name to wake others", "no target: toggle ignored");
-
-  // Send path: assign only when on and shown; text trimmed; empty draft sends nothing.
-  assert.deepEqual(composerPost("  @peggy draft the copy  ", true, group, names), { text: "@peggy draft the copy", assign: true });
-  assert.deepEqual(composerPost("@peggy draft the copy", false, group, names), { text: "@peggy draft the copy", assign: false });
-  assert.deepEqual(composerPost("draft the copy", true, group, names), { text: "draft the copy", assign: false }, "toggle on but hidden");
-  assert.deepEqual(composerPost("@all review", true, group, names), { text: "@all review", assign: false });
-  assert.deepEqual(composerPost("@peggy task: draft", false, group, names), { text: "@peggy task: draft", assign: false }, "task: still works server-side");
-  assert.equal(composerPost("   ", true, group, names), null);
+test("composerPost: the trimmed draft; nothing for a blank one (no Assign)", () => {
+  assert.deepEqual(composerPost("  @peggy draft the copy  "), { text: "@peggy draft the copy" });
+  assert.deepEqual(composerPost("@peggy task: draft"), { text: "@peggy task: draft" });
+  assert.equal(composerPost("   "), null);
 });
 
 test("newestScrollOffset: iOS header inset keeps a short thread's first line below header D", () => {
@@ -394,11 +399,11 @@ test("newestScrollOffset: iOS header inset keeps a short thread's first line bel
 
 test("multi-lead: hint, delivery line, subtitle and picker list every lead", () => {
   assert.equal(segmentsText(composerHint("", group2, names)), "To Wallace, Peggy Olson (leads) · @name or @all for others");
-  assert.equal(segmentsText(composerHint("@scrat date?", group2, names)), "To Scrat + Wallace, Peggy Olson (leads) · Assign or task: sends it to their main chat");
-  assert.equal(segmentsText(composerHint("@peggy copy?", group2, names)), "To Peggy Olson + Wallace (lead) · Assign or task: sends it to their main chat");
-  assert.equal(segmentsText(composerHint("@scrat go", group2, names, { assign: true })), "To Scrat + Wallace, Peggy Olson (leads) · task goes to their main chat");
+  assert.equal(segmentsText(composerHint("@scrat date?", group2, names)), "To Scrat");
+  assert.equal(segmentsText(composerHint("@peggy copy?", group2, names)), "To Peggy Olson");
   assert.equal(deliveryLine(msg("user", "launch?", { to: ["wallace", "peggy"] }), group2, names), "Wallace, Peggy Olson (leads)");
-  assert.equal(deliveryLine(msg("user", "@scrat date?", { to: ["scrat", "wallace", "peggy"] }), group2, names), "Scrat + Wallace, Peggy Olson (leads)");
+  assert.equal(deliveryLine(msg("user", "@scrat date?", { to: ["scrat"] }), group2, names), "Scrat");
+  assert.equal(deliveryLine(msg("user", "@peggy copy?", { to: ["peggy"] }), group2, names), "Peggy Olson", "a named lead is not labelled a lead");
   assert.equal(groupSubtitle(group, names), "3 bots · lead Wallace");
   assert.equal(groupSubtitle(group2, names), "3 bots · leads Wallace, Peggy Olson");
   const rows = pickerRows("", group2, names, []);

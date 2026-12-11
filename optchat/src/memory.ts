@@ -115,14 +115,22 @@ export const ROOM_BLOCK = /^\[room ([a-z0-9][a-z0-9-]{0,40}) block ([A-Za-z0-9][
  */
 export const ROOM_LEAD_TASK = /^\[room [a-z0-9][a-z0-9-]{0,40} task from ([a-z0-9][a-z0-9_-]{0,63}) msg [^\]\n]*\]/;
 /**
- * A user message headed by a bot-dm envelope came from another bot: tag it dm:<from>, never user; so does a task
- * a lead bot assigned from a room. A room block is group chat talk: tag it room:<group>, never user, even for
+ * A group message the paseo-bots plugin delivers to a bot's main chat (GD1 S2):
+ * `[room <group> msg <id> from <sender> to <bot> hop=<n> re=<id|->]`. From the user it is their own message (`user`);
+ * from a bot it is a request from that bot, filed like a DM from it.
+ */
+export const ROOM_MSG = /^\[room [a-z0-9][a-z0-9-]{0,40} msg [A-Za-z0-9_-]{4,} from ([a-z0-9][a-z0-9_-]{0,63}) to [a-z0-9][a-z0-9_-]{0,63} [^\]\n]*\]/;
+/**
+ * A user message headed by a bot-dm envelope came from another bot: tag it dm:<from>, never user; so does a group
+ * message from a bot, and a task a lead bot assigned from a room. A room block is group chat talk: tag it room:<group>, never user, even for
  * the user's lines in it.
  */
 export const tag = ({ kind, text }: { kind: Kind; text: string }) => {
   if (kind !== 'user') return kind;
   const dm = DM.exec(text);
   if (dm) return `dm:${dm[1]}`;
+  const msg = ROOM_MSG.exec(text);
+  if (msg) return isUser(msg[1]) ? 'user' : `dm:${msg[1]}`;
   const lead = ROOM_LEAD_TASK.exec(text);
   if (lead && !isUser(lead[1])) return `dm:${lead[1]}`;
   const room = ROOM_BLOCK.exec(text);
