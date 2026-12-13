@@ -1,6 +1,6 @@
 import { defineRpc } from "@getpaseo/plugin";
 import { z } from "zod";
-import { BOT_ID_RE, GROUP_ID_RE, GROUP_MAX_MEMBERS } from "./rooms/schema";
+import { BOT_ID_RE, GROUP_DESCRIPTION_MAX, GROUP_ID_RE, GROUP_MAX_MEMBERS } from "./rooms/schema";
 import { AGENTS_MD_MAX, HomeStateSchema, ItemKeySchema, NAME_MAX } from "./manage";
 import { TEMPLATE_IDS } from "./templates";
 import { AvatarJsonSchema } from "./avatar/schema";
@@ -120,13 +120,16 @@ export const roomsCreateRpc = defineRpc({
     name: NameSchema,
     members: z.array(BotIdSchema).min(1).max(GROUP_MAX_MEMBERS + 1),
     leads: z.array(BotIdSchema).max(GROUP_MAX_MEMBERS + 1),
+    /** What the group is for; a bot's first message from the group carries it. */
+    description: z.string().max(GROUP_DESCRIPTION_MAX).optional(),
   }),
   output: z.object({ groupId: z.string() }),
 });
 
 export const roomsRenameRpc = defineRpc({
   name: "rooms.rename",
-  input: z.object({ groupId: z.string().regex(GROUP_ID_RE, "not a group id"), name: NameSchema }),
+  /** `description`: set it too ("" removes it); left out, it stays as it is. */
+  input: z.object({ groupId: z.string().regex(GROUP_ID_RE, "not a group id"), name: NameSchema, description: z.string().max(GROUP_DESCRIPTION_MAX).optional() }),
   output: z.object({ ok: z.literal(true) }),
 });
 

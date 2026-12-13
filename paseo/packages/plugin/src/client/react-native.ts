@@ -87,8 +87,13 @@ export interface PluginDictationOptions {
    * finishes it and calls `onTranscript` on the next mount with the same key. Default "default".
    */
   key?: string;
-  /** Called once per confirmed recording with the transcribed text. */
-  onTranscript(text: string): void;
+  /**
+   * Called once per confirmed recording with the transcribed text. `meta.send` is true when that
+   * recording was stopped with `confirm({ send: true })`: send the draft it lands in. Each
+   * recording carries its own choice (a second confirm never changes the first one's). Text that
+   * lands after a remount or a retry has `send: false`. Apps before this field pass no `meta`.
+   */
+  onTranscript(text: string, meta?: { send: boolean }): void;
   /** Defaults to an error toast. */
   onError?(error: Error): void;
 }
@@ -108,8 +113,11 @@ export interface PluginDictation {
   error: string | null;
   start(): Promise<void>;
   cancel(): Promise<void>;
-  /** Stop recording and transcribe; the text arrives through `onTranscript`. */
-  confirm(): Promise<void>;
+  /**
+   * Stop recording and transcribe; the text arrives through `onTranscript`. `send: true`: "insert
+   * and send", reported back as `meta.send` with this recording's text.
+   */
+  confirm(options?: { send?: boolean }): Promise<void>;
   retry(): Promise<void>;
   discard(): void;
 }
@@ -129,6 +137,12 @@ export interface DictationOverlayProps {
   onAcceptAndSend(): void;
   onRetry?(): void;
   onDiscard?(): void;
+  /**
+   * Shown as a mic next to the spinner while the stopped recording is transcribed: a new
+   * recording may start at once (call `start()`), and the earlier text still lands, in order.
+   * Without it the bar shows only the spinner until the text arrives.
+   */
+  onStartAgain?(): void;
 }
 
 /**

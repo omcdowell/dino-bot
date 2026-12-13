@@ -1,0 +1,12 @@
+# Dismiss the Command Center search sheet (and its keyboard) so later checks see the screen underneath.
+appId: ${APP_ID}
+---
+- swipe:
+    start: "50%,12%"
+    end: "50%,88%"
+    duration: 300
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    notVisible:
+      id: "command-center-input"
+    timeout: 10000

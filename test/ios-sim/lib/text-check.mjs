@@ -93,7 +93,8 @@ export function checkText({ hierarchy, ocr, allow }) {
 
   for (const line of ocr?.lines ?? []) {
     if (line.confidence < 0.5) continue;
-    const raw = line.text.trim();
+    // A status dot after the text (unread, online) is read into the same line: "mocku... •".
+    const raw = line.text.trim().replace(/\s+[•·●]$/u, "");
     const t = norm(raw);
     if (t.length < 4) continue;
     const lb = { x1: line.box.x, y1: line.box.y, x2: line.box.x + line.box.w, y2: line.box.y + line.box.h };

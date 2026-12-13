@@ -1,6 +1,6 @@
 import { readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { BOT_ID_RE, GROUP_ID_RE, GROUP_MAX_MEMBERS, GROUP_MIN_MEMBERS, GroupSchema, leadsOf, type Group } from "../../shared/rooms/schema";
+import { BOT_ID_RE, GROUP_DESCRIPTION_MAX, GROUP_ID_RE, GROUP_MAX_MEMBERS, GROUP_MIN_MEMBERS, GroupSchema, leadsOf, type Group } from "../../shared/rooms/schema";
 
 /** §3.1: `<bots root>/.groups.json`, written by Emmet at deploy. */
 export const GROUPS_FILE = ".groups.json";
@@ -63,7 +63,12 @@ export function validateGroups(raw: unknown, root: string): GroupsRead {
       errors.push(`${where}: not bots under ${root}: ${missing.join(", ")}`);
       continue;
     }
-    const parsed = GroupSchema.safeParse({ id: g.id, name: g.name.trim(), members, leads: leadsOf(g) });
+    if (g.description !== undefined && typeof g.description !== "string") {
+      errors.push(`${where}: description must be text`);
+      continue;
+    }
+    const description = typeof g.description === "string" ? g.description.trim() : "";
+    const parsed = GroupSchema.safeParse({ id: g.id, name: g.name.trim(), members, leads: leadsOf(g), ...(description ? { description } : {}) });
     if (!parsed.success) {
       errors.push(`${where}: ${parsed.error.issues.map((i) => i.message).join("; ")}`);
       continue;
@@ -175,7 +180,11 @@ export class GroupsFile {
  * Build 31 (bot management): new groups and renames from the phone home. Same file rules as
  * `setMembers`: validated, `.bak` copy of the old file, temp file + rename, synchronous.
  */
-export function createGroup(file: GroupsFile, root: string, input: { id: string; name: string; members: string[]; leads: string[] }): Group {
+export function createGroup(
+  file: GroupsFile,
+  root: string,
+  input: { id: string; name: string; members: string[]; leads: string[]; description?: string },
+): Group {
   const path = file.filePath;
   let raw: { v?: unknown; groups?: unknown } = { v: 1, groups: [] };
   let text: string | null = null;
@@ -201,7 +210,8 @@ export function createGroup(file: GroupsFile, root: string, input: { id: string;
   for (let n = 2; taken.has(id); n++) id = `${input.id.slice(0, 37)}-${n}`;
   const problem = membersProblem(input.members, input.leads, root);
   if (problem) throw new GroupEditError(problem);
-  const entry = { id, name, members: [...input.members], leads: input.members.filter((m) => input.leads.includes(m)) };
+  const description = input.description?.trim();
+  const entry = { id, name, members: [...input.members], leads: input.members.filter((m) => input.leads.includes(m)), ...(description ? { description } : {}) };
   const checked = validateGroups({ v: 1, groups: [entry] }, root);
   if (checked.errors.length || !checked.groups[0]) throw new GroupEditError(checked.errors.join("; ") || "Invalid group");
   writeGroups(path, text, { ...raw, v: 1, groups: [...groups, entry] });
@@ -209,7 +219,8 @@ export function createGroup(file: GroupsFile, root: string, input: { id: string;
   return checked.groups[0];
 }
 
-export function renameGroup(file: GroupsFile, id: string, name: string): void {
+/** Sets the group's name, and its description when given ("" removes it). */
+export function renameGroup(file: GroupsFile, id: string, name: string, description?: string): void {
   const path = file.filePath;
   let text: string;
   try {
@@ -229,7 +240,10 @@ export function renameGroup(file: GroupsFile, id: string, name: string): void {
   const index = raw.groups.findIndex((g) => (g as { id?: unknown } | null)?.id === id);
   if (index < 0) throw new GroupEditError(`Unknown group: ${id}`);
   const groups = [...raw.groups];
-  groups[index] = { ...(groups[index] as object), name: trimmed };
+  const { description: _old, ...kept } = groups[index] as { description?: unknown };
+  const about = description === undefined ? _old : description.trim() || undefined;
+  if (typeof about === "string" && about.length > GROUP_DESCRIPTION_MAX) throw new GroupEditError(`A description has at most ${GROUP_DESCRIPTION_MAX} characters.`);
+  groups[index] = { ...kept, name: trimmed, ...(about === undefined ? {} : { description: about }) };
   writeGroups(path, text, { ...raw, groups });
   file.invalidate();
 }

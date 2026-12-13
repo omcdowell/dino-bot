@@ -32,13 +32,12 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
       runMessageInputKeyboardAction("dictation-toggle", {
         focusInput: () => undefined,
         isDictationRecording: () => isRecording,
-        markTranscriptForSend: () => actions.push("send transcript"),
         startDictation: () => {
           actions.push("start");
           isRecording = startsRecording;
         },
-        confirmDictation: () => {
-          actions.push("confirm");
+        confirmDictationAndSend: () => {
+          actions.push("send transcript", "confirm");
           isRecording = false;
         },
         cancelDictation: () => undefined,

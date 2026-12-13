@@ -1,0 +1,14 @@
+# DR3: after the link is back, Stop the clip still recording (if any), then wait for how the
+# dictation ends. The simulator records silence, so a clip that reached the daemon ends as "No
+# speech was heard"; a clip lost in the reconnect shows "Dictation failed" (the old drain timeout:
+# "Timed out waiting for dictation stream delivery"). Run with -e TIMEOUT=<ms>.
+appId: ${APP_ID}
+---
+- tapOn:
+    text: "Insert transcription"
+    optional: true
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      text: ".*(No speech was heard|Dictation failed|Timed out waiting).*"
+    timeout: ${TIMEOUT}

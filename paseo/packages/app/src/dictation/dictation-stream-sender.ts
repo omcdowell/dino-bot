@@ -4,7 +4,14 @@ import { isDictationOpusFormat } from "@getpaseo/protocol/dictation-audio-format
 import { i18n } from "@/i18n/i18next";
 
 const MAX_CHUNKS_PER_FLUSH_TURN = 128;
+/** Connected, but the daemon acked nothing for this long: the stream is stuck, fail the finish. */
 const DICTATION_DRAIN_IDLE_TIMEOUT_MS = 30_000;
+/**
+ * A finish whose link dropped waits this long for the client to reconnect, then fails (the vault
+ * keeps the audio and retries when the host is back online). A blip (lift, dead spot, the
+ * client's liveness check replacing a stuck socket) reconnects well within it.
+ */
+export const DICTATION_RECONNECT_WAIT_MS = 60_000;
 
 const waitForNextFlushTurn = (): Promise<void> => new Promise((resolve) => setTimeout(resolve, 0));
 
@@ -12,6 +19,19 @@ type DictationStreamAckMessage = Extract<SessionOutboundMessage, { type: "dictat
 
 interface DrainWaitResult {
   kind: "signaled" | "timed-out";
+}
+
+/** The part of DaemonClient's connection state the sender reads. */
+export interface DictationLinkState {
+  status: string;
+}
+
+/** The link went away under a finish: wait for the reconnect, then resume the same stream. */
+class DictationLinkLostError extends Error {
+  constructor() {
+    super("Dictation link lost");
+    this.name = "DictationLinkLostError";
+  }
 }
 
 export interface DictationStreamClient {
@@ -30,6 +50,11 @@ export interface DictationStreamClient {
   ): Promise<{ dictationId: string; text: string }>;
   cancelDictationStream(dictationId: string): void;
   subscribeRawMessages(handler: (message: SessionOutboundMessage) => void): () => void;
+  /**
+   * Connection changes (DaemonClient calls the listener at once with the current state). Without
+   * it the sender cannot tell a reconnect is coming, and a finish fails as soon as the link drops.
+   */
+  subscribeConnectionStatus?(listener: (state: DictationLinkState) => void): () => void;
 }
 
 export interface DictationStreamSenderParams {
@@ -72,7 +97,9 @@ const emptyStats = (): DictationSendStats => ({
  * - After a dropped connection, reattach to the same dictationId with `resume` so only the
  *   segments the daemon has not acked are resent; a daemon that lost the stream (or predates
  *   resume) acks -1 and gets the full replay
- * - Finish/cancel the stream
+ * - Finish/cancel the stream. A finish survives a reconnect: when the link drops under it, it
+ *   waits for the client to come back and finishes the same dictationId (resume), so the daemon
+ *   transcribes the clip once and a repeat finish gets the same text back
  *
  * This class intentionally keeps sending synchronous (no internal async mutex),
  * so enqueues can't "miss" a flush due to in-flight await/coalescing bugs.
@@ -94,6 +121,9 @@ export class DictationStreamSender {
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private drainWaiters: Array<() => void> = [];
   private clientCleanup: (() => void) | null = null;
+  /** Last connection status the client reported; null when it does not report one. */
+  private linkStatus: string | null = null;
+  private linkWaiters: Array<() => void> = [];
 
   private startGeneration = 0;
   private startPromise: Promise<void> | null = null;
@@ -115,17 +145,27 @@ export class DictationStreamSender {
     }
     this.resetStreamForReplay();
     this.client = client;
+    this.linkStatus = null;
+    // A finish waiting for the old client's link goes on with this one.
+    this.resolveLinkWaiters();
 
     if (!client) {
       return;
     }
 
-    this.clientCleanup = client.subscribeRawMessages((message) => {
+    const unsubscribeAcks = client.subscribeRawMessages((message) => {
       if (message.type !== "dictation_stream_ack") {
         return;
       }
       this.handleAck(message);
     });
+    const unsubscribeLink = client.subscribeConnectionStatus?.((state) => {
+      this.handleLinkStatus(client, state.status);
+    });
+    this.clientCleanup = () => {
+      unsubscribeAcks();
+      unsubscribeLink?.();
+    };
   }
 
   getDictationId(): string | null {
@@ -343,15 +383,51 @@ export class DictationStreamSender {
     void reason;
   }
 
+  /**
+   * Send what is left of the clip and ask for its text. A dropped link does not fail it: the
+   * finish waits for the reconnect (up to DICTATION_RECONNECT_WAIT_MS each time) and resumes the
+   * same dictationId, so the daemon carries on with the audio it already has (or answers from
+   * the transcript it already made) instead of transcribing the clip twice.
+   */
   async finish(finalSeq: number): Promise<DictationFinishResult> {
-    const client = this.client;
-    if (!client) {
+    if (!this.client) {
       throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
     }
-    if (!client.isConnected) {
-      throw new Error(i18n.t("common.errors.daemonClientDisconnected"));
+    for (;;) {
+      const client: DictationStreamClient | null = this.client;
+      if (!client) {
+        throw new Error(i18n.t("common.errors.daemonClientUnavailable"));
+      }
+      if (!client.isConnected) {
+        if (!this.canAwaitLink(client)) {
+          throw new Error(i18n.t("common.errors.daemonClientDisconnected"));
+        }
+        await this.waitForLink(client);
+        continue;
+      }
+      try {
+        return await this.finishOnLink(client, finalSeq);
+      } catch (error) {
+        if (this.client !== client) {
+          continue;
+        }
+        if (!client.isConnected && this.canAwaitLink(client)) {
+          // The link dropped under the finish (its waiters were rejected, or the drain was
+          // woken): drop the stream and resume it once the client is back.
+          this.resetStreamForReplay();
+          continue;
+        }
+        throw error instanceof DictationLinkLostError
+          ? new Error(i18n.t("common.errors.daemonClientDisconnected"))
+          : error;
+      }
     }
+  }
 
+  private async finishOnLink(
+    client: DictationStreamClient,
+    finalSeq: number,
+  ): Promise<DictationFinishResult> {
     if (!this.dictationId) {
       await this.restartStream("finalize");
     }
@@ -361,6 +437,7 @@ export class DictationStreamSender {
 
     const dictationId = this.dictationId;
     if (!dictationId || !this.streamReady) {
+      if (!client.isConnected) throw new DictationLinkLostError();
       throw new Error("Failed to start dictation stream");
     }
 
@@ -377,6 +454,61 @@ export class DictationStreamSender {
     }
     this.resetStreamForReplay();
     this.resumeDictationId = null;
+  }
+
+  /** The client reports its link and is not gone for good: a reconnect may still come. */
+  private canAwaitLink(client: DictationStreamClient): boolean {
+    return this.linkStatus !== null && this.linkStatus !== "disposed" && this.client === client;
+  }
+
+  private handleLinkStatus(client: DictationStreamClient, status: string): void {
+    if (this.client !== client) return;
+    const previous = this.linkStatus;
+    this.linkStatus = status;
+    if (status === "connected") {
+      this.resolveLinkWaiters();
+      return;
+    }
+    if (status === "disposed") {
+      this.resolveLinkWaiters();
+    }
+    if (previous === "connected" && this.dictationId) {
+      // Whatever was in flight is gone with the socket: wake a finish waiting for acks so it
+      // waits for the reconnect instead of running out its idle timer.
+      this.resetStreamForReplay();
+    }
+  }
+
+  /** Until the client is connected again, gone for good, or replaced; or the wait runs out. */
+  private waitForLink(client: DictationStreamClient): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const timer = setTimeout(() => {
+        if (settled) return;
+        settled = true;
+        this.linkWaiters = this.linkWaiters.filter((candidate) => candidate !== wake);
+        reject(new Error(i18n.t("common.errors.daemonClientDisconnected")));
+      }, DICTATION_RECONNECT_WAIT_MS);
+      const wake = () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (this.client === client && !client.isConnected && !this.canAwaitLink(client)) {
+          reject(new Error(i18n.t("common.errors.daemonClientDisconnected")));
+          return;
+        }
+        resolve();
+      };
+      this.linkWaiters.push(wake);
+    });
+  }
+
+  private resolveLinkWaiters(): void {
+    const waiters = this.linkWaiters;
+    this.linkWaiters = [];
+    for (const wake of waiters) {
+      wake();
+    }
   }
 
   private hasPendingSegments(): boolean {
@@ -423,7 +555,10 @@ export class DictationStreamSender {
   private async waitForFlushDrain(finalSeq: number): Promise<void> {
     while (this.hasPendingDelivery(finalSeq)) {
       const client = this.client;
-      if (!client?.isConnected || !this.dictationId || !this.streamReady) {
+      if (!client?.isConnected) {
+        throw new DictationLinkLostError();
+      }
+      if (!this.dictationId || !this.streamReady) {
         throw new Error("Failed to flush dictation stream");
       }
       const result = await this.waitForDrainSignal();

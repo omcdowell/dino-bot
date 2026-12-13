@@ -1,6 +1,6 @@
 # iOS simulator layer
 
-The real app, built from a commit, on an iOS simulator on the Mac: R1's journeys J2–J4, three
+The real app, built from a commit, on an iOS simulator on the Mac: R1's journeys J2–J4, the
 release checks, a screenshot of every screen compared with its baseline, and a check for text that
 is clipped or wider than its box. It runs before a release (`release-next.sh`) and nightly on the
 Mac, not at merge: a run takes about 20–30 minutes, most of it the build.
@@ -9,45 +9,92 @@ Mac, not at merge: a run takes about 20–30 minutes, most of it the build.
 test/ios-sim/run.sh                       # origin/next
 test/ios-sim/run.sh --ref <commit|branch> --only J2,steer-order
 test/ios-sim/run.sh --update-baselines    # accept today's screens as the baselines
+test/ios-sim/run.sh --shards 2            # split the checks over 2 sim slots at once
 ```
 
 `run.sh` runs on the Linux host. It sends the commit's tree (`git archive`) to the Mac over ssh and
 runs `mac/run-on-mac.sh` there, then copies the results back to `./ios-sim-results/<stamp>/`.
 
-Exit codes: `0` pass, `1` fail, `75` not run (the Mac is on battery or the shared build lock is
-held; nothing was built), `2` usage or connection problem.
+Exit codes: `0` pass, `1` fail, `75` not run (the Mac is on battery, every sim slot is busy or the
+shared build lock is held; nothing was built), `2` usage or connection problem.
+
+### Transfers
+
+The link to the Mac is slow (on 12 Dec: one ssh stream 50–130 KB/s, a new ssh connection 3–9 s;
+a run once spent 6 min sending the 75 MB tree and an hour copying 354 MB of results back). So:
+
+- one ssh connection (compressed) is shared by every command and poll;
+- the tree goes as an **rsync delta** against the last tree sent (`$IOS_SIM_ROOT/sent`, cloned
+  copy-on-write into `src/<stamp>`): only changed files cross. Without rsync on both sides, a
+  zstd (else gzip) tar stream;
+- the results come back as **one zstd archive**, fetched in `IOS_SIM_COPY_STREAMS` (4) byte ranges
+  over separate connections and checked by sha256. On a pass that is the verdict, `results.json`,
+  `screens/` and the small logs (a few MB); on a failure also `maestro/`, `device.log` and
+  `xcodebuild.log` (`IOS_SIM_COPY=all`: always). The full results stay on the Mac
+  (`mac-results.txt` says where); Maestro's per-flow copy of the whole simulator's system log is
+  deleted for passed flows and never copied;
+- `host-timings.txt` records the upload, run and copy times.
 
 ## What a run does
 
 1. **Power:** it stops (75) unless the Mac is on mains power (the charger guard if installed, then
    `pmset -g batt`).
-2. **Lock:** it takes `~/code/paseo-sim/.paseo-build.lock` with `shlock`. The lock is shared with
-   other build jobs. A live holder is never broken: the run stops with 75. A lock left by a dead
-   process is taken over. The lock is released on exit.
-   While it holds the lock, the commit's tree is synced (`rsync --delete`, `node_modules` kept) into
-   one fixed checkout, `$IOS_SIM_ROOT/tree`, reused by every run: the app shows some of its paths
-   (a plugin's directory), so they must not change per run, and one checkout's `node_modules` cost
-   disk once, not per run. The copy sent to `src/<stamp>` is removed when the run ends, pass or
-   fail; the last run's tree stays in `tree/` until the next run. Xcode builds into one
-   `derived-data/`.
-3. **Build:** `build/pnpm.sh install --frozen-lockfile` (pnpm-lock.yaml), the server, `expo prebuild` (own flavour; `IOS_SIM_FLAVOUR`), then `xcodebuild` Release for
-   `iphonesimulator` with code signing off. It uses the Xcode that `xcode-select` points at and
+2. **Slot:** it takes one of `IOS_SIM_MAX_PARALLEL` (default 3) sim slots (`mac/slots.sh`;
+   `$IOS_SIM_ROOT/slots/<n>.lock`, `shlock`: a live holder is never broken, a dead one's slot is
+   taken over), held for the whole run. Slot n has its own tree `$IOS_SIM_ROOT/sim<n>`, daemon port
+   `IOS_SIM_PORT + 10n` (6807, 6817, ...), simulator `dinobot-ios-sim-<n>` (cloned with
+   `simctl clone` from `dinobot-ios-sim-base`) and DerivedData `derived-data-<n>`; results are per run
+   already. So two runs (two workers, two commits) test at once.
+   The commit's tree is synced (`rsync --delete`, `node_modules` kept) into the slot's tree, reused
+   by that slot's runs: the app shows some of its paths (a plugin's directory), so the path must not
+   change per run. `sim<n>` has the length of the old `tree/`, so the paths wrap the same, and their
+   slot-dependent lines are masked on the `home` screen (`screens.json`). The copy sent to
+   `src/<stamp>` is removed when the run ends, pass or fail.
+   No free slot within `IOS_SIM_LOCK_WAIT` means exit 75.
+3. **Build:** `build/pnpm.sh install --frozen-lockfile` (pnpm-lock.yaml) and the server, in the
+   slot's tree with no lock. Then, unless the app is in the app cache, under the shared build
+   lock `~/code/paseo-sim/.paseo-build.lock` (shared with the TestFlight build scripts, never broken;
+   held past `IOS_SIM_LOCK_WAIT` means exit 75) and only for this: `expo prebuild` (own flavour;
+   `IOS_SIM_FLAVOUR`; skipped when the slot's `ios/` was made from the same native inputs, below),
+   `xcodebuild` Release for `iphonesimulator` with code signing off, and the copy
+   of the app into the cache. `tools.json` says whether the app was `built`, `cached` or `reused`.
+   - **App cache** (`$IOS_SIM_ROOT/apps/app-<key>-<flavour>/`): keyed by `APPKEY`, which run.sh
+     computes from git's hashes of everything that goes into the app: `paseo/` minus what the app
+     does not bundle (packages server, cli, desktop; docs, examples, skills, fastlane, top-level
+     `*.md`), `lib/product.json` and `test/ios-sim/mac`. A commit that changes only the bots, the
+     server, docs or tests reuses the app built for an earlier commit (`tools.json`: `app_key`,
+     `app_commit`). Without an APPKEY (old run.sh) the key is the commit. `IOS_SIM_APP_CACHE=0`
+     rebuilds; `IOS_SIM_APP_KEY=0` (on the machine that starts the run) keys by commit.
+   - **Prebuild skip** (own flavour): the slot's `ios/` stays between runs, stamped
+     (`ios/.ios-sim-prebuild`) with the Expo fingerprint of the native project (`@expo/fingerprint`:
+     config, config plugins, autolinked native modules), a hash of the app's `targets/`, `plugins/`,
+     `modules/`, `app.config.js`, `package.json`, the lockfile and `patches/`, and the Xcode version.
+     Same stamp: no prebuild (~4.5 min), straight to `xcodebuild`. `IOS_SIM_PREBUILD_CACHE=0` always
+     prebuilds. It uses the Xcode that `xcode-select` points at and
    writes the version to `tools.json`. Nothing is installed (apart from pnpm itself, fetched by
    `build/pnpm.sh` through `npm exec` when the Mac has no pnpm of the pinned version), signed or uploaded.
-4. **Simulator:** the layer's own simulator, `dinobot-ios-sim` (`IOS_SIM_DEVICE`, default iPhone 16
-   Pro, on the newest runtime). It is created once, then on every run it is erased, booted, given a
-   fixed status bar (9:41, full battery) and has the app installed.
+4. **Simulator:** the slot's own simulator, `dinobot-ios-sim-<n>` (`IOS_SIM_DEVICE`, default iPhone 16
+   Pro, on the newest runtime). It is cloned once and slimmed once with
+   [simslim](https://github.com/mobai-app/simslim) while shut down (profile `mac/simslim.json`: the
+   daemons the layer does not use are disabled, about 2.1 GB instead of 3.7 GB per simulator; a clone
+   starts stock, `simctl erase` keeps the slim state). Then on every run it is erased, booted, checked
+   with `simslim verify` (repaired for this boot on drift), given a fixed status bar (9:41, full
+   battery) and has the app installed. `tools.json` and `run.log` record the slim state and the
+   simulator's memory after boot and after the layer. Without simslim on the Mac the run goes on stock,
+   with a warning.
 5. **Layer** (`run-layer.mjs`):
-   - a throwaway daemon on 127.0.0.1:6797 (never 6767), with mock providers and the steer fixture
+   - a throwaway daemon on the slot's port, 127.0.0.1:6807, 6817, ... (never 6767), with mock providers and the steer fixture
      plugin, and its own home under the results folder;
    - a TCP proxy between the app and the daemon is the "link" (`lib/link-proxy.mjs`): `down()` holds
      every byte, `up()` lets them through, `cut()` resets the connections;
    - the app pairs with the daemon through the proxy (a loopback direct connection);
    - the journeys and checks run, and each one ends with a screenshot.
-6. **Pruning** (`mac/prune.sh`, at the end of every run that held the lock): leftovers in `src/`
+6. **Pruning** (`mac/prune.sh`, at the end of every run; the TestFlight DerivedData only when the
+   build lock is free to take for that moment): leftovers in `src/`
    (keeps the newest 3 and any younger than 12 h), `results/` (keeps the newest 20 and the newest
    pass; the release gate keeps its own copy on the host), and the TestFlight build scripts'
-   DerivedData `../dd/dinobot-*` (keeps the newest 3). `IOS_SIM_KEEP_SRC`, `IOS_SIM_KEEP_RESULTS`,
+   DerivedData `../dd/dinobot-*` (keeps the newest 3), the app cache `apps/` (keeps the newest 4 and
+   the last built). `IOS_SIM_KEEP_SRC`, `IOS_SIM_KEEP_RESULTS`,
    `IOS_SIM_KEEP_DD`, `IOS_SIM_SRC_GRACE_MIN` change the numbers.
 
 ### Journeys
@@ -72,6 +119,9 @@ latency gate; this layer checks behaviour on the real app.
 | `group-chat` | fix/groupchat-blank: a group opened by link shows its messages and the composer under the chat header. With a draft typed, the composer shows Send now and no Assign toggle (GD1 S5; screen `group-chat-draft`). |
 | `usage-sheet-keyboard` | A sheet opened from the composer with the keyboard up is drawn above the keyboard; the draft stays. |
 | `home-sheets` | fix/archived-sheet-stack: on the bots home, open the group from its row and go Back twice, then open each "⋯" sheet (Archived, New bot, New group chat): closing it once leaves the home (OCR; stacked sheets each need a close), and the archived bot is drawn once. |
+| `dictation-restart` | fix/dictation-restart-gap (DR1). The daemon is restarted with dictation on (local speech, `--models`) for this check only; the others run with dictation off. In a chat, the composer mic starts a recording. Then the link is held (`down()`), so the stopped clip stays "transcribing" however long Maestro takes, and one flow taps Stop ("Insert transcription"), screenshots the overlay (`dictation-stopped.png`), and must find its mic (`dictation-start-again`) within 3 s and record again with it (`dictation-recording-again.png`). Without the mic, `dictation-stuck` shows the overlay while the clip transcribes. The simulator records the Mac's input (silence here), so the clips end as "No speech was heard". DR3 (fix/dictation-reconnect): the flow keeps the link held until the app shows "Reconnecting to host" (its liveness check gave up on the socket, as in the v0.1.25 dry run; `dictation-reconnecting.png`), then Stop and the overlay's mic must still record (`dictation-recording-offline.png`). The link comes back, `dictation-outcome` stops the last clip and waits for the outcome. Silence ends as "Dictation failed: No speech was heard" (expected; the overlay cuts it to two lines, waived in `text-allow.json`). Any other failure fails the check: on screen, or in the app's log since the check began (`device.log`, "[useDictation] Failed to complete dictation", e.g. the old 30 s "Timed out waiting for dictation stream delivery", which the vault's later retry hides from the end screen). So does a daemon log (debug for this check) with no "Dictation stream resumed": the stopped clip must be finished under its own id. `dictation-outcome.png` is the end screen. |
+| `group-dictation-restart` | fix/dictation-restart-2 (DR2). `dictation-restart` on a group chat (bots plugin), with dictation on the same way: the group composer's mic (`group-composer-mic`) starts a recording, then with the link held one flow taps Stop, screenshots (`group-dictation-stopped.png`), must find the overlay's mic (`dictation-start-again`) within 3 s and record again (`group-dictation-recording-again.png`). The overlay is the app's; the plugin has to pass it `onStartAgain` for the mic to show. Without it, `group-dictation-stuck`. DR3: the same reconnect steps and outcome as `dictation-restart` (the group screen shows the drop as "Connection timed out", not the toast) (`group-dictation-reconnecting.png`, `group-dictation-recording-offline.png`, `group-dictation-outcome.png`). |
+| `composer-overlap` | fix/composer-chip-look, CO3. A closed Claude Code bot chat (`fixtures/bot-chat.mjs`, seeded in the daemon's home; the plugin's `claude` is a stub and idle-stop keeps the quiet chat from starting it) on the reported model, claude-opus-5-5 at medium. With dictation on (as `dictation-restart`, so the mic is drawn), the composer must show the bots plugin's one engine and model menu (`bots-chat-menu`) drawn as the app's model chip (`ComposerModelChip`, as in v0.1.22): at most 34 pt high, at least 60 pt wide, with no "Claude Code · ..." words and no second model control (`combined-model-selector`). It must end before every other control drawn in the composer on its row (ring, mic, Voice; iOS lists them beside the composer's root, not in it), in light (`composer-overlap-bot`) and dark (`composer-overlap-bot-dark`; the simulator's appearance, set back to light after). One tap on it opens the menu (`composer-overlap-bot-menu`). Then a mock chat gets a long prompt and a one-line reply: at the bottom, both must end above the composer's top and no scroll-to-bottom button is drawn (`composer-overlap-bottom`), and its composer must be as high as the bot chat's (within 1 pt). |
 | `reconnect-timing` | fix/reconnect-timing. The app is sent to the back (Settings in front), its socket is cut, and it is brought to the front. A new foreground (or drop) record must reach the daemon's `diagnostics/reconnect-timing.jsonl` with every phase from attempt to ui, in order. |
 
 ### Screens
@@ -128,16 +178,36 @@ On the Linux host:
 
 - `IOS_SIM_SSH`: the Mac's ssh alias (default `mac`).
 - `IOS_SIM_RESULTS`: where results are copied (default `./ios-sim-results`).
+- `IOS_SIM_SHARDS` (or `--shards N`): split one commit's checks over N runs at once, each in its own
+  sim slot (default 1). The lists are balanced by past run times (`merge-shards.mjs`). The app is
+  built once (the other shard waits on the build lock and then uses the cache). The results are
+  merged into one folder (`results.json`, `summary.txt`, `screens/`, logs under `shard<n>/`). The
+  merge is strict: a shard that failed, did not run, ran another commit or skipped an id makes the
+  whole run fail or not run.
+- `IOS_SIM_COPY=all`: copy back the full results (Maestro output, device and build logs) even on a pass.
+- `IOS_SIM_COPY_STREAMS`: parallel connections for the copy-back (default 4).
 
 On the Mac:
 
 - `IOS_SIM_ROOT`: the work folder (default `~/code/paseo-sim/ios-sim`).
 - `IOS_SIM_LOCK`: the build lock.
-- `IOS_SIM_LOCK_WAIT`: seconds to wait for the lock (default 0).
+- `IOS_SIM_LOCK_WAIT`: seconds to wait for a sim slot and then the build lock, together (default 0).
+- `IOS_SIM_MAX_PARALLEL`: sim slots, i.e. runs at once (default 3 with simslim-slimmed simulators; see `mac/slots.sh`).
+- `IOS_SIM_SIMSLIM=0`: leave the simulator's daemons as they are (no simslim); `IOS_SIM_SIMSLIM_PROFILE`:
+  another simslim profile. Undo on one simulator: `simslim off <udid> --preserve-boot-state` and remove
+  `slots/<n>.simslim`.
+- `IOS_SIM_APP_CACHE=0`: rebuild the app even when an app with the same inputs is cached.
+- `IOS_SIM_PREBUILD_CACHE=0`: run `expo prebuild` even when the slot's `ios/` has the same native inputs.
 - `IOS_SIM_DEVICE`: the simulator model.
 - `IOS_SIM_BASELINES`: the baselines folder.
 - `IOS_SIM_MAESTRO`: the path to the Maestro CLI.
-- `IOS_SIM_PORT`: the daemon's port (default 6797).
+- `IOS_SIM_PORT`: the base port; slot n's daemon listens on `IOS_SIM_PORT + 10n` (default 6797, so 6807, 6817, ...).
+- `IOS_SIM_DRIVER_PORT`: base for the Maestro iOS driver port that `maestro hierarchy` uses; slot n uses `IOS_SIM_DRIVER_PORT + n` (default 22100, so 22101, 22102, ...). Without it every slot shares Maestro's fixed 22087, and with two sims one slot can read the other's screen.
+- `IOS_SIM_MODELS`: local speech models for `dictation-restart` (default
+  `~/code/paseo-sim/models/local-speech`). Nothing downloads them: copy
+  `sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8/` and `silero-vad/` once from a daemon's
+  `models/local-speech`. The run grants the app the microphone (`simctl privacy`); the simulator
+  records from the Mac's default input, so silence is fine for this check.
 
 ## Nightly (on the Mac)
 
@@ -154,7 +224,7 @@ at the given hour it:
 - on a failure, runs the notify command over ssh with one line;
 - sends nothing when the run passes or is not run (on battery, or the lock held), and logs that.
 
-It keeps 30 days of nightly results; the last run's tree stays in `$IOS_SIM_ROOT/tree` (see Pruning).
+It keeps 30 days of nightly results; the last run's tree stays in its slot's `$IOS_SIM_ROOT/sim<n>` (see Pruning).
 
 ### Removing it
 
@@ -169,7 +239,7 @@ This does exactly three things:
 3. `rm $IOS_SIM_ROOT/bin/nightly.sh $IOS_SIM_ROOT/nightly.env`
 
 Results, baselines and the simulator are kept. To remove those too:
-`rm -rf $IOS_SIM_ROOT; xcrun simctl delete dinobot-ios-sim`.
+`rm -rf $IOS_SIM_ROOT; xcrun simctl delete dinobot-ios-sim-base dinobot-ios-sim-1 dinobot-ios-sim-2`.
 
 ## Tests
 

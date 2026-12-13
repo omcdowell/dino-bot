@@ -37,3 +37,13 @@ export function friendlyModelLabel(label: string): string {
 export function displayModelLabel(label: string, publicFlavour: boolean): string {
   return publicFlavour ? friendlyModelLabel(label) : label;
 }
+
+/**
+ * A model name short enough for a composer chip: the friendly name without the "Claude " prefix the
+ * engine glyph already says ("claude-opus-5-5" and "Claude Opus 5.5" -> "Opus 5.5").
+ */
+export function shortModelName(label: string): string {
+  const friendly = friendlyModelLabel(label);
+  const short = friendly.replace(/^Claude\s+/i, "");
+  return short || friendly;
+}

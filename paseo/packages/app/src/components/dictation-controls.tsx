@@ -155,7 +155,12 @@ export function DictationOverlay({
   onAcceptAndSend,
   onRetry,
   onDiscard,
-}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & { errorText?: string }) {
+  onStartAgain,
+}: Omit<DictationControlsProps, "onStart" | "disabled" | "transcript"> & {
+  errorText?: string;
+  /** Start the next dictation while the last one is still being transcribed. */
+  onStartAgain?: () => void;
+}) {
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const isFailed = status === "failed";
@@ -229,6 +234,17 @@ export function DictationOverlay({
           <View style={overlayStyles.loadingContainer}>
             <LoadingSpinner size="small" color={theme.colors.accentForeground} />
           </View>
+        ) : null}
+        {actionsDisabled && !isRecording && onStartAgain ? (
+          <Pressable
+            onPress={onStartAgain}
+            accessibilityRole="button"
+            accessibilityLabel={t("message.dictation.start")}
+            testID="dictation-start-again"
+            style={overlayRetryButtonStyle}
+          >
+            <Mic size={theme.iconSize.lg} color={theme.colors.accent} strokeWidth={2.5} />
+          </Pressable>
         ) : null}
         {!actionsDisabled && isFailed ? (
           <Pressable

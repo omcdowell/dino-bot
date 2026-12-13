@@ -40,7 +40,7 @@ case $rc in
   75) echo "not run: $(head -1 "$OUT/summary.txt")" ;;
   *) notify "ios-sim nightly $DAY ${SHA:0:12} FAILED: $(head -1 "$OUT/summary.txt" | sed 's/^ios-sim FAILED[^:]*: //'); results $OUT" ;;
 esac
-# run-on-mac.sh removes the incoming tree on every exit (the failed run's tree stays at $ROOT/tree
+# run-on-mac.sh removes the incoming tree on every exit (the failed run's tree stays in its slot's $ROOT/sim<n>
 # until the next run) and prunes src/, results/ and the build DerivedData (prune.sh). Belt and braces:
 rm -rf "$SRC"
 # 30 days of nightly results.

@@ -61,8 +61,8 @@ const OUTBOX_TAIL_BYTES = 64 * 1024;
 /** Herdr agent names: `[a-z][a-z0-9_-]{0,31}`. Worker names in bot-dm allow a little more. */
 export const WORKER_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-/** The engines launch.sh starts a worker on (agy: Antigravity, opt-in). */
-export type WorkerEngineKind = "pi" | "cc" | "agy";
+/** The engines launch.sh starts a worker on (agy / codex: opt-in). */
+export type WorkerEngineKind = "pi" | "cc" | "agy" | "codex";
 
 export type LaunchRecord = {
   v: 1;
@@ -79,9 +79,9 @@ export type LaunchRecord = {
   id?: string | null;
   /** When launch.sh started the worker (before `herdr agent start`); at or before `ts`. */
   since?: string | null;
-  /** Engine launch.sh started: "pi", "cc" or "agy" (Antigravity). */
+  /** Engine launch.sh started: "pi", "cc", "agy" (Antigravity) or "codex" (Codex). */
   engine?: WorkerEngineKind | null;
-  /** The engine's session id (pi --session-id, claude --resume, agy --conversation). */
+  /** The engine's session id (pi --session-id, claude --resume, agy --conversation, codex resume). */
   sessionId?: string | null;
   /** The time estimate launch.sh was given, in minutes: the cap on waiting for a background task. */
   minutes?: number | null;
@@ -168,7 +168,7 @@ export function parseRegistryLine(line: string): RegistryRecord | null {
     ...(typeof value.session === "string" && value.session.startsWith("/") ? { session: value.session } : {}),
     ...(typeof value.id === "string" && LAUNCH_ID_RE.test(value.id) ? { id: value.id } : {}),
     ...(since ? { since } : {}),
-    ...(value.engine === "pi" || value.engine === "cc" || value.engine === "agy" ? { engine: value.engine } : {}),
+    ...(value.engine === "pi" || value.engine === "cc" || value.engine === "agy" || value.engine === "codex" ? { engine: value.engine } : {}),
     ...(typeof value.sessionId === "string" && SESSION_ID_RE.test(value.sessionId) ? { sessionId: value.sessionId } : {}),
     ...(Number.isInteger(value.minutes) && value.minutes > 0 ? { minutes: value.minutes } : {}),
   };

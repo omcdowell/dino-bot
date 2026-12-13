@@ -1,6 +1,6 @@
 #!/bin/bash
 # Disk pruning for the iOS simulator layer's work folder on the Mac. run-on-mac.sh calls it at the end
-# of every run (while it still holds the build lock); nightly.sh calls it the same way.
+# of every run (with --dd only while it holds the build lock for a moment); nightly.sh the same way.
 #
 #   prune.sh --root <IOS_SIM_ROOT> [--dd <dir>] [--except <path>] [--dry-run]
 #
@@ -12,9 +12,11 @@
 #   <root>/results/*  run results. Keeps the newest IOS_SIM_KEEP_RESULTS (20), the newest passing run
 #                     (exit 0), and a run with no exit file younger than the grace (still running).
 #                     Releases keep their own copy of the gate's results on the host (ios-sim-gate.sh).
+#   <root>/apps/*     the per-commit app cache (mac/slots.sh). Keeps the newest IOS_SIM_KEEP_APPS (4)
+#                     and the one apps/last-<flavour> points to; half-copied *.tmp.* older than the grace.
 #   <dd>/dinobot-*    Xcode DerivedData folders of the TestFlight build scripts (one per build). Keeps
 #                     the newest IOS_SIM_KEEP_DD (3). Nothing else in <dd> is touched.
-# Never touched: <root>/tree, derived-data, baselines*, bin, nightly, and <except>.
+# Never touched: <root>/tree, sim<n>, slots, sent and sent.lock (run.sh's upload base), derived-data*, baselines*, bin, nightly, and <except>.
 set -uo pipefail
 
 ROOT="" DD="" EXCEPT="" DRY=""
@@ -31,6 +33,7 @@ done
 KEEP_SRC=${IOS_SIM_KEEP_SRC:-3}
 KEEP_RESULTS=${IOS_SIM_KEEP_RESULTS:-20}
 KEEP_DD=${IOS_SIM_KEEP_DD:-3}
+KEEP_APPS=${IOS_SIM_KEEP_APPS:-4}
 GRACE=${IOS_SIM_SRC_GRACE_MIN:-720}
 
 remove() {
@@ -60,6 +63,21 @@ if [ -d "$ROOT/results" ]; then
     [ "$n" -le "$KEEP_RESULTS" ] && continue
     [ "$d" = "$PASS" ] && continue
     [ ! -f "$d/exit" ] && young "$d" && continue
+    remove "$d"
+  done
+fi
+
+if [ -d "$ROOT/apps" ]; then
+  LAST=$(for l in "$ROOT"/apps/last-*; do [ -L "$l" ] && readlink "$l"; done)
+  n=0
+  newest "$ROOT/apps" '*' | while read -r d; do
+    case $(basename "$d") in
+      *.tmp.*) young "$d" || remove "$d"; continue ;;
+    esac
+    [ -L "$d" ] && continue
+    n=$((n + 1))
+    [ "$n" -le "$KEEP_APPS" ] && continue
+    printf '%s\n' "$LAST" | grep -qxF "$(basename "$d")" && continue
     remove "$d"
   done
 fi

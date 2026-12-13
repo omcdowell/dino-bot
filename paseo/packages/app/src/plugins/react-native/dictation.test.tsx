@@ -14,7 +14,7 @@ const mocks = vi.hoisted(() => ({
   dictationOptions: null as null | {
     serverId: string;
     target: string;
-    onTranscript: (text: string, meta: { requestId: string }) => void;
+    onTranscript: (text: string, meta: { requestId: string; send: boolean }) => void;
     onError?: (error: Error) => void;
     canStart?: () => boolean;
     canConfirm?: () => boolean;
@@ -130,8 +130,8 @@ describe("usePluginDictation", () => {
       usePluginDictation({ serverId: "host-1", onTranscript: () => {} }),
     );
     expect(result.current.ready).toBe(false);
-    await act(() => result.current.start());
-    expect(mocks.startDictation).not.toHaveBeenCalled();
+    // useDictation applies the gate: a fresh clip needs the host, a handoff mid-reconnect does not.
+    expect(mocks.dictationOptions?.canStart?.()).toBe(false);
     expect(mocks.dictationOptions?.canConfirm?.()).toBe(false);
   });
 
@@ -149,9 +149,14 @@ describe("usePluginDictation", () => {
       { initialProps: { onTranscript: first, withError: true } },
     );
     rerender({ onTranscript: second, withError: true });
-    act(() => mocks.dictationOptions?.onTranscript("hello there", { requestId: "r1" }));
+    act(() =>
+      mocks.dictationOptions?.onTranscript("hello there", { requestId: "r1", send: false }),
+    );
     expect(first).not.toHaveBeenCalled();
-    expect(second).toHaveBeenCalledWith("hello there");
+    expect(second).toHaveBeenCalledWith("hello there", { send: false });
+    // DR2: the clip's own "insert and send" choice reaches the plugin with its text.
+    act(() => mocks.dictationOptions?.onTranscript("send this", { requestId: "r2", send: true }));
+    expect(second).toHaveBeenLastCalledWith("send this", { send: true });
 
     act(() => mocks.dictationOptions?.onError?.(new Error("boom")));
     expect(onError).toHaveBeenCalledWith(new Error("boom"));

@@ -106,8 +106,10 @@ export interface DictationStreamState {
   inputFormat: string;
   /** PCM passthrough or Opus -> PCM16 at inputRate; fed in seq order. */
   decoder: DictationAudioDecoder;
-  /** True once the first ack (-1) went out; a resume only reuses a ready stream. */
+  /** True once the STT session is connected; audio received before that waits in receivedChunks. */
   ready: boolean;
+  /** Settles once the start finished connecting: true when ready, false when it failed. */
+  whenReady: Promise<boolean>;
   stt: StreamingTranscriptionSession;
   inputRate: number;
   outputRate: number;
@@ -371,7 +373,12 @@ export class DictationStreamManager {
         ? Math.max(autoCommitBytes, Math.round(this.autoCommitMaxSeconds * outputRate * 2))
         : 0;
 
+    let settleReady: (ready: boolean) => void = () => undefined;
+    const whenReady = new Promise<boolean>((resolve) => {
+      settleReady = resolve;
+    });
     this.streams.set(dictationId, {
+      whenReady,
       dictationId,
       owner: this,
       parkTimer: null,
@@ -477,20 +484,34 @@ export class DictationStreamManager {
       void this.failAndCleanupDictationStream(dictationId, message, true);
     });
 
+    // Ack now: the client records and sends at once, and its start never waits on a cold STT
+    // session (the local model loads in seconds, beyond the client's wait over a slow link).
+    // Audio that arrives before the session is ready is held and forwarded once it is.
+    this.emitDictationAck(dictationId, -1, options.resume ? false : undefined);
+
+    settleReady(await this.connectDictationStream(dictationId, stt, decoder));
+  }
+
+  /** Connect the STT session and the decoder, then forward the audio held meanwhile. */
+  private async connectDictationStream(
+    dictationId: string,
+    stt: StreamingTranscriptionSession,
+    decoder: DictationAudioDecoder,
+  ): Promise<boolean> {
     try {
       await Promise.all([stt.connect(), decoder.ready]);
     } catch (error) {
-      if (this.streams.get(dictationId)?.stt !== stt) return;
+      if (this.streams.get(dictationId)?.stt !== stt) return false;
       const message = error instanceof Error ? error.message : String(error);
       this.failDictationStream(dictationId, message, true);
       this.cleanupDictationStream(dictationId);
-      return;
+      return false;
     }
     const started = this.streams.get(dictationId);
-    if (started?.stt !== stt) return;
+    if (started?.stt !== stt) return false;
     started.ready = true;
-
-    this.emitDictationAck(dictationId, -1, options.resume ? false : undefined);
+    if (started.receivedChunks.size > 0) this.forwardReceivedChunks(started);
+    return true;
   }
 
   /**
@@ -512,10 +533,6 @@ export class DictationStreamManager {
     }
     if (previousOwner && previousOwner !== this && !previousOwner.hasDemand) {
       previousOwner.onIdle?.();
-    }
-    if (!existing.ready) {
-      // Its start is still connecting; that start's ack (-1) answers this one too.
-      return true;
     }
     this.logger.debug(
       { dictationId, ackSeq: existing.ackSeq, buffered: existing.receivedChunks.size },
@@ -638,6 +655,19 @@ export class DictationStreamManager {
       state.receivedChunks.set(params.seq, Buffer.from(params.audioBase64, "base64"));
     }
 
+    if (!state.ready) {
+      // Held until the STT session is connected; acknowledged now so the client keeps sending.
+      let contiguous = state.nextSeqToForward;
+      while (state.receivedChunks.has(contiguous)) contiguous += 1;
+      this.emitDictationAck(params.dictationId, contiguous - 1);
+      return;
+    }
+    this.forwardReceivedChunks(state);
+  }
+
+  /** Decode and hand the in-order received audio to the STT session, then ack it. */
+  private forwardReceivedChunks(state: DictationStreamState): void {
+    const dictationId = state.dictationId;
     while (state.receivedChunks.has(state.nextSeqToForward)) {
       const seq = state.nextSeqToForward;
       const encoded = state.receivedChunks.get(seq)!;
@@ -649,7 +679,7 @@ export class DictationStreamManager {
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         void this.failAndCleanupDictationStream(
-          params.dictationId,
+          dictationId,
           `Invalid dictation audio at seq ${seq}: ${message}`,
           false,
         );
@@ -667,16 +697,13 @@ export class DictationStreamManager {
           this.maybeAutoCommitDictationSegment(state);
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);
-          void this.failAndCleanupDictationStream(params.dictationId, message, true);
+          void this.failAndCleanupDictationStream(dictationId, message, true);
           return;
         }
 
         if (state.debugChunkWriter) {
           void state.debugChunkWriter.writeChunk(seq, resampled).catch((err) => {
-            this.logger.warn(
-              { dictationId: params.dictationId, seq, err },
-              "Failed to write debug chunk",
-            );
+            this.logger.warn({ dictationId, seq, err }, "Failed to write debug chunk");
           });
         }
       }
@@ -685,12 +712,19 @@ export class DictationStreamManager {
       state.ackSeq = state.nextSeqToForward - 1;
     }
 
-    this.emitDictationAck(params.dictationId, state.ackSeq);
-    this.maybeSealDictationStreamFinish(params.dictationId);
-    this.maybeFinalizeDictationStream(params.dictationId);
+    this.emitDictationAck(dictationId, state.ackSeq);
+    this.maybeSealDictationStreamFinish(dictationId);
+    this.maybeFinalizeDictationStream(dictationId);
   }
 
   public async handleFinish(dictationId: string, finalSeq: number): Promise<void> {
+    const pending = this.streams.get(dictationId);
+    if (pending && !pending.ready) {
+      // Still connecting (cold STT): finish once the held audio has gone in.
+      const ready = await pending.whenReady;
+      // A failed start already told the client; a cancelled or replaced one has nothing to finish.
+      if (!ready || this.streams.get(dictationId) !== pending) return;
+    }
     const state = this.streams.get(dictationId);
     if (!state) {
       const completed = this.getCompletedDictation(dictationId);

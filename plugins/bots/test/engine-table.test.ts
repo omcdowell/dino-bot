@@ -28,7 +28,7 @@ mkdirSync(TMP, { recursive: true });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
 test("the table: unique ids and providers, every engine can run OptChat, every login says where it is allowed", () => {
-  assert.deepEqual(ENGINES.map((e) => e.id), ["pi", "claude-code", "antigravity"]);
+  assert.deepEqual(ENGINES.map((e) => e.id), ["pi", "claude-code", "antigravity", "codex"]);
   assert.equal(new Set(ENGINES.map((e) => e.provider)).size, ENGINES.length);
   for (const e of ENGINES) {
     assert.deepEqual(blockers(e.caps), [], e.id);

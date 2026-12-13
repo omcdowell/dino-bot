@@ -280,7 +280,16 @@ bot's main chat, as that bot, answering the room message `--re` (the task). The 
 `PASEO_AGENT_ID`; the plugin (`rooms.bot-post`) checks that it is a chat of a member bot (room sessions are not),
 that `--re` is in that group's ledger and the caps (hop = the --re message's hop + 1, at most 6; one slot of the
 room's 6 bot wakes per 10 min), then appends it (`via: "main"`, `re`) and routes it: it wakes only members it
-@names. Room tasks end with the exact command. Install like bot-dm:
+@names. Room tasks end with the exact command.
+
+`bin/bot-room.mjs read <group> [--before <msg-id> | --around <msg-id>] [--limit n]` (default 20, at most 100) prints
+the group's history oldest first, one `[<id>] <sender> (re <id>): <text>` line each (the lines a group block
+carries), then the `--before` command for the page before. Same caller and membership check (`rooms.bot-read`); it
+never moves the bot's `seen` cursor. A block's catch-up keeps the newest 20 lines / 8 KB; when it drops some, the
+`(…N earlier: bot-room read <group> --before <id>)` line says how to page back. A block answering a message also
+carries its `re` chain (up to 5 parents, under "Replying to:", counted first against the 8 KB), and a bot's first
+block from a group carries the group's optional `description` (`.groups.json`; `rooms.create` / `rooms.rename`
+set it) and its members and leads. Install like bot-dm:
 
 ```sh
 ln -s ~/code/paseo-bots/bin/bot-room.mjs ~/.local/bin/bot-room

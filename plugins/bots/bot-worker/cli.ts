@@ -31,7 +31,7 @@ worker is busy in herdr and until it reports (bot-dm --kind report) and goes idl
 without reporting, or its pane closes. A worker that reported mid-job and works again counts again.
 
   bot-worker add <name> [--pane <id>] [--bot <bot>] [--session <file>] [--launch-id <id>]
-                 [--since <iso time>] [--engine pi|cc] [--session-id <id>] [--minutes <n>]
+                 [--since <iso time>] [--engine pi|cc|agy|codex] [--session-id <id>] [--minutes <n>]
       Run by launch.sh after the first prompt (by the bot only for a worker it started by hand). An
       add for a worker whose open launch has the same pane (and no other --launch-id) is that launch
       again: the earlier fields and start time are kept unless given anew. The launcher
@@ -126,7 +126,9 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     if (since !== null && (!/^\d{4}-\d\d-\d\dT/.test(since) || Number.isNaN(Date.parse(since)))) throw new UsageError(`--since must be an ISO time: ${since}`);
     if (since !== null && Date.parse(since) > Date.parse(ts)) throw new UsageError(`--since is after now: ${since}`);
     const engine = opt.engine ?? null;
-    if (engine !== null && engine !== "pi" && engine !== "cc" && engine !== "agy") throw new UsageError("--engine must be pi, cc or agy");
+    if (engine !== null && engine !== "pi" && engine !== "cc" && engine !== "agy" && engine !== "codex") {
+      throw new UsageError("--engine must be pi, cc, agy or codex");
+    }
     const sessionId = opt["session-id"] ?? null;
     if (sessionId !== null && !SESSION_ID_RE.test(sessionId)) throw new UsageError(`bad session id: ${sessionId}`);
     const minutes = opt.minutes ?? null;

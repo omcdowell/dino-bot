@@ -13,12 +13,14 @@ const BOT = "alpha";
 const AT = "2026-10-04T09:00:00.000Z";
 
 /**
- * Writes the bot's log under `<dir>/optchat` and the archived chat's record in the daemon home.
+ * Writes the bot's log under `optchatHome` (default `<dir>/optchat`; the layer passes its short
+ * run-wide OPTCHAT_HOME, as the profile lock socket under it must stay within macOS's 103-byte cap)
+ * and the archived chat's record in the daemon home.
  * Returns the daemon env that points the bots plugin at the log (OPTCHAT_HOME).
- * @param {{ dir: string, daemonHome: string, botsRoot: string }} o
+ * @param {{ dir: string, daemonHome: string, botsRoot: string, optchatHome?: string }} o
  */
 export function seedChatSearch(o) {
-  const optchat = join(o.dir, "optchat");
+  const optchat = o.optchatHome ?? join(o.dir, "optchat");
   const main = join(optchat, "profiles", BOT, "main");
   mkdirSync(main, { recursive: true });
   const kinds = ["user", "talk", "tool", "echo"];

@@ -1,5 +1,50 @@
 # Changelog
 
+## v0.1.25
+
+### Daemon and bots
+
+- Codex bot engine: bots can run on OpenAI Codex through `codex app-server`, one persistent thread per bot (resumed
+  across turns, idle parks and daemon restarts), with OptChat memory tools attached over MCP and summaries through
+  `codex exec`. Tools run without asking by default; `DINOBOT_CODEX_ASK_PERMISSIONS=1` asks in the app instead. Plan
+  usage card from Codex's rate limits. Workers can run on Codex (`launch.sh --engine codex`, worker engine setting
+  "Codex"; opt-in, never automatic). New config key `engines.codex.bin` (`CODEX_BIN`).
+- Group chats: `bot-room read <group> [--before|--around <id>] [--limit n]` lets a member bot read the group's
+  history (oldest first; it does not move the bot's seen marker). Catch-up lines carry ids and reply parents (up to
+  5 back) under "Replying to:", and a cut catch-up says how to page back ("…N earlier"). A bot's first message
+  from a group includes the group's description and its members and leads.
+- Dictation: the daemon acknowledges a start at once; audio that arrives before speech recognition is ready is held
+  and passed on in order, and a finish waits for it. Stop no longer leaves the mic unusable for up to 30 s
+  ("Timeout waiting for message (30000ms)") on a cold speech model.
+
+### App
+
+- Dictation: the mic can be pressed again while the stopped clip is still transcribing; texts are delivered once,
+  in order; a failed clip can be retried. "Insert and send" is kept per clip. The same in group chats. Finished
+  dictation senders close their subscriptions.
+- Dictation across a reconnect: a stopped clip waits for the link (up to 60 s per wait) and is resumed under the same
+  id, instead of failing with "Timed out waiting for dictation stream delivery"; the mic and Stop work while the
+  link recovers, and a link lost while the next clip starts keeps the recording.
+- Composer: the bot chat keeps its one engine-and-model menu, now drawn as the app's model chip (provider glyph, short
+  model, thinking, e.g. "Opus 5.5 Medium"), as in v0.1.22, instead of the long "Claude Code · model · thinking" label
+  that ran under the usage ring and mic. The chip is exported to plugins (`ComposerModelChip` in
+  `@getpaseo/plugin/client/ui`); apps without it get a short label with no engine name.
+- Chat list: a list pinned to the bottom stays pinned on iOS when rows are added or grow (it could stop about 60 px
+  short of the end with the scroll-to-bottom button showing).
+
+### Build
+
+- iOS: build 23; the TestFlight scripts say "on battery" instead of exiting silently, the build lock releases on
+  battery, and an internal TestFlight group with access to all builds is no longer posted to (it answered 404).
+  The simulator gate has dictation-restart checks (agent and group composers, holding the link through a
+  reconnect) and a composer-overlap check, and runs faster: parallel simulator slots (`--shards N`), the build lock
+  only around the build, an app cache keyed by the app's inputs (and no expo prebuild when the native project is
+  unchanged).
+- iOS preview updates: the public update-signing certificate is in the app (`certs/ota-certificate.pem`); TestFlight
+  builds from build 24 carry expo-updates switched on with it, and `scripts/ota-preview.sh` signs and publishes a
+  checkout's JS to a daemon for that build (the private key is never in the repo or on a build machine).
+- Release builds compress the packs side by side (same bytes, about 105 s to 68 s).
+
 ## v0.1.24
 
 ### Daemon and bots

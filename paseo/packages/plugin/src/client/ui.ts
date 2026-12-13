@@ -76,6 +76,27 @@ export interface ModelPickerFieldProps extends ModelPickerFieldValue {
  */
 export declare const ModelPickerField: ComponentType<ModelPickerFieldProps> | undefined;
 
+export interface ComposerModelChipProps {
+  /** The host the agent runs on (the plugin surface's `host.id`). */
+  serverId: string;
+  /** The agent's provider: its glyph, and the catalogue the model and thinking names come from. */
+  provider: string;
+  /** The agent's model id; null: the provider's default. */
+  model: string | null;
+  thinkingOptionId: string | null;
+  /** Opens the plugin's menu. */
+  onPress(): void;
+  /** Draws the chip pressed while the plugin's menu is open. */
+  open?: boolean;
+  disabled?: boolean;
+  testID?: string;
+}
+/**
+ * The composer's own model and thinking chips (short names, provider glyph; the phone's one chip on
+ * compact layouts), for an `addAgentModelMenu` trigger. Missing on older apps: feature-detect before use.
+ */
+export declare const ComposerModelChip: ComponentType<ComposerModelChipProps> | undefined;
+
 export interface ExternalLinkProps {
   href: string;
   children: ReactNode;

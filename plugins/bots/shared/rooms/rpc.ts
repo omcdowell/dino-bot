@@ -119,6 +119,29 @@ export const roomsBotPostRpc = defineRpc({
 });
 
 /**
+ * `bot-room read`: a member bot reads the group's history (same caller check as `rooms.bot-post`). One page, oldest
+ * first, as the lines a block carries; `older` is the --before id for the page before it (null: none). Read only.
+ */
+export const roomsBotReadRpc = defineRpc({
+  name: "rooms.bot-read",
+  input: z.object({
+    groupId: GroupIdSchema,
+    before: z.string().min(1).max(80).optional(),
+    around: z.string().min(1).max(80).optional(),
+    limit: z.number().int().min(1).max(100).optional(),
+    agentId: z.string().min(1).optional(),
+    from: z.string().regex(BOT_ID_RE, "not a bot id").optional(),
+  }),
+  output: z.object({
+    ok: z.boolean(),
+    lines: z.array(z.string()),
+    older: z.string().nullable(),
+    code: z.enum(POST_REFUSAL_CODES).optional(),
+    reason: z.string().optional(),
+  }),
+});
+
+/**
  * "Send now" on a message already sent with plain Send: each member that still has it queued gets it steered into its
  * running turn. `botId`: only that member.
  */

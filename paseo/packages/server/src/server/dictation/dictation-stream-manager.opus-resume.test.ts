@@ -283,7 +283,7 @@ describe("dictation resume after a dropped connection", () => {
 });
 
 describe("dictation resume while the first start is still connecting", () => {
-  it("does not restart the stream; the pending start's ack answers both", async () => {
+  it("does not restart the stream; both starts are answered before it connects", async () => {
     const provider = new FakeProvider();
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => {
@@ -308,11 +308,13 @@ describe("dictation resume while the first start is still connecting", () => {
     await manager.handleStart("d1", DICTATION_PCM_FORMAT, { resume: true });
     expect(provider.sessions).toHaveLength(1);
     expect(provider.sessions[0]!.closed).toBe(false);
-    release();
-    await first;
     expect(emitted.filter((m) => m.type === "dictation_stream_ack").map((m) => m.payload)).toEqual([
       { dictationId: "d1", ackSeq: -1, resumed: false },
+      { dictationId: "d1", ackSeq: -1, resumed: true },
     ]);
+    release();
+    await first;
+    expect(emitted.filter((m) => m.type === "dictation_stream_ack")).toHaveLength(2);
   });
 });
 
@@ -456,6 +458,27 @@ describe("dictation retried after its transcript was sent (idempotent on dictati
     ]);
     await second.manager.handleFinish("d1", 1);
     expect(second.finals()).toEqual([{ dictationId: "d1", text: "kept text" }]);
+    expect(second.errors()).toEqual([]);
+    expect(provider.sessions).toHaveLength(1);
+  });
+
+  it("a resume and repeated finish while the first finish still transcribes: one transcript (DR3)", async () => {
+    const { provider, make } = session();
+    const first = make();
+    await first.manager.handleStart("d1", DICTATION_PCM_FORMAT);
+    await chunk(first.manager, 0);
+    await chunk(first.manager, 1);
+    await first.manager.handleFinish("d1", 1);
+    first.manager.cleanupAll(); // the phone's liveness check dropped the socket after Stop
+
+    const second = make();
+    await second.manager.handleStart("d1", DICTATION_PCM_FORMAT, { resume: true });
+    const finishing = second.manager.handleFinish("d1", 1);
+    await transcribe(provider.sessions[0]!, "said once");
+    await finishing;
+
+    expect(second.finals()).toEqual([{ dictationId: "d1", text: "said once" }]);
+    expect(first.finals()).toEqual([]);
     expect(second.errors()).toEqual([]);
     expect(provider.sessions).toHaveLength(1);
   });

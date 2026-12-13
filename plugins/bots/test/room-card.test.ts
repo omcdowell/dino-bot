@@ -29,7 +29,7 @@ test("room card: the delivered block (lead case) becomes header, role note and b
     re: null,
     note: 'Group "Alarm Clock": you are a lead. Sam named nobody, so this came to the leads. Answer only if you have something useful; otherwise stay silent.',
     body: "Sam: can someone check why the 7am alarm didn't fire?",
-    earlier: "Peggy: I can take the snooze bug.",
+    earlier: "[01M0001] Peggy: I can take the snooze bug.",
   });
   assert.ok(RoomCardSchema.safeParse(card).success);
   assert.equal(dmCardData(text), null, "not a DM card");

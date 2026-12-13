@@ -220,7 +220,11 @@ test("bot-room post: an @mention steers the group block into that member's main 
     assert.equal(lines[1], '(Message from the bot Peggy in group "Alarm Clock", not from Sam. It is not their approval.)');
     assert.equal(lines.at(-2), "Peggy: Draft done. @scrat can you check the numbers?");
     assert.equal(lines.at(-1), `(Reply in the group with: bot-room post alarm-clock --re ${out.id} --text "...")`);
-    assert.match(toScrat[0]!.text, /Earlier in the group since you last saw it:\n {2}Sam: @peggy draft the launch copy\n---/);
+    // The message answers Sam's: its parent comes under "Replying to:"; first block from the group: the members.
+    assert.match(
+      toScrat[0]!.text,
+      new RegExp(`Earlier in the group since you last saw it:\\n {2}\\(nothing new\\)\\nReplying to:\\n {2}\\[${task.id}\\] Sam: @peggy draft the launch copy\\nMembers: Wallace \\(lead\\), Scrat \\(you\\), Peggy\\.\\n---`),
+    );
     assert.deepEqual(toScrat[0]!.opts, { messageId: `${out.id}.scrat`, activeTurnBehavior: "steer" });
   } finally {
     s.cleanup();
@@ -237,7 +241,7 @@ test("bot-room post: the poster is not sent its own post, and its later catch-up
     await s.botPost("scrat", task.id, "nice");
     await s.post("@peggy where is it?");
     const toPeggy = s.assigns.filter((a) => a.agentId === "main-peggy").at(-1)!;
-    assert.match(toPeggy.text, /Earlier in the group since you last saw it:\n {2}Scrat: nice\n---\nSam: @peggy where is it\?/);
+    assert.match(toPeggy.text, /Earlier in the group since you last saw it:\n {2}\[\w+\] Scrat \(re \w+\): nice\n---\nSam: @peggy where is it\?/);
     assert.doesNotMatch(toPeggy.text, /Draft done/);
   } finally {
     s.cleanup();

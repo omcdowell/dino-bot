@@ -1,0 +1,7 @@
+# Wait until an element with a test id is on screen. Run with -e ID=<testID> -e TIMEOUT=<ms>.
+appId: ${APP_ID}
+---
+- extendedWaitUntil:
+    visible:
+      id: ${ID}
+    timeout: ${TIMEOUT}

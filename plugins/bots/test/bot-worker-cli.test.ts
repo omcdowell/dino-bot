@@ -211,8 +211,10 @@ test("add --engine agy --session-id records an Antigravity worker and its conver
   const record = h.registry()[0];
   assert.equal(record.engine, "agy");
   assert.equal(record.sessionId, "19643edd-7aff-4196-8121-def1ed298545");
+  assert.equal(await run(["add", "codex-w", "--bot", "emmet-brickowski", "--engine", "codex", "--session-id", "01a268e3-e5e3-7901-80c1-bf9cbb91361c"], h.deps), 0);
+  assert.equal(h.registry()[1].engine, "codex");
   assert.equal(await run(["add", "agy-w", "--bot", "emmet-brickowski", "--engine", "gemini"], h.deps), 2);
-  assert.match(h.err.join("\n"), /--engine must be pi, cc or agy/);
+  assert.match(h.err.join("\n"), /--engine must be pi, cc, agy or codex/);
   // A registry read keeps the engine (resume hints need it).
   assert.equal(await run(["list", "--all"], h.deps), 0);
   assert.ok(h.out.some((l) => l.includes("agy-w")), h.out.join("\n"));

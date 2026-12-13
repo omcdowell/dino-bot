@@ -453,6 +453,9 @@ export class DictationVault {
   private remove(job: JobEntry): void {
     if (this.jobs.get(job.record.dictationId) !== job) return;
     this.jobs.delete(job.record.dictationId);
+    // Its sender listens on the client for acks: drop that, or every removed dictation's sender
+    // stays subscribed (and reachable) for as long as the client lives.
+    job.sender.dispose();
     if (job.record.audioSaved) {
       void this.audio.remove(job.record.dictationId).catch(() => undefined);
     }

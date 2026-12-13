@@ -17,6 +17,9 @@ import type { SdkOptions, SdkUserMessage } from "../server/cc/sdk-types";
 import { CC_SDK_CAPS, CC_TUI_CAPS, ccSession } from "../server/engine/cc";
 import { acpBench, FakeAgent, TEST_TIMEOUTS } from "./acp-fake-agent";
 import { AgyHost } from "../server/agy/engine";
+import { CodexHost } from "../server/codex/engine";
+import { createCodexSession } from "../server/codex/session";
+import { FakeCodexServer } from "./codex-fake-server";
 import { piBench } from "./pi-bench";
 import { acpSession } from "../server/engine/acp/session";
 import {
@@ -818,6 +821,65 @@ async function agyBench(): Promise<Bench> {
   return bench;
 }
 
+let nc = 0;
+async function codexBench(): Promise<Bench> {
+  const server = new FakeCodexServer();
+  const root = join(TMP, `cx${++nc}`);
+  const profile = join(root, "p");
+  mkdirSync(profile, { recursive: true });
+  writeFileSync(join(profile, "config.json"), JSON.stringify({ compactorRunner: "engine" }));
+  let host = new CodexHost(join(root, "codex"));
+  const counter = { received: 0 };
+  const delivered = new Set<string>();
+  const open = async () => {
+    const engine = await host.engine("kit", profile, {
+      env: { ...process.env, DINOBOT_USER: "Owner" },
+      askPermissions: true,
+      codex: (o) => createCodexSession({ ...o, connect: server.connect, interruptTimeoutMs: 500 }),
+      complete: async () => ({ text: "summary" }),
+    });
+    engine.resume();
+    await engine.codex.start();
+    const s = engine.session;
+    const wrapped: EngineSession = {
+      ...s,
+      async send(message) {
+        const r = await s.send(message);
+        if ((r.accepted === "turn" || r.accepted === "into-turn") && !delivered.has(message.id)) {
+          delivered.add(message.id);
+          const k = counter.received++;
+          await until(() => server.received.length > k, "codex holding the message");
+        }
+        return r;
+      },
+    };
+    return wrapped;
+  };
+  const bench: Bench = {
+    session: await open(),
+    puppet: {
+      received: () => server.received,
+      say: (p) => server.say(p),
+      think: (p) => server.think(p),
+      tool: (id, name, r) => server.tool(id, name, r),
+      finish: () => server.finish(),
+      notice: (t) => server.notice(t),
+      deaf: () => void (server.deaf = true),
+      ask: (tool, input) =>
+        tool === "Write" || typeof input.file_path === "string"
+          ? server.askFileChange(String(input.file_path ?? ""))
+          : server.askCommand(String(input.command ?? tool)),
+    },
+  };
+  bench.reopen = async () => {
+    await host.close();
+    host = new CodexHost(join(root, "codex"));
+    return (bench.session = await open());
+  };
+  cleanup.push(() => host.close());
+  return bench;
+}
+
 // ---------------------------------------------------------------- over the SDK runtime with a fake Claude Agent SDK
 
 /** A pushable async queue (Claude Code's messages out). */
@@ -1022,6 +1084,7 @@ conformance("Claude Code over the SDK runtime and a fake SDK (server/engine/cc.t
 conformance("an ACP agent with agy's rules over a fake ACP agent (server/engine/acp/session.ts)", () => acpBench(cleanup));
 conformance("an ACP agent that takes image blocks (server/engine/acp/session.ts)", () => acpBench(cleanup, { imageBlocks: true }, { image: true }));
 conformance("Antigravity with OptChat memory over a fake ACP agent (server/agy/engine.ts)", agyBench);
+conformance("Codex with OptChat memory over a fake codex app-server (server/codex/engine.ts)", codexBench);
 conformance("pi through Paseo's pi provider over a scripted pi (test/pi-bench.ts)", async () => {
   const cwd = join(TMP, `p${++npi}`);
   mkdirSync(cwd, { recursive: true });

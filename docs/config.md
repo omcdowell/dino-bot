@@ -121,6 +121,7 @@ file in advance. Provider sign-in still happens on the phone (or with `setup.sig
 | `engines.claudeCode.sdkDir` | text |  | `DINOBOT_CLAUDE_SDK_DIR` | Where the Claude Agent SDK is installed. Default: the one setup fetched. *daemon.env* `DINOBOT_CLAUDE_SDK_DIR` (only when set) |
 | `engines.pi.bin` | text |  | `DINOBOT_PI_BIN` | The pi binary bots run. Default: found on PATH. *daemon.env* `DINOBOT_PI_BIN` (only when set) |
 | `engines.agy.bin` | text |  | `AGY_BIN` | The Antigravity CLI. Default: agy's own install folder. *daemon.env* `AGY_BIN` (only when set) |
+| `engines.codex.bin` | text |  | `CODEX_BIN` | The OpenAI Codex CLI. Default: ~/.local/bin/codex, then PATH. *daemon.env* `CODEX_BIN` (only when set) |
 | `optchat.busyWaitMs` | whole number ≥ 0 |  | `OPTCHAT_BUSY_WAIT_MS` | optchat: how long a starting bot waits for a busy profile. Default: 10000. *daemon.env* `OPTCHAT_BUSY_WAIT_MS` (only when set) |
 | `optchat.searchProviders` | list of strings |  | `OPTCHAT_SEARCH_PROVIDERS` | optchat: web search providers, in order (`all`: the package's list). *daemon.env* `OPTCHAT_SEARCH_PROVIDERS` (only when set) |
 | `retention.mediaDays` | whole number ≥ 0 | `90` |  | Days media is kept (0 = forever). |
@@ -161,6 +162,7 @@ is written (setup, update, `dinobot config set`). Rollback flags were `=0`; the 
 | `AGY_BIN` | `engines.agy.bin` |
 | `BOT_DM_HOP_CAP` | `bots.dm.hopCap` |
 | `BOT_DM_PAIR_CAP` | `bots.dm.pairCap` |
+| `CODEX_BIN` | `engines.codex.bin` |
 | `DINOBOT_AUTO_RESUME` | `bots.autoResume` |
 | `DINOBOT_CLAUDE_SDK_DIR` | `engines.claudeCode.sdkDir` |
 | `DINOBOT_ENGINE_IDLE_MINUTES` | `engines.idleMinutes` |
@@ -240,6 +242,7 @@ Written by DinoBot into daemon.env from config (edit the key, not the file):
 | `DINOBOT_CLAUDE_SDK_DIR` | `engines.claudeCode.sdkDir` |
 | `DINOBOT_PI_BIN` | `engines.pi.bin` |
 | `AGY_BIN` | `engines.agy.bin` |
+| `CODEX_BIN` | `engines.codex.bin` |
 | `OPTCHAT_BUSY_WAIT_MS` | `optchat.busyWaitMs` |
 | `OPTCHAT_SEARCH_PROVIDERS` | `optchat.searchProviders` |
 
@@ -247,7 +250,7 @@ Written by DinoBot into daemon.env from config (edit the key, not the file):
 
 The complete list of variables the code reads (found by `build/env-scan.mjs`), by kind.
 
-### Overrides (36)
+### Overrides (37)
 
 Still environment variables, on purpose: where a release comes from, which data folder, which binary, secrets. Set them in the shell (install, update) or in daemon.env (the daemon).
 
@@ -263,6 +266,7 @@ Still environment variables, on purpose: where a release comes from, which data 
 | `DINOBOT_ALLOW_UNSIGNED` | Accept a release without a signature (unsafe; mirrors without signatures). |
 | `DINOBOT_ALLOW_UNVERIFIED` | Accept a release whose signature cannot be checked (unsafe). |
 | `DINOBOT_BASE_URL` | Download releases from this URL (a mirror). |
+| `DINOBOT_CODEX_ASK_PERMISSIONS` | Codex bots: =1 asks the owner before commands or edits run instead of auto-approving. |
 | `DINOBOT_COSIGN` | The verifier binary to use. |
 | `DINOBOT_FORMAT` | Tarball format to download: zst or gz. |
 | `DINOBOT_HOME` | Where this install's data lives (lib/data-root.mjs). Must be known before config.json can be read. |
@@ -418,11 +422,11 @@ Set by DinoBot, the daemon or the bots plugin for their own child processes. Do 
 | `PASEO_WORKSPACE_ID` | Set by the daemon in agent and terminal processes. |
 | `PI_CODING_AGENT_DIR` | pi's folder; set from engines.pi.dir. |
 
-### Other programs' variables (38)
+### Other programs' variables (39)
 
 Read, not owned: the system, a terminal, a provider's SDK.
 
-`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTIGRAVITY_HOME`, `APPIMAGE`, `CI`, `CLAUDE_CONFIG_DIR`, `COLUMNS`, `COMSPEC`, `DISPLAY`, `ELECTRON_NO_ATTACH_CONSOLE`, `ELECTRON_RUN_AS_NODE`, `ESBUILD_BINARY_PATH`, `FORCE_COLOR`, `GITHUB_REPOSITORY`, `GIT_CONFIG_COUNT`, `HOME`, `LD_LIBRARY_PATH`, `LEFTHOOK`, `LINES`, `LOCALAPPDATA`, `MCP_DEBUG`, `NODE_ENV`, `NO_COLOR`, `OPENROUTER_API_KEY`, `PATH`, `PATHEXT`, `PI_CODING_AGENT_SESSION_DIR`, `SHELL`, `SSH_CONNECTION`, `SSH_TTY`, `TERM`, `USER`, `VITEST`, `WAYLAND_DISPLAY`, `WSL_DISTRO_NAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`
+`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `ANTIGRAVITY_HOME`, `APPIMAGE`, `CI`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COLUMNS`, `COMSPEC`, `DISPLAY`, `ELECTRON_NO_ATTACH_CONSOLE`, `ELECTRON_RUN_AS_NODE`, `ESBUILD_BINARY_PATH`, `FORCE_COLOR`, `GITHUB_REPOSITORY`, `GIT_CONFIG_COUNT`, `HOME`, `LD_LIBRARY_PATH`, `LEFTHOOK`, `LINES`, `LOCALAPPDATA`, `MCP_DEBUG`, `NODE_ENV`, `NO_COLOR`, `OPENROUTER_API_KEY`, `PATH`, `PATHEXT`, `PI_CODING_AGENT_SESSION_DIR`, `SHELL`, `SSH_CONNECTION`, `SSH_TTY`, `TERM`, `USER`, `VITEST`, `WAYLAND_DISPLAY`, `WSL_DISTRO_NAME`, `XDG_CONFIG_HOME`, `XDG_RUNTIME_DIR`, `XDG_STATE_HOME`
 
 ### Test hooks (13)
 

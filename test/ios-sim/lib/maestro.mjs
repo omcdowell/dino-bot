@@ -2,7 +2,7 @@
 // processes share the simulator's XCTest driver and trip over each other, so every flow and every
 // hierarchy dump goes through one queue.
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 
 export function run(cmd, args, { timeoutMs = 300_000, input, env } = {}) {
@@ -19,7 +19,11 @@ export function run(cmd, args, { timeoutMs = 300_000, input, env } = {}) {
 }
 
 /**
- * @param {{ udid: string, appId: string, flowsDir: string, workDir: string, maestro?: string, log?: (s: string) => void }} o
+ * driverPort: the iOS driver's host port for `maestro hierarchy`. Without it every hierarchy dump on
+ * the Mac starts (or reuses) a driver on Maestro's fixed 22087, and with two simulators at once a dump
+ * can come from the other simulator's driver (seen 12 Dec: J2 read the other slot's screen). Flows
+ * (`maestro test`) already pick a free port per run.
+ * @param {{ udid: string, appId: string, flowsDir: string, workDir: string, maestro?: string, driverPort?: number|string, log?: (s: string) => void }} o
  */
 export function createMaestro(o) {
   const bin = o.maestro ?? "maestro";
@@ -47,6 +51,7 @@ export function createMaestro(o) {
       const r = await run(bin, args, { timeoutMs });
       const ok = r.code === 0;
       writeFileSync(join(o.workDir, `flow-${id}-${name}.log`), `${r.out}\n${r.err}`);
+      if (ok) dropSimulatorLogs(join(o.workDir, `flow-${id}-${name}`));
       log(`maestro ${name} ${ok ? "ok" : `FAILED (${r.code})`} in ${Date.now() - t0} ms`);
       return { ok, out: r.out + r.err };
     });
@@ -55,10 +60,11 @@ export function createMaestro(o) {
   /** The accessibility tree as JSON (maestro hierarchy). */
   function hierarchy() {
     return enqueue(async () => {
-      const r = await run(bin, ["--udid", o.udid, "hierarchy"], { timeoutMs: 120_000 });
+      const port = o.driverPort ? ["--driver-host-port", String(o.driverPort)] : [];
+      const r = await run(bin, ["--udid", o.udid, ...port, "hierarchy"], { timeoutMs: 120_000 });
       const i = r.out.indexOf("{");
       if (r.code !== 0 || i < 0) throw new Error(`maestro hierarchy failed (${r.code}): ${(r.err || r.out).slice(-400)}`);
-      return JSON.parse(r.out.slice(i));
+      return JSON.parse(firstJsonObject(r.out.slice(i)));
     });
   }
 
@@ -69,6 +75,40 @@ export function createMaestro(o) {
     idle: () => chain,
     get busy() { return pending > 0; },
   };
+}
+
+/** The first complete JSON object of a text (braces inside strings skipped). maestro hierarchy
+ * sometimes prints more after the tree ("Unexpected non-whitespace character after JSON": 2 of a
+ * single run's dumps, 9 when two runs share the Mac), and a dump that failed to parse reads as an
+ * empty screen. Text with no complete object is returned whole, so JSON.parse reports the error. */
+export function firstJsonObject(text) {
+  let depth = 0, inStr = false, esc = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (c === "\\") esc = true;
+      else if (c === '"') inStr = false;
+    } else if (c === '"') inStr = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return text.slice(0, i + 1);
+  }
+  return text;
+}
+
+/** Maestro copies the whole simulator's system log into every flow's debug output
+ * (logs/device-simulator.log, 2-15 MB each: 246 of a run's 354 MB on 12 Dec). The app's own log is
+ * device.log; a passed flow's copy goes, a failed flow keeps its copy. */
+export function dropSimulatorLogs(dir) {
+  let names = [];
+  try { names = readdirSync(dir, { recursive: true }); } catch { return 0; }
+  let n = 0;
+  for (const f of names) {
+    if (String(f).split(/[\\/]/).pop() !== "device-simulator.log") continue;
+    rmSync(join(dir, String(f)), { force: true });
+    n += 1;
+  }
+  return n;
 }
 
 export function createSimctl(udid) {
@@ -85,6 +125,11 @@ export function createSimctl(udid) {
     },
     async terminate(appId) {
       await x("terminate", udid, appId); // fails harmlessly when the app is not running
+    },
+    /** "light" or "dark": the simulator's appearance (the app follows it with its default theme, auto). */
+    async appearance(mode) {
+      const r = await x("ui", udid, "appearance", mode);
+      if (r.code !== 0) throw new Error(`simctl ui appearance failed: ${r.err}`);
     },
     async screenshot(file) {
       const r = await x("io", udid, "screenshot", "--type=png", file);

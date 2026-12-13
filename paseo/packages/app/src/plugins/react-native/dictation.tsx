@@ -35,7 +35,12 @@ export function usePluginDictation(options: PluginDictationOptions): PluginDicta
     optionsRef.current = options;
   }, [options]);
 
-  const onTranscript = useCallback((text: string) => optionsRef.current.onTranscript(text), []);
+  // The clip's own "insert and send" choice goes with its text (see PluginDictationOptions).
+  const onTranscript = useCallback(
+    (text: string, meta: { send: boolean }) =>
+      optionsRef.current.onTranscript(text, { send: meta.send }),
+    [],
+  );
   const onError = useCallback(
     (error: Error) => {
       const handler = optionsRef.current.onError;
@@ -76,9 +81,10 @@ export function usePluginDictation(options: PluginDictationOptions): PluginDicta
       toast.error(unavailableMessage);
       return;
     }
-    if (!canStart()) return;
+    // useDictation applies canStart itself, and lets the mic take the next clip while the
+    // stopped one waits for a reconnect (DR3).
     await startDictation();
-  }, [canStart, startDictation, toast, unavailableMessage]);
+  }, [startDictation, toast, unavailableMessage]);
 
   return {
     ready: isReadyForDictation && !unavailableMessage,

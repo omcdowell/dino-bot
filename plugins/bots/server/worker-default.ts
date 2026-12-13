@@ -15,6 +15,8 @@ export interface WorkerDefaultDeps {
   piSignIns: () => string[];
   /** agy (Antigravity) is installed (agy/cli.ts findAgy); absent: false. Only a warning in the app: agy is never automatic. */
   agyInstalled?: () => boolean;
+  /** codex (OpenAI Codex) is installed (codex/cli.ts findCodex); absent: false. Opt-in only: never automatic. */
+  codexInstalled?: () => boolean;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -31,7 +33,14 @@ export async function workerDefault(root: string, deps: WorkerDefaultDeps): Prom
       return false;
     }
   })();
-  return { engine: engine ?? "auto", effective: engine ?? (claudeCode ? "cc" : "pi"), claudeCode, pi, agy };
+  const codex = (() => {
+    try {
+      return deps.codexInstalled?.() === true;
+    } catch {
+      return false;
+    }
+  })();
+  return { engine: engine ?? "auto", effective: engine ?? (claudeCode ? "cc" : "pi"), claudeCode, pi, agy, codex };
 }
 
 export async function setWorkerDefault(root: string, engine: WorkerDefaultDto["engine"], deps: WorkerDefaultDeps): Promise<WorkerDefaultDto> {

@@ -38,6 +38,10 @@ import { engineIdleMs, IdleStop } from "./server/engine/idle";
 import { createAgyProvider } from "./server/agy/provider";
 import { createAgyUsageSource } from "./server/agy/usage-source";
 import { findAgy } from "./server/agy/cli";
+import { CodexHost } from "./server/codex/engine";
+import { createCodexProvider } from "./server/codex/provider";
+import { createCodexUsageSource } from "./server/codex/usage-source";
+import { findCodex } from "./server/codex/cli";
 import { BotPrompts, onPath } from "./server/bot-prompt";
 import { stripProfiles } from "./server/bot-dm-block";
 import { botEnv, loadSettings, readSettingsAt, writeRoomFullTools } from "./server/settings";
@@ -107,6 +111,7 @@ import { providerInstallRpc, providerInstallStatusRpc, providerListRpc, provider
 import {
   ROOMS_EVENT,
   roomsBotPostRpc,
+  roomsBotReadRpc,
   roomsListRpc,
   roomsPostRpc,
   roomsSendNowRpc,
@@ -138,6 +143,7 @@ export default function contribute(server: PluginServerContext) {
   // Rate-limit auto-resume (server/limits.ts): bots and workers a 429 stopped are resumed when the limit resets.
   // Rollback: DINOBOT_AUTO_RESUME=0 and a restart (nothing recorded, resumed or shown).
   let ccUsage: ReturnType<typeof createCcUsageSource> | null = null;
+  let codexUsage: ReturnType<typeof createCodexUsageSource> | null = null;
   const limitsHost = createLimitsHost({
     env: process.env,
     botsRoot: root,
@@ -145,6 +151,7 @@ export default function contribute(server: PluginServerContext) {
     registryPath: defaultRegistryPath(),
     proxyReport: extensions.hasQuota() ? () => extensions.report() : undefined,
     ccReport: (bot) => (ccUsage ? ccUsage.fetch({ bot }) : Promise.reject(new Error("no usage source"))),
+    codexReport: (bot) => (codexUsage ? codexUsage.fetch({ bot }) : Promise.reject(new Error("no usage source"))),
     log: (line) => console.warn(`[bots] ${line}`),
   });
   limitsHost?.limits.start();
@@ -160,13 +167,32 @@ export default function contribute(server: PluginServerContext) {
       warn: (line) => console.warn(line),
     });
   });
-  // A bot's profile has one holder: an engine switch (Claude Code <-> Antigravity) lets the other host's idle engine go.
+  // A bot's profile has one holder: an engine switch (Claude Code <-> Antigravity <-> Codex) lets the other hosts' idle engines go.
   let agyHost: AgyHost | null = null;
-  const ccHost = new CcHost(join(root, ".cc"), (bot) => agyHost?.releaseIdle(bot) ?? Promise.resolve());
-  // Engine idle-stop (server/engine/idle.ts): an idle bot's Claude Code or agy stops after DINOBOT_ENGINE_IDLE_MINUTES
+  let codexHost: CodexHost | null = null;
+  const ccHost = new CcHost(join(root, ".cc"), async (bot) => {
+    await agyHost?.releaseIdle(bot);
+    await codexHost?.releaseIdle(bot);
+  });
+  // Engine idle-stop (server/engine/idle.ts): an idle bot's Claude Code, agy or codex stops after DINOBOT_ENGINE_IDLE_MINUTES
   // (default 15) and starts again with its next message. Rollback: DINOBOT_ENGINE_IDLE_MINUTES=never and a restart.
   const idle = new IdleStop({ idleMs: engineIdleMs(process.env), note: (line) => console.warn(line) });
-  agyHost = new AgyHost(join(root, ".agy"), (bot) => ccHost.releaseIdle(bot), idle);
+  agyHost = new AgyHost(
+    join(root, ".agy"),
+    async (bot) => {
+      await ccHost.releaseIdle(bot);
+      await codexHost?.releaseIdle(bot);
+    },
+    idle,
+  );
+  codexHost = new CodexHost(
+    join(root, ".codex"),
+    async (bot) => {
+      await ccHost.releaseIdle(bot);
+      await agyHost?.releaseIdle(bot);
+    },
+    idle,
+  );
   // Cache marks in the view for bots that ask (cc.viewCache / DINOBOT_CC_VIEW_CACHE=1): started on the first one; off by default.
   const viewCache = new ViewCacheShim({ stateDir: join(root, ".cc"), warn: (line) => console.warn(line) });
   const ccMods = ccModsDir(process.env);
@@ -210,6 +236,20 @@ export default function contribute(server: PluginServerContext) {
     }),
   );
   server.registerUsageSource(createAgyUsageSource({ botsRoot: root }));
+  // Bots on OpenAI Codex (provider optchat-codex): OptChat memory here, one persistent thread per bot through
+  // `codex app-server --stdio` (server/codex/), using the owner's own Codex sign-in.
+  server.registerProvider(
+    createCodexProvider({
+      host: codexHost,
+      skillsDir: pluginSkillsDirFor(ccMods),
+      botsRoot: root,
+      optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
+      warn: (message) => console.warn(message),
+      onTurnEnd: limitsHost ? (bot, e) => limitsHost.engineTurnEnd("codex", bot, e) : undefined,
+    }),
+  );
+  codexUsage = createCodexUsageSource({ botsRoot: root, botDir: (bot) => codexHost!.botDir(bot) });
+  server.registerUsageSource(codexUsage);
   // Project and agent lists: listed once, then followed through the daemon's lifecycle hooks with a
   // full resync every LISTS_RESYNC_MS (server/bots.ts DaemonLists). Without hooks every read lists.
   const lists = new DaemonLists();
@@ -621,11 +661,17 @@ export default function contribute(server: PluginServerContext) {
     }),
   );
   server.handle(roomsBotPostRpc, (input, { paseo }) => rooms.botPost(roomsSdk(paseo), input));
+  server.handle(roomsBotReadRpc, (input, { paseo }) => rooms.botRead(roomsSdk(paseo), input));
   server.handle(roomsSendNowRpc, ({ groupId, msgId, botId }, { paseo }) => rooms.sendNow(roomsSdk(paseo), groupId, msgId, botId));
   // Group chat tools (settings `rooms.fullTools`): read fresh from the file, written keeping every other key.
   // pi-optchat reads the same file on each room turn, so no plugin reload or daemon restart is needed.
   // Settings › Host › Agents › Workers: the global default engine for herdr workers (server/worker-default.ts).
-  const workerDeps = { claudeSignedIn: () => claudeSignedIn(process.env), piSignIns: () => piSignIns(defaultPiAgentDir()), agyInstalled: () => findAgy(process.env) !== null };
+  const workerDeps = {
+    claudeSignedIn: () => claudeSignedIn(process.env),
+    piSignIns: () => piSignIns(defaultPiAgentDir()),
+    agyInstalled: () => findAgy(process.env) !== null,
+    codexInstalled: () => findCodex(process.env) !== null,
+  };
   server.handle(workersSettingsRpc, () => workerDefault(root, workerDeps));
   server.handle(workersSettingsSetRpc, ({ engine }) => setWorkerDefault(root, engine, workerDeps));
   server.handle(roomsSettingsRpc, () => ({ fullTools: readSettingsAt(root).rooms.fullTools }));
@@ -688,6 +734,7 @@ export default function contribute(server: PluginServerContext) {
     }
     await ccHost.releaseIdle(botId);
     await agyHost!.releaseIdle(botId);
+    await codexHost!.releaseIdle(botId);
     await botFiles.setChat(botId, chat);
     const result = await service.newChat(botId, sdk(paseo), { carry: false });
     syncKeepLive(paseo, true);
@@ -747,14 +794,14 @@ export default function contribute(server: PluginServerContext) {
       sha256: pack.sha256,
     };
   });
-  server.handle(roomsCreateRpc, ({ name, members, leads }) => {
-    const group = createGroup(groupsFile, root, { id: groupIdFor(name), name, members, leads });
+  server.handle(roomsCreateRpc, ({ name, members, leads, description }) => {
+    const group = createGroup(groupsFile, root, { id: groupIdFor(name), name, members, leads, ...(description ? { description } : {}) });
     botPrompts.refreshAll(warn);
     emit?.(ROOMS_EVENT, { rev: ++roomsRev, data: { groupId: group.id } });
     return { groupId: group.id };
   });
-  server.handle(roomsRenameRpc, ({ groupId, name }) => {
-    renameGroup(groupsFile, groupId, name);
+  server.handle(roomsRenameRpc, ({ groupId, name, description }) => {
+    renameGroup(groupsFile, groupId, name, description);
     emit?.(ROOMS_EVENT, { rev: ++roomsRev, data: { groupId } });
     return { ok: true as const };
   });
@@ -787,6 +834,7 @@ export default function contribute(server: PluginServerContext) {
   return () => {
     void ccHost.close();
     void agyHost.close();
+    void codexHost.close();
     viewCache.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);

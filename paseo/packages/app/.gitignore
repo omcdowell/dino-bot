@@ -45,3 +45,5 @@ app-example
 # generated native folders
 /ios
 /android
+# The OTA code-signing CERTIFICATE is public and built into the app (certs/README.md); no key here.
+!certs/ota-certificate.pem

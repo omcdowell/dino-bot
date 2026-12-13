@@ -1,0 +1,8 @@
+# Scroll a modal sheet upward to reveal lower fields (e.g. the bot engine and model picker).
+appId: ${APP_ID}
+---
+- swipe:
+    start: "50%,82%"
+    end: "50%,32%"
+    duration: 400
+- waitForAnimationToEnd

@@ -49,7 +49,7 @@
 set -eu
 
 usage() {
-  echo "usage: launch.sh <name> <brief-file> <minutes> [cwd]   (first, optional: --engine pi|cc|agy)" >&2
+  echo "usage: launch.sh <name> <brief-file> <minutes> [cwd]   (first, optional: --engine pi|cc|agy|codex)" >&2
   exit 2
 }
 fail() {
@@ -63,7 +63,7 @@ if [ "${1:-}" = --engine ]; then
   ENGINE=$2
   shift 2
 fi
-case $ENGINE in '' | pi | cc | agy) ;; *) echo "launch: engine must be pi, cc or agy" >&2; exit 2 ;; esac
+case $ENGINE in '' | pi | cc | agy | codex) ;; *) echo "launch: engine must be pi, cc, agy or codex" >&2; exit 2 ;; esac
 [ $# -ge 3 ] && [ $# -le 4 ] || usage
 NAME=$1
 BRIEF=$2
@@ -99,8 +99,8 @@ MODEL=$(printf '%s\n' "$DEFAULTS" | sed -n 2p)
 SESSION_ID="$NAME-$(date +%Y%m%d-%H%M%S)"
 # Claude Code wants a UUID session id.
 [ "$ENGINE" != cc ] || SESSION_ID=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
-# agy picks its own conversation id; launch-agy.sh reads it from agy's log after the first prompt.
-[ "$ENGINE" != agy ] || SESSION_ID=
+# agy and codex pick their own conversation/thread ids.
+[ "$ENGINE" != agy ] && [ "$ENGINE" != codex ] || SESSION_ID=
 
 # get <path.to.value>: reads herdr's JSON on stdin (node is always there; jq may not be).
 get() {
@@ -141,6 +141,8 @@ if [ "$ENGINE" = cc ]; then
   . "$(cd "$(dirname "$0")" && pwd)/launch-cc.sh"
 elif [ "$ENGINE" = agy ]; then
   . "$(cd "$(dirname "$0")" && pwd)/launch-agy.sh"
+elif [ "$ENGINE" = codex ]; then
+  . "$(cd "$(dirname "$0")" && pwd)/launch-codex.sh"
 else
 # Same pi sign-ins as the bots (see PI_CODING_AGENT_DIR above): set in the pane's shell, which herdr
 # then types `pi ...` into (after the shell's own start-up files, so they cannot undo it).
@@ -188,8 +190,8 @@ fi
 
 PROMPT="Read and carry out $BRIEF (about $MINUTES min). When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
 arrived() {
-  if [ "$ENGINE" = agy ]; then
-    # No session file to read: agy at work (herdr's status) means the prompt went in.
+  if [ "$ENGINE" = agy ] || [ "$ENGINE" = codex ]; then
+    # No session file to read yet: the agent at work (herdr's status) means the prompt went in.
     herdr agent get "$NAME" 2>/dev/null | grep -qE '"agent_status": *"(working|blocked)"'
     return
   fi
@@ -229,7 +231,7 @@ bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$S
   bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" ${SESSION_FILE:+--session "$SESSION_FILE"} >/dev/null 2>&1 ||
   bot-worker add "$NAME" --pane "$PANE" --bot "$BOT" >/dev/null || echo "launch: bot-worker add failed; run it yourself: bot-worker add $NAME" >&2
 
-INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc,launch_id,since,agy,effort]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,launch_id,since,...(engine==="cc"?{engine,cc_dir:cc}:engine==="agy"?{engine,agy_dir:agy,effort}:{})}))' \
+INFO=$(node -e 'const [name,bot,project,workspace,tab,pane,cwd,brief,minutes,model,session_id,session_file,engine,cc,launch_id,since,agy,effort]=process.argv.slice(1);process.stdout.write(JSON.stringify({name,bot,project,workspace,tab,pane,cwd,brief,minutes:Number(minutes),model:model||null,session_id,session_file,launch_id,since,...(engine==="cc"?{engine,cc_dir:cc}:engine==="agy"?{engine,agy_dir:agy,effort}:engine==="codex"?{engine,effort}:{})}))' \
   "$NAME" "$BOT" "$PROJECT" "$WS" "$TAB" "$PANE" "$CWD" "$BRIEF" "$MINUTES" "$MODEL" "$SESSION_ID" "$SESSION_FILE" "$ENGINE" "${CCDIR:-}" "$LAUNCH_ID" "$LAUNCH_SINCE" "${AGYDIR:-}" "${EFFORT:-}")
 printf '%s\n' "$INFO" >"${BRIEF%.md}.launch.json"
 printf '%s\n' "$INFO"

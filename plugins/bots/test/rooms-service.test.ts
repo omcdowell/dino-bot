@@ -134,6 +134,11 @@ test("Sam with no @name: only the lead gets the block in its main chat, queued, 
       [
         "[room alarm-clock msg 01M0001 from user to wallace hop=0 re=-]",
         '(Group "Alarm Clock": you are a lead. Sam named nobody, so this came to the leads. Answer only if you have something useful; otherwise stay silent.)',
+        // First block from the group: who is in it.
+        "Earlier in the group since you last saw it:",
+        "  (nothing new)",
+        "Members: Wallace (lead, you), Scrat, Peggy.",
+        "---",
         "Sam: when is the launch?",
         '(Reply in the group with: bot-room post alarm-clock --re 01M0001 --text "...") Stay silent if you have nothing to add.',
       ].join("\n"),
@@ -190,7 +195,7 @@ test("catch-up: a block carries the group lines the bot has not been sent since 
     await s.botPost("peggy", a.id, "peggy chimes in");
     await s.post("@scrat second");
     const block = s.to("scrat").at(-1)!.text;
-    assert.match(block, /\nEarlier in the group since you last saw it:\n {2}Sam: @peggy something for peggy\n {2}Peggy: peggy chimes in\n---\nSam: @scrat second\n/);
+    assert.match(block, /\nEarlier in the group since you last saw it:\n {2}\[01M0002\] Sam: @peggy something for peggy\n {2}\[01M0004\] Peggy \(re 01M0001\): peggy chimes in\n---\nSam: @scrat second\n/);
     assert.doesNotMatch(block, /my answer/);
     assert.doesNotMatch(block, /@scrat first/, "already sent");
     // The next block starts after this one.
@@ -211,8 +216,12 @@ test("catch-up caps: newest DIGEST_MAX_MSGS lines, then '(…n earlier)'; multi-
   assert.equal(cut, 10);
   assert.equal(lines[0]!.text, "line 11");
   const text = blockText({ group, msg: cur, bot: "b", reason: "named", earlier: catchUp([m(1, "a", "two\nlines"), cur], "b", undefined, cur.id) });
-  assert.match(text, /\n {2}a: two\n {4}lines\n---\n/);
-  assert.match(blockText({ group, msg: cur, bot: "b", reason: "named", earlier: { lines, cut } }), /\n {2}\(…10 earlier\)\n {2}Sam: line 11\n/);
+  assert.match(text, /\n {2}\[01M0001\] a: two\n {4}lines\n---\n/);
+  // The cut line names the command that pages back from the oldest line shown.
+  assert.match(
+    blockText({ group, msg: cur, bot: "b", reason: "named", earlier: { lines, cut } }),
+    /\n {2}\(…10 earlier: bot-room read g --before 01M0011\)\n {2}\[01M0011\] Sam: line 11\n/,
+  );
 });
 
 test("busy bot: Sam's lines queue; member shows queued n with the pending ids; turn_ended marks read, the next queued one works", async () => {

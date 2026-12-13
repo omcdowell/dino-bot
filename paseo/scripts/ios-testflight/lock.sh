@@ -2,15 +2,15 @@
 # lock.sh take|release|status: the Mac's shared build lock ($TF_SIM/.paseo-build.lock, shlock),
 # held by a sleep process for the whole build (prep, sign) so no other build or simulator run
 # changes the Mac's Xcode state in between. A live holder is never broken: take exits 75.
-# The holder's pid is kept in $DINOBOT_TF_HOME/holder.pid; release only ever removes our own lock.
+# The holder's pid is kept in <lock>.holder; release only ever removes our own lock.
+# Only take reads env.sh: its charger guard runs `exit 75` on battery, and release must still work
+# then (a build stopped by the guard would otherwise leave the lock held for 12 h).
 set -u
 TF_SIM=${TF_SIM:-$HOME/Code/paseo-sim}
-source $TF_SIM/env.sh >/dev/null 2>&1 || { echo "on battery (charger guard): not taking the lock"; exit 75; }
-[[ -n ${DINOBOT_TF_HOME:-} ]] || { echo "DINOBOT_TF_HOME is not set in $TF_SIM/env.sh"; exit 1; }
-LOCK=${DINOBOT_TF_LOCK:-$TF_SIM/.paseo-build.lock}; HPF=$DINOBOT_TF_HOME/holder.pid
-mkdir -p $DINOBOT_TF_HOME
+LOCK=${DINOBOT_TF_LOCK:-$TF_SIM/.paseo-build.lock}; HPF=$LOCK.holder
 case ${1:-status} in
 take)
+  ( source $TF_SIM/env.sh >/dev/null 2>&1 ) || { echo "on battery (env.sh charger guard): not taking the lock"; exit 75; }
   if [[ -e $LOCK ]]; then
     p=$(cat $LOCK)
     if kill -0 $p 2>/dev/null; then echo "lock held by live pid $p: $(ps -o command= -p $p)"; exit 75; fi

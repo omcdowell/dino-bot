@@ -1,0 +1,50 @@
+# DR2: dictation-stop-and-restart.yaml on the group chat screen, with its own screenshot names
+# (group-dictation-stopped, group-dictation-recording-again). The overlay is the app's, lent to the
+# bots plugin; the plugin must pass it onStartAgain for the mic (dictation-start-again) to show.
+# Run with -e MIC_TIMEOUT=<ms>.
+# Taps do not wait for the screen to settle (waitToSettleTimeoutMs): the spinner keeps it moving,
+# and Maestro's settle wait (up to ~10 s a tap on the group screen) let the client's liveness check
+# notice the held link first. Before DR3, offline a press started nothing (canStart).
+# DR3: the link stays held until the app shows "Reconnecting to host" (the drop is certain, not a
+# race with the liveness check); then Stop and the mic must still work. The check brings the link
+# back after this flow and reads the outcome (dictation-outcome). Run with -e MIC_TIMEOUT=<ms>
+# -e RECONNECT_TIMEOUT=<ms>.
+appId: ${APP_ID}
+---
+- tapOn:
+    text: "Insert transcription"
+    waitToSettleTimeoutMs: 500
+- takeScreenshot: group-dictation-stopped
+- extendedWaitUntil:
+    visible:
+      id: "dictation-start-again"
+    timeout: ${MIC_TIMEOUT}
+- tapOn:
+    id: "dictation-start-again"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 15000
+- takeScreenshot: group-dictation-recording-again
+# DR3: the held link is noticed (liveness check, 6-25 s): the app is reconnecting from here on.
+# The agent chat says so in a toast, the group chat in its own banner.
+- extendedWaitUntil:
+    visible:
+      text: ".*(Reconnecting to host|Connection timed out).*"
+    timeout: ${RECONNECT_TIMEOUT}
+- takeScreenshot: group-dictation-reconnecting
+# Stop and the mic must still work mid-reconnect: the stopped clips wait for the link.
+- tapOn:
+    text: "Insert transcription"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "dictation-start-again"
+    timeout: ${MIC_TIMEOUT}
+- tapOn:
+    id: "dictation-start-again"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 15000
+- takeScreenshot: group-dictation-recording-offline

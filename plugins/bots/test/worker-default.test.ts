@@ -8,30 +8,43 @@ import { parseSettings } from "../server/settings";
 import { setWorkerDefault, workerDefault } from "../server/worker-default";
 import { claudePlanReady, claudeSignedIn, resetClaudeAuthCache } from "../server/cc/launch";
 
-test("settings: workerEngine is cc, pi or null (automatic); anything else is automatic", () => {
+test("settings: workerEngine is cc, pi, agy, codex or null (automatic); anything else is automatic", () => {
   assert.equal(parseSettings({}).workerEngine, null);
   assert.equal(parseSettings({ workerEngine: "cc" }).workerEngine, "cc");
   assert.equal(parseSettings({ workerEngine: "pi" }).workerEngine, "pi");
   assert.equal(parseSettings({ workerEngine: "agy" }).workerEngine, "agy");
-  assert.equal(parseSettings({ workerEngine: "codex" }).workerEngine, null);
+  assert.equal(parseSettings({ workerEngine: "codex" }).workerEngine, "codex");
+  assert.equal(parseSettings({ workerEngine: "nonesuch" }).workerEngine, null);
 });
 
-test("the app may set agy (Antigravity) as the global worker default; it is never the automatic choice", async () => {
+test("the app may set agy (Antigravity) or codex (Codex) as the global worker default; neither is automatic", async () => {
   const root = mkdtempSync(join(tmpdir(), "worker-default-agy-set-"));
   try {
     const env = { PASEO_BOTS_ROOT: root };
     let installed = true;
-    const deps = { claudeSignedIn: async () => true, piSignIns: () => [], agyInstalled: () => installed, env };
-    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: false, agy: true });
-    assert.deepEqual(await setWorkerDefault(root, "agy", deps), { engine: "agy", effective: "agy", claudeCode: true, pi: false, agy: true });
+    let codexInstalled = true;
+    const deps = {
+      claudeSignedIn: async () => true,
+      piSignIns: () => [],
+      agyInstalled: () => installed,
+      codexInstalled: () => codexInstalled,
+      env,
+    };
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: false, agy: true, codex: true });
+    assert.deepEqual(await setWorkerDefault(root, "agy", deps), { engine: "agy", effective: "agy", claudeCode: true, pi: false, agy: true, codex: true });
     assert.equal(JSON.parse(readFileSync(join(root, ".settings.json"), "utf8")).workerEngine, "agy");
+    assert.deepEqual(await setWorkerDefault(root, "codex", deps), { engine: "codex", effective: "codex", claudeCode: true, pi: false, agy: true, codex: true });
+    assert.equal(JSON.parse(readFileSync(join(root, ".settings.json"), "utf8")).workerEngine, "codex");
     installed = false;
+    codexInstalled = false;
     assert.equal((await workerDefault(root, deps)).agy, false);
+    assert.equal((await workerDefault(root, deps)).codex, false);
     assert.equal((await workerDefault(root, { ...deps, agyInstalled: () => { throw new Error("x"); } })).agy, false);
-    // The RPC schema takes agy both ways.
+    // The RPC schema takes agy and codex both ways.
     const { WorkerDefaultSchema, workersSettingsSetRpc } = await import("../shared/workers-rpc");
-    assert.equal(WorkerDefaultSchema.parse(await workerDefault(root, deps)).engine, "agy");
+    assert.equal(WorkerDefaultSchema.parse(await workerDefault(root, deps)).engine, "codex");
     assert.equal((workersSettingsSetRpc as any).input.parse({ engine: "agy" }).engine, "agy");
+    assert.equal((workersSettingsSetRpc as any).input.parse({ engine: "codex" }).engine, "codex");
     assert.equal((await setWorkerDefault(root, "auto", deps)).effective, "cc");
   } finally {
     rmSync(root, { recursive: true, force: true });
@@ -44,15 +57,15 @@ test("automatic: Claude Code when signed in (or a cc worker proxy), else pi; a s
     const env = { PASEO_BOTS_ROOT: root };
     let cc = false;
     const deps = { claudeSignedIn: async () => cc, piSignIns: () => ["openai-codex"], env };
-    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "pi", claudeCode: false, pi: true, agy: false });
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "pi", claudeCode: false, pi: true, agy: false, codex: false });
     cc = true;
-    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: true, agy: false });
+    assert.deepEqual(await workerDefault(root, deps), { engine: "auto", effective: "cc", claudeCode: true, pi: true, agy: false, codex: false });
     cc = false;
     assert.equal((await workerDefault(root, { ...deps, env: { ...env, CC_WORKER_BASE_URL: "http://proxy.invalid" } })).effective, "cc");
     assert.equal((await workerDefault(root, { ...deps, claudeSignedIn: async () => Promise.reject(new Error("no claude")) })).effective, "pi");
     writeFileSync(join(root, ".settings.json"), JSON.stringify({ user: { name: "Sam" }, rooms: { fullTools: true } }));
     cc = true;
-    assert.deepEqual(await setWorkerDefault(root, "pi", deps), { engine: "pi", effective: "pi", claudeCode: true, pi: true, agy: false });
+    assert.deepEqual(await setWorkerDefault(root, "pi", deps), { engine: "pi", effective: "pi", claudeCode: true, pi: true, agy: false, codex: false });
     const saved = JSON.parse(readFileSync(join(root, ".settings.json"), "utf8"));
     assert.deepEqual(saved, { user: { name: "Sam" }, rooms: { fullTools: true }, workerEngine: "pi" });
     assert.equal((await setWorkerDefault(root, "auto", deps)).effective, "cc");

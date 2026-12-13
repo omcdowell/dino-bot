@@ -74,8 +74,11 @@ async function tarZst(parent, top, out) {
   const flags = gnuTar() ? ["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mtime=@946684800"] : [];
   if (hasZstd()) {
     // -T1: the same bytes on every builder (zstd's output depends on the worker count only across 0/1).
-    const r = spawnSync("sh", ["-c", `tar ${flags.join(" ")} -C "$1" -cf - "$2" | zstd -q -19 --long=27 -T1 -o "$3" && zstd -q -t "$3"`, "sh", parent, top, out], { stdio: "inherit" });
-    if (r.status !== 0) throw new Error(`packing ${out} failed`);
+    // Async (the packs compress side by side: 74 s one after another on a CI runner, RS1).
+    const { spawn } = await import("node:child_process");
+    const sh = spawn("sh", ["-c", `tar ${flags.join(" ")} -C "$1" -cf - "$2" | zstd -q -19 --long=27 -T1 -o "$3" && zstd -q -t "$3"`, "sh", parent, top, out], { stdio: "inherit" });
+    const code = await new Promise((res) => sh.on("close", (c) => res(c)));
+    if (code !== 0) throw new Error(`packing ${out} failed`);
     return;
   }
   const { spawn } = await import("node:child_process");
@@ -91,6 +94,7 @@ export async function splitPacks(stage, outDir, { env = process.env, log = conso
   const manifestPath = join(stage, "MANIFEST.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const packs = {};
+  const jobs = [];
   for (const pack of Object.keys(DEFS)) {
     if (keep.includes(pack)) {
       packs[pack] = { core: true };
@@ -109,14 +113,23 @@ export async function splitPacks(stage, outDir, { env = process.env, log = conso
     const file = `${top}.tar.zst`;
     const out = join(outDir, file);
     rmSync(out, { force: true });
-    await tarZst(work, top, out);
-    rmSync(work, { recursive: true, force: true });
-    const sum = await sha256(out);
-    writeFileSync(`${out}.sha256`, `${sum}  ${file}\n`);
-    const bytes = statSync(out).size;
-    packs[pack] = { file, sha256: sum, bytes, size };
-    log(`pack     ${file}: ${(bytes / 1048576).toFixed(1)} MB (${(size / 1048576).toFixed(0)} MB unpacked: ${paths.join(" ")})`);
+    packs[pack] = null; // keeps lib/packs.json's order in the MANIFEST
+    // Each pack is its own single-threaded zstd (-T1: the same bytes on every builder), so they
+    // run at once: the same files, a quarter of the wait.
+    jobs.push((async () => {
+      await tarZst(work, top, out);
+      rmSync(work, { recursive: true, force: true });
+      const sum = await sha256(out);
+      writeFileSync(`${out}.sha256`, `${sum}  ${file}\n`);
+      const bytes = statSync(out).size;
+      packs[pack] = { file, sha256: sum, bytes, size };
+      log(`pack     ${file}: ${(bytes / 1048576).toFixed(1)} MB (${(size / 1048576).toFixed(0)} MB unpacked: ${paths.join(" ")})`);
+    })());
   }
+  // allSettled first: no pack's work folder is left half-written when another one fails.
+  const done = await Promise.allSettled(jobs);
+  const bad = done.find((r) => r.status === "rejected");
+  if (bad) throw bad.reason;
   manifest.packs = packs;
   manifest.corePacks = keep;
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);

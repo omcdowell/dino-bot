@@ -1,6 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { hostDictation, insertDictation, keepDraft, keptDrafts, showsDictationOverlay } from "../client/group-dictation";
+import {
+  hostDictation,
+  insertDictation,
+  keepDraft,
+  keptDrafts,
+  showsDictationOverlay,
+  transcriptSends,
+} from "../client/group-dictation";
 
 test("hostDictation: older apps without the API hide the mic", () => {
   // What the 0.11 runtime module looks like (build 27 and older).
@@ -58,4 +65,21 @@ test("keptDrafts: a draft (with dictated text in it) outlives a re-evaluated bun
   assert.equal(keptDrafts(runtime).get("g2"), "other group");
   keepDraft("g1", "", runtime); // sent: the draft is cleared
   assert.equal(keptDrafts(runtime).has("g1"), false);
+});
+
+test("transcriptSends (DR2): each clip keeps its own insert-and-send, whatever a later confirm says", () => {
+  // Clip 1 stopped with insert and send, clip 2 with insert before clip 1's text landed. The old
+  // single flag was cleared by the second confirm, so clip 1 was inserted, not sent.
+  const pending = { current: false };
+  pending.current = true; // confirm 1: insert and send
+  pending.current = false; // confirm 2: insert
+  assert.equal(transcriptSends({ send: true }, pending), true, "clip 1 is sent");
+  assert.equal(transcriptSends({ send: false }, pending), false, "clip 2 is inserted");
+});
+
+test("transcriptSends: apps without meta keep the composer-wide flag, taken once", () => {
+  const pending = { current: true };
+  assert.equal(transcriptSends(undefined, pending), true);
+  assert.equal(pending.current, false);
+  assert.equal(transcriptSends(undefined, pending), false);
 });

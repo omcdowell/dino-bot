@@ -1,0 +1,5 @@
+# Tap an element by its test id. Run with -e ID=<testID>.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: ${ID}

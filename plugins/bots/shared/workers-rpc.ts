@@ -46,12 +46,14 @@ export const WORKERS_POLL_MS = 10_000;
  * Per-bot defaults are not set here: the user asks the bot (its .bot.json `workers`; the workers skill says how).
  */
 export const WorkerDefaultSchema = z.object({
-  engine: z.enum(["auto", "cc", "pi", "agy"]),
-  effective: z.enum(["cc", "pi", "agy"]),
+  engine: z.enum(["auto", "cc", "pi", "agy", "codex"]),
+  effective: z.enum(["cc", "pi", "agy", "codex"]),
   claudeCode: z.boolean(),
   pi: z.boolean(),
   /** Antigravity (agy) is installed where the workers look for it (opt-in only: never the automatic choice). */
   agy: z.boolean(),
+  /** Codex CLI (codex) is installed where the workers look for it (opt-in only: never the automatic choice). */
+  codex: z.boolean(),
 });
 export type WorkerDefaultDto = z.infer<typeof WorkerDefaultSchema>;
 
@@ -63,6 +65,6 @@ export const workersSettingsRpc = defineRpc({
 
 export const workersSettingsSetRpc = defineRpc({
   name: "workers.settings.set",
-  input: z.object({ engine: z.enum(["auto", "cc", "pi", "agy"]) }),
+  input: z.object({ engine: z.enum(["auto", "cc", "pi", "agy", "codex"]) }),
   output: WorkerDefaultSchema,
 });

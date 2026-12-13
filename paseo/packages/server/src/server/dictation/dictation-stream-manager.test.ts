@@ -679,7 +679,7 @@ describe("DictationStreamManager (session cuts its own blocks)", () => {
   });
 });
 
-it("cancellation during STT bootstrap closes the producer and never acknowledges a late connection", async () => {
+it("cancellation during STT bootstrap closes the producer and sends nothing after a late connection", async () => {
   let connected!: () => void;
   const gate = new Promise<void>((resolve) => {
     connected = resolve;
@@ -698,11 +698,15 @@ it("cancellation during STT bootstrap closes the producer and never acknowledges
     stt: new FakeSttProvider(session),
   });
   const starting = manager.handleStart("dictation", "audio/pcm;rate=24000;bits=16");
+  // The start is acknowledged at once; the client never waits on the STT bootstrap.
+  expect(messages).toEqual([
+    { type: "dictation_stream_ack", payload: { dictationId: "dictation", ackSeq: -1 } },
+  ]);
   manager.handleCancel("dictation");
   expect(session.closed).toBe(true);
   connected();
   await starting;
-  expect(messages).toEqual([]);
+  expect(messages).toHaveLength(1);
   manager.cleanupAll();
 });
 
@@ -728,4 +732,68 @@ it("closes every dictation stream when one provider cleanup fails", async () => 
   expect(first.closed).toBe(true);
   expect(second.closed).toBe(true);
   expect(manager.hasDemand).toBe(false);
+});
+
+it("a cold STT session never holds up the start: audio and finish wait for it, then deliver once", async () => {
+  let connected!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    connected = resolve;
+  });
+  class ColdSession extends FakeRealtimeSession {
+    override async connect(): Promise<void> {
+      await gate;
+      this.connected = true;
+    }
+    override appendPcm16(pcm16le: Buffer): void {
+      if (!this.connected) throw new Error("Local STT session not connected");
+      super.appendPcm16(pcm16le);
+    }
+  }
+  const session = new ColdSession();
+  const messages: Array<{ type: string; payload: unknown }> = [];
+  const manager = new DictationStreamManager({
+    logger: pino({ level: "silent" }),
+    emit: (message) => messages.push(message),
+    sessionId: "cold-start",
+    stt: new FakeSttProvider(session),
+    finalTimeoutMs: 5000,
+  });
+  const format = "audio/pcm;rate=24000;bits=16";
+  const acks = () =>
+    messages
+      .filter((m) => m.type === "dictation_stream_ack")
+      .map((m) => (m.payload as { ackSeq: number }).ackSeq);
+
+  const starting = manager.handleStart("d-cold", format);
+  expect(acks()).toEqual([-1]);
+  await manager.handleChunk({
+    dictationId: "d-cold",
+    seq: 0,
+    audioBase64: buildPcmBase64(1000, 2400),
+    format,
+  });
+  await manager.handleChunk({
+    dictationId: "d-cold",
+    seq: 1,
+    audioBase64: buildPcmBase64(2000, 2400),
+    format,
+  });
+  expect(acks()).toEqual([-1, 0, 1]);
+  expect(session.appended).toHaveLength(0);
+  const finishing = manager.handleFinish("d-cold", 1);
+
+  connected();
+  await starting;
+  await finishing;
+  expect(session.appended.map((chunk) => chunk.readInt16LE(0))).toEqual([1000, 2000]);
+  expect(session.commitCalls).toBe(1);
+  expect(messages.some((m) => m.type === "dictation_stream_finish_accepted")).toBe(true);
+
+  session.emitCommitted("seg-1");
+  session.emitTranscript("seg-1", "first words", true);
+  await tick();
+  const finals = messages.filter((m) => m.type === "dictation_stream_final");
+  expect(finals.map((m) => (m.payload as { text: string }).text)).toEqual(["first words"]);
+  expect(messages.find((m) => m.type === "dictation_stream_error")).toBeUndefined();
+  manager.cleanupAll();
 });

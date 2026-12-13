@@ -41,7 +41,7 @@ export function isRateLimit(message: string | null | undefined): boolean {
 }
 
 /** The engines' account names in keys: a bot and a worker on the same engine share a login. */
-export type LimitEngine = "claude-code" | "pi" | "agy";
+export type LimitEngine = "claude-code" | "pi" | "agy" | "codex";
 
 /**
  * What limits us, from the 429's text: a proxy that names a consumer gives its consumer and window; anything else is the engine's

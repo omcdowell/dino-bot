@@ -514,6 +514,7 @@ function MessageInputOverlay({
   onAcceptAndSendRecording,
   onRetryFailedRecording,
   onDiscardFailedRecording,
+  onStartDictationAgain,
   onRealtimeVoiceStop,
 }: {
   showDictationOverlay: boolean;
@@ -537,6 +538,7 @@ function MessageInputOverlay({
   onAcceptAndSendRecording: () => Promise<void>;
   onRetryFailedRecording: () => void;
   onDiscardFailedRecording: () => void;
+  onStartDictationAgain: () => void;
   onRealtimeVoiceStop: () => void;
 }) {
   if (showDictationOverlay) {
@@ -553,6 +555,7 @@ function MessageInputOverlay({
         onAcceptAndSend={onAcceptAndSendRecording}
         onRetry={dictationStatus === "failed" ? onRetryFailedRecording : undefined}
         onDiscard={dictationStatus === "failed" ? onDiscardFailedRecording : undefined}
+        onStartAgain={onStartDictationAgain}
       />
     );
   }
@@ -846,7 +849,6 @@ function toggleRealtimeVoiceImpl(ctx: ToggleRealtimeVoiceContext): void {
 
 interface StartDictationContext {
   dictationUnavailableMessage: string | null | undefined;
-  canStartDictation: () => boolean;
   toast: { error: (msg: string) => void };
   startDictation: () => Promise<void>;
 }
@@ -856,9 +858,8 @@ async function startDictationIfAvailableImpl(ctx: StartDictationContext): Promis
     ctx.toast.error(ctx.dictationUnavailableMessage);
     return;
   }
-  if (!ctx.canStartDictation()) {
-    return;
-  }
+  // useDictation applies canStartDictation itself, and lets the mic take the next clip while
+  // the stopped one waits for a reconnect (DR3).
   await ctx.startDictation();
 }
 
@@ -1243,10 +1244,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         runMessageInputKeyboardAction(action, {
           focusInput: () => textInputRef.current?.focus(),
           isDictationRecording: isDictationActive,
-          markTranscriptForSend: () => {
-            sendAfterTranscriptRef.current = true;
-          },
-          confirmDictation,
+          confirmDictationAndSend: () => confirmDictation({ send: true }),
           cancelDictation,
           startDictation: startDictationIfAvailable,
           toggleRealtimeVoice: handleToggleRealtimeVoiceShortcut,
@@ -1255,7 +1253,6 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
         }),
       getNativeElement: () => (isWeb ? getTextInputNativeElement(textInputRef.current) : null),
     }));
-    const sendAfterTranscriptRef = useRef(false);
     const serverInfo = useSessionStore(
       useCallback(
         (state) => {
@@ -1288,9 +1285,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     }, [onFocusChange]);
 
     const handleDictationTranscript = useCallback(
-      (text: string, _meta: { requestId: string }) => {
-        const autoSend = sendAfterTranscriptRef.current;
-        sendAfterTranscriptRef.current = false;
+      (text: string, meta: { requestId: string; send: boolean }) => {
         receiveDictationTranscript(text, dictatedFlag, {
           value: valueRef.current,
           defaultSendBehavior,
@@ -1300,7 +1295,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
           replaceText,
           attachments,
           cwd,
-          autoSend,
+          autoSend: meta.send,
         });
       },
       [
@@ -1385,30 +1380,25 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     const showOverlay = showDictationOverlay || showRealtimeOverlay;
     const surfacePresentation = resolveComposerSurfacePresentation(showOverlay);
 
-    useEffect(() => {
-      if (isDictating || isDictationProcessing) {
-        return;
-      }
-      sendAfterTranscriptRef.current = false;
-    }, [dictationStatus, isDictating, isDictationProcessing]);
-
     const startDictationIfAvailable = useCallback(
       () =>
         startDictationIfAvailableImpl({
           dictationUnavailableMessage,
-          canStartDictation,
           toast,
           startDictation,
         }),
-      [canStartDictation, dictationUnavailableMessage, startDictation, toast],
+      [dictationUnavailableMessage, startDictation, toast],
     );
+
+    const handleStartDictationAgain = useCallback(() => {
+      void startDictationIfAvailable();
+    }, [startDictationIfAvailable]);
 
     const handleCancelRecording = useCallback(async () => {
       await cancelDictation();
     }, [cancelDictation]);
 
     const handleAcceptRecording = useCallback(async () => {
-      sendAfterTranscriptRef.current = false;
       await confirmDictation();
     }, [confirmDictation]);
 
@@ -1431,8 +1421,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
     );
 
     const handleAcceptAndSendRecording = useCallback(async () => {
-      sendAfterTranscriptRef.current = true;
-      await confirmDictation();
+      await confirmDictation({ send: true });
     }, [confirmDictation]);
 
     const handleRetryFailedRecording = useCallback(() => {
@@ -1890,6 +1879,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
             onAcceptAndSendRecording={handleAcceptAndSendRecording}
             onRetryFailedRecording={handleRetryFailedRecording}
             onDiscardFailedRecording={handleDiscardFailedRecording}
+            onStartDictationAgain={handleStartDictationAgain}
             onRealtimeVoiceStop={handleRealtimeVoiceStop}
           />
         </View>

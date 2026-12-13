@@ -1,0 +1,14 @@
+# Start dictation from the chat composer's mic and wait until it records (the overlay offers
+# "Insert transcription"). The microphone is granted by run-on-mac.sh (simctl privacy); the Allow
+# tap covers a simulator that still asks.
+appId: ${APP_ID}
+---
+- tapOn: "Start dictation"
+- runFlow:
+    when:
+      visible: "Allow"
+    commands:
+      - tapOn: "Allow"
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 20000

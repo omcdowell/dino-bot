@@ -47,6 +47,8 @@ export interface LimitsHostDeps {
   proxyReport?: () => Promise<UsageReport>;
   /** A Claude Code bot's own plan windows (server/cc/usage-source.ts fetch). */
   ccReport?: (bot: string) => Promise<UsageReport>;
+  /** A Codex bot's own plan windows (server/codex/usage-source.ts fetch). */
+  codexReport?: (bot: string) => Promise<UsageReport>;
   log?: (line: string) => void;
   /** Tests: the command runner. */
   run?: Run;
@@ -76,7 +78,8 @@ export function refreshLaunch(launch: LaunchRecord, now: number): LaunchRecord {
   return { ...rest, ts: new Date(now).toISOString() };
 }
 
-const engineOfWorker = (launch: Pick<LaunchRecord, "engine">): LimitEngine => (launch.engine === "cc" ? "claude-code" : launch.engine === "agy" ? "agy" : "pi");
+const engineOfWorker = (launch: Pick<LaunchRecord, "engine">): LimitEngine =>
+  launch.engine === "cc" ? "claude-code" : launch.engine === "agy" ? "agy" : launch.engine === "codex" ? "codex" : "pi";
 
 export interface LimitsHost {
   limits: Limits;
@@ -135,6 +138,9 @@ export function createLimitsHost(deps: LimitsHostDeps): LimitsHost | null {
       }
       if (key.startsWith("claude-code:") && agent.startsWith("bot:") && deps.ccReport) {
         return resetFromReport(await deps.ccReport(agent.slice(4)), null, now());
+      }
+      if (key.startsWith("codex:") && agent.startsWith("bot:") && deps.codexReport) {
+        return resetFromReport(await deps.codexReport(agent.slice(4)), null, now());
       }
       return null;
     },

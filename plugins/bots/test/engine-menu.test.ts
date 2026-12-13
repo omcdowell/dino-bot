@@ -19,7 +19,8 @@ import {
   menuEngine,
   menuNote,
   pickChanged,
-  pickLabel,
+  chipLabel,
+  shortModelName,
   pickOfChat,
   summariesInfo,
   summariesLine,
@@ -39,10 +40,10 @@ describe("the descriptor", () => {
       ENGINE_MENU.map((e) => [e.id, e.label, e.provider]),
       ENGINES.map((e) => [e.id, e.label, e.provider]),
     );
-    assert.deepEqual(MENU_PROVIDERS, ["optchat", "optchat-cc", "optchat-agy"]);
+    assert.deepEqual(MENU_PROVIDERS, ["optchat", "optchat-cc", "optchat-agy", "optchat-codex"]);
     assert.deepEqual(
       ENGINE_MENU.map((e) => e.needsModel),
-      [true, false, false],
+      [true, false, false, false],
     );
   });
 
@@ -55,6 +56,9 @@ describe("the descriptor", () => {
     assert.equal(by.antigravity!.summaries.runner, "engine");
     assert.match(by.antigravity!.summaries.how, /agy -p/);
     assert.deepEqual(by.antigravity!.runners, ["auto", "engine", "pi"]);
+    assert.equal(by.codex!.summaries.runner, "engine");
+    assert.match(by.codex!.summaries.how, /codex exec/);
+    assert.deepEqual(by.codex!.runners, ["auto", "engine", "pi"]);
   });
 
   it("an engine summarises on its own completion exactly when it has one (caps.complete)", () => {
@@ -69,7 +73,9 @@ describe("the descriptor", () => {
     assert.equal(menuEngine("optchat-agy/gemini-4-neon")?.id, "antigravity");
     assert.equal(menuEngine("optchat-cc")?.id, "claude-code");
     assert.equal(menuEngine("optchat/openai-codex/gpt-6.1-luna")?.id, "pi");
-    assert.equal(menuEngine("codex"), null);
+    assert.equal(menuEngine("codex")?.provider, "optchat-codex");
+    assert.equal(menuEngine("optchat-codex/gpt-6.3-astra")?.id, "codex");
+    assert.equal(menuEngine("nonesuch"), null);
     assert.equal(menuEngine(null), null);
   });
 });
@@ -128,10 +134,13 @@ describe("picks and saved chats", () => {
     assert.equal(menuNote("new", null, model), "Change it later from the chat's model menu.");
   });
 
-  it("the composer button's label: engine, model, thinking", () => {
-    assert.equal(pickLabel({ provider: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "medium" } }), "Antigravity · gemini-4-neon · medium");
-    assert.equal(pickLabel({ provider: "optchat-cc", model: null }), "Claude Code · default model");
-    assert.equal(pickLabel({ provider: "optchat", model: { modelId: "openai-codex/gpt-6.1-luna", thinkingId: null } }, "GPT-6.1 Luna"), "pi · GPT-6.1 Luna");
+  it("the composer chip's fallback words (apps without ComposerModelChip): short model, thinking, no engine", () => {
+    assert.equal(chipLabel({ provider: "optchat-agy", model: { modelId: "gemini-4-neon", thinkingId: "medium" } }), "Gemini 4 Neon · medium");
+    assert.equal(chipLabel({ provider: "optchat-cc", model: { modelId: "claude-opus-5-5", thinkingId: "medium" } }), "Opus 5.5 · medium");
+    assert.equal(chipLabel({ provider: "optchat-cc", model: null }), "Default");
+    assert.equal(chipLabel({ provider: "optchat", model: { modelId: "openai-codex/gpt-6.1-luna", thinkingId: null } }, "GPT-6.1 Luna"), "GPT-6.1 Luna");
+    assert.equal(shortModelName("openai-codex/gpt-6.1-luna"), "GPT 6.1 Luna");
+    assert.equal(shortModelName("claude"), "Claude");
   });
 });
 

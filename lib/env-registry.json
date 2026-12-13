@@ -90,6 +90,9 @@
     "CLAUDE_CONFIG_DIR": {
       "kind": "external"
     },
+    "CODEX_HOME": {
+      "kind": "external"
+    },
     "COLUMNS": {
       "kind": "external"
     },
@@ -132,6 +135,10 @@
     "DINOBOT_CC_VIEW_CACHE": {
       "kind": "internal",
       "note": "Claude Code session launch."
+    },
+    "DINOBOT_CODEX_ASK_PERMISSIONS": {
+      "kind": "override",
+      "note": "Codex bots: =1 asks the owner before commands or edits run instead of auto-approving."
     },
     "DINOBOT_COSIGN": {
       "kind": "override",

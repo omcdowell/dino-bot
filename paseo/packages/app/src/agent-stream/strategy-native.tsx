@@ -9,7 +9,6 @@ import {
 } from "react";
 import {
   FlatList,
-  Platform,
   View,
   type LayoutChangeEvent,
   type ListRenderItemInfo,
@@ -26,6 +25,7 @@ import { useKeyboardStreamInset } from "@/keyboard/shift";
 import { useFloatingHeaderInset } from "@/components/headers/floating-header-inset";
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { useBottomAnchorController } from "./bottom-anchor-controller";
+import { nativeMaintainVisibleContentPosition } from "./native-mvcp";
 import { useScrollKeyboardDismiss } from "./scroll-keyboard-dismiss/use-scroll-keyboard-dismiss";
 import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./strategy";
 import {
@@ -272,12 +272,11 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     },
     scrollToBottom,
   });
-  // Android's maintainVisibleContentPosition ignores the list inversion transform and
-  // fights the controller's offset-zero correction while the live header grows.
-  const maintainVisibleContentPosition =
-    Platform.OS === "android" && bottomAnchorController.mode === "sticky-bottom"
-      ? undefined
-      : DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION;
+  // Off while pinned to the bottom (iOS and Android): see native-mvcp.ts.
+  const maintainVisibleContentPosition = nativeMaintainVisibleContentPosition(
+    bottomAnchorController.mode,
+    DEFAULT_MAINTAIN_VISIBLE_CONTENT_POSITION,
+  );
   const listContentContainerStyle = useMemo(
     () => [
       baseListContentContainerStyle,

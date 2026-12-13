@@ -144,7 +144,7 @@ test("launch.sh --engine agy: AGY_WORKER_MODEL / an agy worker model with :effor
 test("launch.sh: an unknown engine is a usage error", () => {
   const { run } = launch({}, "gemini");
   assert.equal(run.status, 2);
-  assert.match(run.stderr, /engine must be pi, cc or agy/);
+  assert.match(run.stderr, /engine must be pi, cc, agy or codex/);
 });
 
 test("launch.sh --engine agy: agy's first-run terms screen stops the launch before any prompt is typed", () => {

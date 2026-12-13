@@ -21,8 +21,8 @@ export const BOT_LABEL = "bot";
 export const ROOM_LABEL = "room";
 export const ROOM_MEMBER_LABEL = "room-member";
 const BOT_META_FILE = ".bot.json";
-/** Bot chat engines: OptChat on pi, on Claude Code and on Antigravity (plugins/bots shared/engines.ts). */
-const OPTCHAT_PROVIDERS = new Set(["optchat", "optchat-cc", "optchat-agy"]);
+/** Bot chat engines: OptChat on pi, Claude Code, Antigravity, and Codex (plugins/bots shared/engines.ts). */
+const OPTCHAT_PROVIDERS = new Set(["optchat", "optchat-cc", "optchat-agy", "optchat-codex"]);
 
 export interface SenderAgent {
   cwd: string;

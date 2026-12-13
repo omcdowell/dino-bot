@@ -66,7 +66,9 @@ export type AssignRefusal = { bot: string; reason: AssignRefusalReason };
  * `leads`: one or more members. Every message from the owner wakes every lead (it may PASS); any lead may assign
  * tasks. Files written before multi-lead have a single `lead` string; `leadsOf` reads it as `[lead]`.
  */
-export type Group = { id: string; name: string; members: string[]; leads: string[] };
+export type Group = { id: string; name: string; members: string[]; leads: string[]; description?: string };
+/** `description`: optional, what the group is for; a bot's first block from the group carries it. */
+export const GROUP_DESCRIPTION_MAX = 500;
 export type GroupsFile = { v: 1; groups: Group[] };
 
 /** `leads` from a raw group entry: the `leads` array, else the old single `lead` string as `[lead]`. */
@@ -89,6 +91,7 @@ export const GroupSchema = z
     name: z.string().min(1).max(80),
     members: z.array(z.string().regex(BOT_ID_RE, "bad bot id")).min(GROUP_MIN_MEMBERS).max(GROUP_MAX_MEMBERS),
     leads: z.array(z.string()).min(1, "a group needs at least one lead"),
+    description: z.string().max(GROUP_DESCRIPTION_MAX).optional(),
   })
   .refine((g) => g.leads.every((l) => g.members.includes(l)), { message: "every lead must be a member", path: ["leads"] })
   .refine((g) => new Set(g.leads).size === g.leads.length, { message: "duplicate lead", path: ["leads"] })

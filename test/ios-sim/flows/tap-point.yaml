@@ -1,0 +1,6 @@
+# Tap a normalized screen point (e.g. "65%,58%"), used when a portal sheet is read via OCR.
+appId: ${APP_ID}
+---
+- tapOn:
+    point: ${POINT}
+- waitForAnimationToEnd

@@ -17,6 +17,8 @@ export const PI_PROVIDER = "optchat";
 export const CC_PROVIDER_ID = "optchat-cc";
 /** The provider id of bots on Antigravity (server/agy/provider.ts). */
 export const AGY_PROVIDER_ID = "optchat-agy";
+/** The provider id of bots on OpenAI Codex (server/codex/provider.ts). */
+export const CODEX_PROVIDER_ID = "optchat-codex";
 
 const CC_COMMON = {
   context: "compact",
@@ -124,6 +126,30 @@ export function acpCaps(opts: { imageBlocks?: boolean; complete?: boolean; steer
  */
 export const AGY_CAPS: EngineCaps = acpCaps({ complete: true, steer: "into-turn" });
 
+/**
+ * OpenAI Codex (`codex app-server --stdio`): one persistent thread per bot (`thread/resume` across turns and restarts),
+ * mid-turn steering (`turn/steer`), OptChat memory tools via MCP, summaries through `codex exec --ephemeral --json`,
+ * live token usage and ChatGPT rate-limit windows.
+ */
+export const CODEX_CAPS: EngineCaps = {
+  context: "compact",
+  turnContext: "text",
+  systemPrompt: "session",
+  ack: "id",
+  steer: "into-turn",
+  images: "path",
+  cacheMarks: "provider",
+  complete: true,
+  hostTools: "mcp",
+  permissions: "ask",
+  survivesRestart: false,
+  thinking: true,
+  toolProgress: true,
+  subagents: "result",
+  usage: { tokens: true, cost: false, rateLimits: true },
+  configure: true,
+};
+
 /** A way to sign in to an engine, and whether a public DinoBot may offer it (OE1 section 4; inferred, not legal advice). */
 export interface EngineLogin {
   kind: "plan" | "api-key";
@@ -175,6 +201,9 @@ export interface EngineSummaries {
  */
 export const AGY_SUMMARY_MODEL = { id: "gemini-4-hydrogen", level: "low" } as const;
 
+/** Codex bots' summaries: a fast lightweight Codex model at low effort when listed, else the chat model's lowest effort. */
+export const CODEX_SUMMARY_MODEL = { id: "gpt-6-luna", level: "low" } as const;
+
 export const ENGINES: readonly EngineEntry[] = [
   {
     id: "pi",
@@ -213,6 +242,18 @@ export const ENGINES: readonly EngineEntry[] = [
     logins: [
       // The owner's Google AI plan through the unmodified agy harness (Google's Dec 2026 terms allow `agy -p` and ACP).
       { kind: "plan", inPublicProduct: "needs-approval", source: "https://antigravity.google/docs/cli/headless" },
+    ],
+  },
+  {
+    id: "codex",
+    label: "Codex",
+    provider: CODEX_PROVIDER_ID,
+    bareProvider: true,
+    caps: CODEX_CAPS,
+    summaries: { runner: "engine", how: "codex exec, your ChatGPT plan", model: CODEX_SUMMARY_MODEL },
+    logins: [
+      { kind: "plan", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/sign-in-with-chatgpt" },
+      { kind: "api-key", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/cli" },
     ],
   },
 ];

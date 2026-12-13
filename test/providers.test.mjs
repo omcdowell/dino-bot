@@ -433,7 +433,7 @@ esac
     assert.equal(go([], { WORKER_MODEL: "anthropic/claude-opus-5-5:high" }), "pi");
     assert.equal(model(), "anthropic/claude-opus-5-5:high");
     assert.equal(go(["--engine", "cc"], { WORKER_ENGINE: "pi" }), "claude");
-    assert.equal(run([], { WORKER_ENGINE: "codex" }).status, 2);
+    assert.equal(run([], { WORKER_ENGINE: "nonesuch" }).status, 2);
   });
   it("launch.sh finds the bot from its folder's .optchat-profile when BOT and PASEO_BOTS_ROOT are unset (a Claude Code bot's shell)", () => {
     const { d, brief } = standIn();
@@ -465,7 +465,7 @@ esac
       const info = JSON.parse(r.stdout);
       assert.equal(info.engine, undefined, "no engine field for pi: the launch JSON is as before");
     }
-    assert.equal(run(["--engine", "codex"]).status, 2);
+    assert.equal(run(["--engine", "nonesuch"]).status, 2);
     void d;
   });
   it("launch.sh (pi): the worker's pi uses the bots' pi dir (PI_CODING_AGENT_DIR, else DinoBot's own) when it exists; else nothing is set, as before", () => {

@@ -17,10 +17,11 @@ import {
 } from "./worker-engine-config";
 
 /**
- * Host > Agents: "Workers", the global default engine for the bots' herdr workers (Automatic / Claude Code / pi / Antigravity).
+ * Host > Agents: "Workers", the global default engine for the bots' herdr workers (Automatic / Claude Code / pi / Antigravity / Codex).
  * Per-bot defaults are not set here ("ask your bot"). Hidden when the host's bots plugin does not answer
  * workers.settings (no plugin, or an older one). See worker-engine-config.ts.
  */
+const SEGMENTED_WRAP_STYLE = { flexWrap: "wrap" } as const;
 export function WorkerEngineCard({ serverId }: { serverId: string }) {
   const client = useHostRuntimeClient(serverId);
   const isConnected = useHostRuntimeIsConnected(serverId);
@@ -96,6 +97,7 @@ export function WorkerEngineCard({ serverId }: { serverId: string }) {
           value={state.value}
           onValueChange={handleValueChange}
           size="sm"
+          style={SEGMENTED_WRAP_STYLE}
           testID="host-page-worker-engine-choice"
         />
       </View>

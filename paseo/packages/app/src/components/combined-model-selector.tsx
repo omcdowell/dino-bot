@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, Text, View, type PressableStateCallbackType } from "react-native";
 import { useTranslation } from "react-i18next";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -238,32 +238,21 @@ export function CombinedModelSelector({
           }
         </Pressable>
       ) : (
-        <ComboboxTrigger
+        <ModelSelectorChip
           ref={anchorRef}
-          collapsable={false}
+          provider={selectedProvider}
+          serverId={serverId}
+          label={browser.triggerLabel}
+          glyphSize={toolbar?.glyphSize}
+          showCaret={toolbar?.showCaret !== false}
+          open={isOpen}
           disabled={disabled}
           onPress={handleTriggerPress}
-          style={triggerStyle}
-          accessibilityRole="button"
           accessibilityLabel={t("modelSelector.selectedModel", {
             model: browser.selectedModelLabel,
           })}
           testID="combined-model-selector"
-          chevron={toolbar?.showCaret === false ? null : undefined}
-        >
-          {selectedProvider.trim().length > 0 ? (
-            <View style={toolbar?.glyphSize === 20 ? styles.toolbarGlyph20 : styles.toolbarGlyph16}>
-              <ModelProviderGlyph
-                provider={selectedProvider}
-                serverId={serverId}
-                size={toolbar?.glyphSize ?? ICON_SIZE.md}
-              />
-            </View>
-          ) : null}
-          <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
-            {browser.triggerLabel}
-          </Text>
-        </ComboboxTrigger>
+        />
       )}
       <Combobox
         options={EMPTY_COMBOBOX_OPTIONS}
@@ -286,6 +275,77 @@ export function CombinedModelSelector({
     </>
   );
 }
+
+interface ModelSelectorChipProps {
+  provider: string;
+  serverId?: string | null;
+  label: string;
+  glyphSize?: number;
+  showCaret: boolean;
+  open: boolean;
+  disabled: boolean;
+  onPress: () => void;
+  accessibilityLabel: string;
+  testID: string;
+}
+
+/**
+ * The composer toolbar's model chip (provider glyph, model name, caret): CombinedModelSelector's
+ * trigger. Plugins draw it through `ComposerModelChip` (@getpaseo/plugin/client/ui).
+ */
+export const ModelSelectorChip = forwardRef<View, ModelSelectorChipProps>(
+  function ModelSelectorChip(
+    {
+      provider,
+      serverId = null,
+      label,
+      glyphSize,
+      showCaret,
+      open,
+      disabled,
+      onPress,
+      accessibilityLabel,
+      testID,
+    },
+    ref,
+  ) {
+    const triggerStyle = useCallback(
+      ({ pressed, hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
+        styles.trigger,
+        Boolean(hovered) && styles.triggerHovered,
+        (pressed || open) && styles.triggerPressed,
+        disabled && styles.triggerDisabled,
+      ],
+      [disabled, open],
+    );
+    return (
+      <ComboboxTrigger
+        ref={ref}
+        collapsable={false}
+        disabled={disabled}
+        onPress={onPress}
+        style={triggerStyle}
+        accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
+        testID={testID}
+        chevron={showCaret ? undefined : null}
+      >
+        {provider.trim().length > 0 ? (
+          <View style={glyphSize === 20 ? styles.toolbarGlyph20 : styles.toolbarGlyph16}>
+            <ModelProviderGlyph
+              provider={provider}
+              serverId={serverId}
+              size={glyphSize ?? ICON_SIZE.md}
+            />
+          </View>
+        ) : null}
+        <Text style={styles.triggerText} numberOfLines={1} ellipsizeMode="tail">
+          {label}
+        </Text>
+      </ComboboxTrigger>
+    );
+  },
+);
 
 const styles = StyleSheet.create((theme) => ({
   mobileBrowserContent: {

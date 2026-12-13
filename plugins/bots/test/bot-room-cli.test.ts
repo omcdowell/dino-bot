@@ -79,7 +79,7 @@ test("bot-room post: usage errors exit 2 before connecting", async () => {
     [["post", "alarm-clock", "--re", "01M", "--text", "  "], { PASEO_AGENT_ID: "a" }, /empty message/],
     [["post", "Bad Group", "--re", "01M", "--text", "x"], { PASEO_AGENT_ID: "a" }, /not a group id/],
     [["post", "alarm-clock", "--re", "../x", "--text", "x"], { PASEO_AGENT_ID: "a" }, /not a room message id/],
-    [["send", "alarm-clock"], { PASEO_AGENT_ID: "a" }, /the only command is post/],
+    [["send", "alarm-clock"], { PASEO_AGENT_ID: "a" }, /the commands are post and read/],
     [["post", "alarm-clock", "--re", "01M", "--text", "x", "--from", "peggy"], {}, /BOT_ROOM_OPERATOR=1/],
   ];
   for (const [argv, env, re] of cases) {

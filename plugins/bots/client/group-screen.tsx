@@ -46,6 +46,7 @@ import {
   keepDraft,
   keptDrafts,
   showsDictationOverlay,
+  transcriptSends,
   type HostDictation,
 } from "./group-dictation";
 import { useGroupInfoRequests } from "./group-header";
@@ -631,7 +632,11 @@ const useGroupOutbox: (options: { serverId: string; key: string }) => HostOutbox
 const useSavedDraft: (options: { serverId: string; key: string }) => HostDraft | null = OUTBOX
   ? OUTBOX.usePluginDraft
   : () => null;
-const useMic: (options: { serverId: string; key: string; onTranscript(text: string): void }) => HostDictation | null =
+const useMic: (options: {
+  serverId: string;
+  key: string;
+  onTranscript(text: string, meta?: { send: boolean }): void;
+}) => HostDictation | null =
   DICTATION ? DICTATION.usePluginDictation : () => null;
 
 function Composer({
@@ -681,23 +686,21 @@ function Composer({
   const [dismissed, setDismissed] = useState<number | null>(null);
   const input = useRef<{ focus(): void } | null>(null);
 
-  // Dictated text goes in at the cursor; "insert and send" sends the draft it lands in.
+  // Dictated text goes in at the cursor; "insert and send" sends the draft it lands in. The app
+  // tells which clips were "insert and send" (meta.send); sendAfterTranscript is for older apps.
   const latest = useRef({ draft, cursor });
   latest.current = { draft, cursor };
   const sendAfterTranscript = useRef(false);
   const mic = useMic({
     serverId,
     key: `group:${group.id}`,
-    onTranscript: (spoken) => {
+    onTranscript: (spoken, meta) => {
       const next = insertDictation(latest.current.draft, latest.current.cursor, spoken);
       if (next.text.trim()) markDictated();
       setDraft(next.text);
       setCursor(next.cursor);
       setSelection({ start: next.cursor, end: next.cursor });
-      if (sendAfterTranscript.current) {
-        sendAfterTranscript.current = false;
-        void send(next.text, true);
-      }
+      if (transcriptSends(meta, sendAfterTranscript)) void send(next.text, true);
     },
   });
   const dictating = !!mic && showsDictationOverlay(mic.status, mic.isRecording, mic.isProcessing);
@@ -942,10 +945,12 @@ function Composer({
               }}
               onAcceptAndSend={() => {
                 sendAfterTranscript.current = true;
-                void mic.confirm();
+                void mic.confirm({ send: true });
               }}
               onRetry={mic.status === "failed" ? () => void mic.retry() : undefined}
               onDiscard={mic.status === "failed" ? mic.discard : undefined}
+              // While the stopped clip transcribes: dictate again at once, as in the agent composer.
+              onStartAgain={() => void mic.start()}
             />
           </View>
         ) : null}

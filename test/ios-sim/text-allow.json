@@ -1,1 +1,7 @@
-[]
+[
+  {
+    "kind": "truncated",
+    "text": "^Dictation failed: ",
+    "reason": "the dictation overlay shows its error in two lines by design (numberOfLines={2}); the dictation checks read the full text from the hierarchy"
+  }
+]

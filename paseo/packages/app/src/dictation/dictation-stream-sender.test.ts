@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { DictationStreamSender } from "@/dictation/dictation-stream-sender";
+import {
+  DICTATION_RECONNECT_WAIT_MS,
+  DictationStreamSender,
+} from "@/dictation/dictation-stream-sender";
 
 interface FakeFinish {
   dictationId: string;
@@ -487,5 +490,221 @@ describe("audio format and the dictationOpus feature flag", () => {
     sender.clearAll();
     sender.setFormat(OPUS);
     expect(sender.getFormat()).toBe(OPUS);
+  });
+});
+
+/**
+ * A client that reports its link, as DaemonClient does: a drop rejects what waits for an answer
+ * (DaemonClient.clearWaiters) and the status goes "connecting" until the socket is back.
+ */
+class LinkedFakeDaemonClient extends FakeDaemonClient {
+  private readonly statusListeners = new Set<(state: { status: string }) => void>();
+  private status = "connected";
+  /** Hold the finish answer until the test says (a daemon still transcribing). */
+  holdFinish = false;
+  finishText = "the clip";
+  private pendingFinishes: Array<{
+    resolve: (value: { dictationId: string; text: string }) => void;
+    reject: (error: Error) => void;
+    dictationId: string;
+  }> = [];
+
+  subscribeConnectionStatus(listener: (state: { status: string }) => void): () => void {
+    this.statusListeners.add(listener);
+    listener({ status: this.status });
+    return () => this.statusListeners.delete(listener);
+  }
+
+  private setStatus(status: string): void {
+    this.status = status;
+    this.isConnected = status === "connected";
+    for (const listener of Array.from(this.statusListeners)) listener({ status });
+  }
+
+  /** The liveness check gave up on the socket: in-flight waits fail, a reconnect is under way. */
+  drop(): void {
+    this.setStatus("connecting");
+    const pending = this.pendingFinishes.splice(0);
+    for (const finish of pending) finish.reject(new Error("Connection lost"));
+  }
+
+  reconnect(): void {
+    this.setStatus("connected");
+  }
+
+  dispose(): void {
+    this.setStatus("disposed");
+  }
+
+  answerFinishes(): void {
+    for (const finish of this.pendingFinishes.splice(0)) {
+      finish.resolve({ dictationId: finish.dictationId, text: this.finishText });
+    }
+  }
+
+  override async finishDictationStream(
+    dictationId: string,
+    finalSeq: number,
+  ): Promise<{ dictationId: string; text: string }> {
+    this.finishes.push({ dictationId, finalSeq });
+    if (!this.holdFinish) return { dictationId, text: this.finishText };
+    return new Promise((resolve, reject) => {
+      this.pendingFinishes.push({ resolve, reject, dictationId });
+    });
+  }
+}
+
+describe("a stopped clip survives a reconnect (DR3)", () => {
+  const PCM = "audio/pcm;rate=16000;bits=16";
+
+  function recordClip(client: LinkedFakeDaemonClient) {
+    const sender = new DictationStreamSender({
+      client,
+      format: PCM,
+      createDictationId: () => "d1",
+    });
+    for (let seq = 0; seq < 4; seq += 1) sender.enqueueSegment(`seg${seq}`);
+    return sender;
+  }
+
+  it("the link drops between Stop and delivery: after the reconnect the same clip finishes", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new LinkedFakeDaemonClient();
+      client.autoAck = false;
+      const sender = recordClip(client);
+      await vi.advanceTimersByTimeAsync(0);
+      client.emitAck("d1", 1); // 2 and 3 went out, their acks never come back
+
+      const finish = sender.finish(sender.getFinalSeq());
+      let outcome: string | null = null;
+      finish.then(
+        () => (outcome = "resolved"),
+        () => (outcome = "rejected"),
+      );
+      await vi.advanceTimersByTimeAsync(0);
+      expect(client.finishes).toEqual([]);
+
+      client.drop();
+      // Longer than the old 30 s drain timeout: a held link is not a failed clip.
+      await vi.advanceTimersByTimeAsync(45_000);
+      expect(outcome).toBeNull();
+
+      client.autoAck = true;
+      client.startAck = (start) => ({ ackSeq: start.resume ? 1 : -1, resumed: !!start.resume });
+      const sentBefore = client.chunks.length;
+      client.reconnect();
+      await vi.advanceTimersByTimeAsync(0);
+
+      await expect(finish).resolves.toEqual({ dictationId: "d1", text: "the clip" });
+      expect(client.starts).toEqual([
+        { dictationId: "d1", format: PCM },
+        { dictationId: "d1", format: PCM, resume: true },
+      ]);
+      // Only what the daemon had not acked is sent again, then one finish.
+      expect(client.chunks.slice(sentBefore).map((c) => c.seq)).toEqual([2, 3]);
+      expect(client.finishes).toEqual([{ dictationId: "d1", finalSeq: 3 }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("the link drops while the daemon transcribes: the finish is asked again under the same id", async () => {
+    const client = new LinkedFakeDaemonClient();
+    client.holdFinish = true;
+    const sender = recordClip(client);
+    await tick();
+
+    const finish = sender.finish(sender.getFinalSeq());
+    await vi.waitFor(() => expect(client.finishes).toHaveLength(1));
+    client.drop();
+    await tick();
+
+    client.startAck = () => ({ ackSeq: 3, resumed: true }); // the daemon has it all
+    client.reconnect();
+    await vi.waitFor(() => expect(client.finishes).toHaveLength(2));
+    client.answerFinishes();
+
+    await expect(finish).resolves.toEqual({ dictationId: "d1", text: "the clip" });
+    expect(client.finishes.map((f) => f.dictationId)).toEqual(["d1", "d1"]);
+    expect(client.starts.at(-1)).toEqual({ dictationId: "d1", format: PCM, resume: true });
+  });
+
+  it("Stop while the link is down waits for it, then sends the clip", async () => {
+    const client = new LinkedFakeDaemonClient();
+    const sender = recordClip(client);
+    await tick();
+    client.drop();
+    sender.enqueueSegment("seg4"); // still recording offline
+
+    const finish = sender.finish(sender.getFinalSeq());
+    await tick();
+    expect(client.finishes).toEqual([]);
+
+    client.reconnect();
+    await expect(finish).resolves.toEqual({ dictationId: "d1", text: "the clip" });
+    expect(client.finishes).toEqual([{ dictationId: "d1", finalSeq: 4 }]);
+  });
+
+  it("gives up when the link stays down, with the audio kept for retry", async () => {
+    vi.useFakeTimers();
+    try {
+      const client = new LinkedFakeDaemonClient();
+      const sender = recordClip(client);
+      await vi.advanceTimersByTimeAsync(0);
+      client.drop();
+      const finish = sender.finish(sender.getFinalSeq());
+      const settled = expect(finish).rejects.toThrow();
+      await vi.advanceTimersByTimeAsync(DICTATION_RECONNECT_WAIT_MS);
+      await settled;
+      expect(sender.getSegmentCount()).toBe(4);
+      expect(sender.getDictationId()).toBe("d1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a client disposed (route switch) fails at once; the new client finishes the same clip", async () => {
+    const client = new LinkedFakeDaemonClient();
+    const sender = recordClip(client);
+    await tick();
+    client.drop();
+    const finish = sender.finish(sender.getFinalSeq());
+    await tick();
+    client.dispose();
+    await expect(finish).rejects.toThrow();
+
+    const next = new LinkedFakeDaemonClient();
+    next.startAck = () => ({ ackSeq: 3, resumed: true });
+    sender.setClient(next);
+    await expect(sender.finish(sender.getFinalSeq())).resolves.toEqual({
+      dictationId: "d1",
+      text: "the clip",
+    });
+    expect(next.starts).toEqual([{ dictationId: "d1", format: PCM, resume: true }]);
+  });
+
+  it("a finish waiting for the link goes on with a client swapped in meanwhile", async () => {
+    const client = new LinkedFakeDaemonClient();
+    const sender = recordClip(client);
+    await tick();
+    client.drop();
+    const finish = sender.finish(sender.getFinalSeq());
+    await tick();
+
+    const next = new LinkedFakeDaemonClient();
+    next.startAck = () => ({ ackSeq: 3, resumed: true });
+    sender.setClient(next);
+    await expect(finish).resolves.toEqual({ dictationId: "d1", text: "the clip" });
+    expect(client.finishes).toEqual([]);
+    expect(next.finishes).toEqual([{ dictationId: "d1", finalSeq: 3 }]);
+  });
+
+  it("stops listening to the link when disposed", () => {
+    const client = new LinkedFakeDaemonClient();
+    const sender = recordClip(client);
+    sender.dispose();
+    expect(() => client.drop()).not.toThrow();
+    expect(client.rawMessageListenerCount).toBe(0);
   });
 });

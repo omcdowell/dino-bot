@@ -12,7 +12,12 @@ export interface UseDictationOptions {
    * mount with the same target.
    */
   target: string;
-  onTranscript: (text: string, meta: { requestId: string }) => void;
+  /**
+   * `send`: this clip was stopped with "insert and send" (`confirmDictation({ send: true })`).
+   * Carried per clip, so a later clip's confirm never changes what an earlier one does. False for
+   * text that lands after a remount or a retry: the user sees it before it goes out.
+   */
+  onTranscript: (text: string, meta: { requestId: string; send: boolean }) => void;
   onPartialTranscript?: (text: string, meta: { requestId: string }) => void;
   onError?: (error: Error) => void;
   onPermanentFailure?: (error: Error, context: { requestId: string }) => void;
@@ -34,7 +39,8 @@ export interface UseDictationResult {
   status: DictationStatus;
   startDictation: () => Promise<void>;
   cancelDictation: () => Promise<void>;
-  confirmDictation: () => Promise<void>;
+  /** Stop and transcribe; `send: true` asks for this clip's text to be sent once it lands. */
+  confirmDictation: (options?: { send?: boolean }) => Promise<void>;
   retryFailedDictation: () => Promise<void>;
   discardFailedDictation: () => void;
   reset: () => void;
@@ -61,6 +67,24 @@ export const toError = (error: unknown): Error => {
   return new Error(i18n.t("common.errors.unexpectedDictationError"));
 };
 
+/**
+ * The client lost its link and is getting it back (liveness teardown, network change): not
+ * connected now, but not gone for good either (disposed, or stopped on an auth failure). A clip
+ * stopped now finishes once the link is back (DictationStreamSender.finish), and a new one
+ * records into the vault meanwhile, so neither waits for the reconnect.
+ */
+export function isDaemonLinkRecovering(
+  client: Pick<
+    import("@getpaseo/client/internal/daemon-client").DaemonClient,
+    "getConnectionState" | "authFailureReason"
+  > | null,
+): boolean {
+  if (!client) return false;
+  const status = client.getConnectionState().status;
+  if (status === "connecting") return true;
+  return status === "disconnected" && client.authFailureReason === null;
+}
+
 export type InterruptedDictationOutcome = "finalize" | "keep-for-retry" | "discard";
 
 /**
@@ -79,3 +103,17 @@ export function resolveInterruptedDictation(input: {
 }
 
 export const DICTATION_INTERRUPTED_MESSAGE = "Dictation was interrupted by another audio source.";
+
+/**
+ * The host gate for a new recording. Mid-reconnect the mic still takes the next clip after Stop
+ * (a handoff): it records into the vault and streams once the link is back, as the stopped clip
+ * finishes then. A fresh recording with nothing waiting still needs the host.
+ */
+export function mayStartRecording(input: {
+  canStart: (() => boolean) | undefined;
+  handOff: boolean;
+  client: Parameters<typeof isDaemonLinkRecovering>[0];
+}): boolean {
+  if (input.canStart ? input.canStart() : true) return true;
+  return input.handOff && isDaemonLinkRecovering(input.client);
+}

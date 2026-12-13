@@ -15,6 +15,8 @@ import {
   DICTATION_INTERRUPTED_MESSAGE,
   DICTATION_STOP_TAIL_MS,
   DURATION_TICK_MS,
+  isDaemonLinkRecovering,
+  mayStartRecording,
   resolveInterruptedDictation,
   toError,
   type DictationStatus,
@@ -94,8 +96,17 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
 
   /** The dictation this composer shows, borrowed from the vault. */
   const jobRef = useRef<DictationJob | null>(null);
-  /** True while this composer awaits its own finish: it delivers that text itself. */
-  const awaitingFinishRef = useRef(false);
+  /** Dictations whose finish this composer awaits: it delivers that text itself. */
+  const awaitingFinishRef = useRef(new Set<DictationJob>());
+  /**
+   * Stopped dictations still being transcribed after a new one started here (value: the live
+   * partial at hand-off, the fallback text if the daemon hears no speech). Still delivered here.
+   */
+  const backgroundJobsRef = useRef(new Map<DictationJob, string>());
+  /** Texts land in the order their dictations were stopped, whichever transcribes first. */
+  const deliveryChainRef = useRef<Promise<void>>(Promise.resolve());
+  /** Clips stopped with "insert and send": the intent belongs to the clip, not the composer. */
+  const sendOnDeliveryRef = useRef(new WeakSet<DictationJob>());
   const unmountedRef = useRef(false);
 
   const clientRef = useRef(client);
@@ -200,21 +211,27 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   /** Hand the text to the composer, then let the vault forget the dictation. */
   const deliver = useCallback(
     (job: DictationJob, text: string, requestId: string) => {
-      setIsProcessing(false);
-      isProcessingRef.current = false;
-      setDuration(0);
-      setStatus("idle");
-      setError(null);
+      const shown = jobRef.current === job;
+      const send = sendOnDeliveryRef.current.has(job);
+      sendOnDeliveryRef.current.delete(job);
+      // A background dictation lands while another one is on screen: leave that one's state be.
+      if (shown || !jobRef.current) {
+        setIsProcessing(false);
+        isProcessingRef.current = false;
+        setDuration(0);
+        setStatus("idle");
+        setError(null);
+      }
 
       const transcriptText =
-        text.trim().length > 0 ? text.trim() : latestPartialTranscriptRef.current.trim();
-      if (jobRef.current === job) clearStreamingState();
+        text.trim().length > 0 || !shown ? text.trim() : latestPartialTranscriptRef.current.trim();
+      if (shown) clearStreamingState();
       vault.release(job.record.dictationId);
 
       if (!transcriptText) {
         return;
       }
-      onTranscriptRef.current?.(transcriptText, { requestId });
+      onTranscriptRef.current?.(transcriptText, { requestId, send });
     },
     [clearStreamingState, vault],
   );
@@ -230,6 +247,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       setIsRecording(false);
 
       const job = jobRef.current;
+      // A failed clip comes back through retry as plain text, never sent unseen.
+      if (job) sendOnDeliveryRef.current.delete(job);
       if (job?.sender.hasSegments()) {
         setStatus("failed");
         onPermanentFailureRef.current?.(normalized, { requestId: failureId });
@@ -285,7 +304,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     const current = jobRef.current;
     if (current) {
       // A retry the vault started on its own (host back online) for the dictation shown here.
-      if (awaitingFinishRef.current || isRecordingRef.current) return;
+      if (awaitingFinishRef.current.has(current) || isRecordingRef.current) return;
       const state = vault.get(current.record.dictationId)?.record.state;
       if (state === "transcribing" && !isProcessingRef.current) followFinish(current);
       return;
@@ -358,15 +377,25 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     ) {
       return;
     }
-    if (isRecordingRef.current || isProcessingRef.current || jobRef.current) {
+    if (isRecordingRef.current) {
       return;
     }
-    const startAllowed = canStart ? canStart() : true;
-    if (!startAllowed) {
+    const previous = jobRef.current;
+    // The one shown is only being transcribed: it finishes in the background, the mic is free.
+    const handOff = previous !== null && awaitingFinishRef.current.has(previous);
+    if (previous && !handOff) {
+      return;
+    }
+    if (!mayStartRecording({ canStart, handOff, client: clientRef.current })) {
       return;
     }
 
     actionGateRef.current.starting = true;
+    if (previous && handOff) {
+      backgroundJobsRef.current.set(previous, latestPartialTranscriptRef.current.trim());
+      jobRef.current = null;
+      isProcessingRef.current = false;
+    }
     setError(null);
     setPartialTranscript("");
     latestPartialTranscriptRef.current = "";
@@ -389,7 +418,13 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         startDurationTracking();
       }
       if (client?.isConnected) {
-        await startNewStream("start");
+        await startNewStream("start").catch((err: unknown) => {
+          // The link dropped while the stream started (a held socket fails its waiters when the
+          // liveness check gives up): the audio goes on into the vault, and the stream starts
+          // on the reconnect or at Stop. Any other start failure ends the recording.
+          if (!isDaemonLinkRecovering(clientRef.current)) throw err;
+          console.warn("[useDictation] Link lost while the stream started; still recording", err);
+        });
       }
     } catch (err) {
       await audio.stop({ discard: true }).catch(() => undefined);
@@ -442,12 +477,36 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       setIsRecording(false);
       setIsProcessing(false);
       isProcessingRef.current = false;
-      awaitingFinishRef.current = false;
+      if (jobRef.current) awaitingFinishRef.current.delete(jobRef.current);
       setStatus("idle");
       clearStreamingState();
       actionGateRef.current.cancelling = false;
     }
   }, [audio, clearStreamingState, reportError, stopDurationTracking, vault]);
+
+  /**
+   * A dictation finishing in the background failed. Nothing else shown: show it with retry.
+   * Another one is on screen: the vault keeps it, and this composer adopts it once free.
+   */
+  const failBackgroundDictation = useCallback(
+    (job: DictationJob, failure: unknown) => {
+      const normalized = toError(failure);
+      sendOnDeliveryRef.current.delete(job);
+      if (unmountedRef.current) return;
+      if (jobRef.current || isRecordingRef.current || actionGateRef.current.starting) {
+        vault.detach(job.record.dictationId);
+        console.error("[useDictation] Earlier dictation failed; kept for retry", normalized);
+        return;
+      }
+      jobRef.current = job;
+      setIsProcessing(false);
+      isProcessingRef.current = false;
+      setStatus("failed");
+      onPermanentFailureRef.current?.(normalized, { requestId: generateMessageId() });
+      reportError(normalized, "Failed to complete dictation");
+    },
+    [reportError, vault],
+  );
 
   /** Transcribe the dictation shown here and deliver its text (the vault keeps it if we go). */
   const finishShownDictation = useCallback(
@@ -460,38 +519,59 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         reportError(new Error(DICTATION_NOTHING_RECORDED_MESSAGE), "Dictation recorded nothing");
         return;
       }
-      awaitingFinishRef.current = true;
+      awaitingFinishRef.current.add(job);
+      const finishing = vault.finish(job.record.dictationId, clientRef.current).catch((err) => {
+        // No final text, but the live partial heard words: those are the user's dictation.
+        const background = backgroundJobsRef.current.get(job);
+        const partial = background ?? latestPartialTranscriptRef.current.trim();
+        if (!(err instanceof DictationNoSpeechError) || !partial) throw err;
+        return partial;
+      });
+      // Wait for the dictations stopped before this one: their texts go in first.
+      const turn = deliveryChainRef.current.then(() => finishing);
+      deliveryChainRef.current = turn.then(
+        () => undefined,
+        () => undefined,
+      );
+      let transcriptText: string;
       try {
-        let transcriptText: string;
-        try {
-          transcriptText = await vault.finish(job.record.dictationId, clientRef.current);
-        } catch (err) {
-          // No final text, but the live partial heard words: those are the user's dictation.
-          const partial = latestPartialTranscriptRef.current.trim();
-          if (!(err instanceof DictationNoSpeechError) || !partial) throw err;
-          transcriptText = partial;
-        }
-        attemptGuardRef.current.assertCurrent(attemptId);
-        if (jobRef.current !== job) return;
-        deliver(job, transcriptText, generateMessageId());
+        transcriptText = await turn;
+      } catch (err) {
+        if (!backgroundJobsRef.current.delete(job)) throw err;
+        failBackgroundDictation(job, err);
+        return;
       } finally {
-        awaitingFinishRef.current = false;
+        awaitingFinishRef.current.delete(job);
       }
+      if (backgroundJobsRef.current.delete(job)) {
+        // Unmounted: the vault keeps the text for the next mount of this target.
+        if (unmountedRef.current) return;
+        deliver(job, transcriptText, generateMessageId());
+        return;
+      }
+      attemptGuardRef.current.assertCurrent(attemptId);
+      if (jobRef.current !== job) return;
+      deliver(job, transcriptText, generateMessageId());
     },
-    [deliver, reportError, vault],
+    [deliver, failBackgroundDictation, reportError, vault],
+  );
+
+  /** Stop may finish the clip: on a live link, or on one coming back (the finish waits for it). */
+  const canFinalize = useCallback(
+    () => (canConfirm ? canConfirm() : true) || isDaemonLinkRecovering(clientRef.current),
+    [canConfirm],
   );
 
   /** withTail: false when the mic is already gone (interruption), so there is nothing to wait for. */
   const finishRecording = useCallback(
-    async (withTail: boolean) => {
+    async (withTail: boolean, send: boolean) => {
       if (actionGateRef.current.confirming) {
         return;
       }
       if (!isRecordingRef.current || isProcessingRef.current) {
         return;
       }
-      const confirmAllowed = canConfirm ? canConfirm() : true;
-      if (!confirmAllowed) {
+      if (!canFinalize()) {
         return;
       }
 
@@ -502,6 +582,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       isProcessingRef.current = true;
 
       const attemptId = attemptGuardRef.current.next();
+      const job = jobRef.current;
+      if (job && send) sendOnDeliveryRef.current.add(job);
+      else if (job) sendOnDeliveryRef.current.delete(job);
 
       try {
         if (withTail && stopTailMs > 0) {
@@ -515,6 +598,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
         setStatus("uploading");
         isRecordingRef.current = false;
         setIsRecording(false);
+        // The mic is free: a new dictation may start while this one is transcribed.
+        actionGateRef.current.confirming = false;
 
         await finishShownDictation(attemptId);
       } catch (err) {
@@ -528,14 +613,17 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     },
     [
       audio,
-      canConfirm,
+      canFinalize,
       finishShownDictation,
       handleDictationFailure,
       stopDurationTracking,
       stopTailMs,
     ],
   );
-  const confirmDictation = useCallback(() => finishRecording(true), [finishRecording]);
+  const confirmDictation = useCallback(
+    (confirmOptions?: { send?: boolean }) => finishRecording(true, confirmOptions?.send === true),
+    [finishRecording],
+  );
 
   const stopAfterInterruption = useCallback(async () => {
     if (!isRecordingRef.current || isProcessingRef.current) {
@@ -546,14 +634,14 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     }
     const outcome = resolveInterruptedDictation({
       hasCapturedAudio: jobRef.current?.sender.hasSegments() ?? false,
-      canFinalize: canConfirm ? canConfirm() : true,
+      canFinalize: canFinalize(),
     });
     if (outcome === "discard") {
       await cancelDictation();
       return;
     }
     if (outcome === "finalize") {
-      await finishRecording(false);
+      await finishRecording(false, false);
       return;
     }
     // Daemon unreachable: stop, keep the captured audio and offer the usual retry.
@@ -564,7 +652,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     handleDictationFailure(new Error(DICTATION_INTERRUPTED_MESSAGE));
   }, [
     audio,
-    canConfirm,
+    canFinalize,
     cancelDictation,
     finishRecording,
     handleDictationFailure,
@@ -633,16 +721,19 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
   useEffect(() => {
     const attemptGuard = attemptGuardRef.current;
     const audioStop = audioStopRef;
+    const backgroundJobs = backgroundJobsRef.current;
     return () => {
       unmountedRef.current = true;
       attemptGuard.cancel();
       stopDurationTracking();
       const job = jobRef.current;
+      const background = [...backgroundJobs.keys()];
       void audioStop
         .current()
         .catch(() => undefined)
         .finally(() => {
           if (job) vault.detach(job.record.dictationId);
+          for (const earlier of background) vault.detach(earlier.record.dictationId);
         });
     };
   }, [stopDurationTracking, vault]);

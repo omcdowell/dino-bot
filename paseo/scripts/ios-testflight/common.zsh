@@ -11,14 +11,16 @@
 
 TF_SIM=${TF_SIM:-$HOME/Code/paseo-sim}
 [[ -r $TF_SIM/env.sh ]] || { echo "== done FAIL no $TF_SIM/env.sh"; exit 1; }
-# env.sh: PATH, and the charger guard (exits 75 on battery).
+# env.sh: PATH, and the charger guard. On battery the guard runs `exit 75`, which would end this
+# script silently when sourced, so try it in a subshell first and say why.
+( source $TF_SIM/env.sh >/dev/null 2>&1 ) || { echo "== done FAIL on battery (env.sh charger guard): not building"; exit 75; }
 source $TF_SIM/env.sh >/dev/null 2>&1 || exit 75
 pmset -g batt 2>/dev/null | head -1 | grep -q "AC Power" || { echo "== done FAIL on battery: not building"; exit 75; }
 
 for v in DINOBOT_TF_TEAM_ID DINOBOT_TF_BUNDLE_ID DINOBOT_TF_EAS_PROJECT_ID DINOBOT_TF_HOME; do
   [[ -n ${(P)v:-} ]] || { echo "== done FAIL $v is not set in $TF_SIM/env.sh (README.md)"; exit 1; }
 done
-TF_HOME=$DINOBOT_TF_HOME                          # profiles, avatars, lock holder
+TF_HOME=$DINOBOT_TF_HOME                          # profiles, avatars, runs
 TF_SCRIPTS=${0:A:h}
 REPO=${TF_SCRIPTS:h:h:h}                          # <run>/src
 ROOT=$REPO/paseo; APP=$ROOT/packages/app
@@ -40,6 +42,11 @@ export PASEO_APPLE_TEAM_ID=$DINOBOT_TF_TEAM_ID PASEO_EAS_PROJECT_ID=$DINOBOT_TF_
 # The bots' avatars built into the widget (scripts/apply-flavour.mjs; never in git).
 export PASEO_BUNDLED_AVATARS_DIR=${DINOBOT_TF_AVATARS_DIR:-$TF_HOME/avatars-96}
 unset PASEO_PUSH_TRANSPORT PASEO_EAS_OWNER
+# Over-the-air JS updates (R18, ota-config.js), from build 24: the public certificate that
+# update manifests must be signed with (its private key is never on this machine). Unset or
+# PASEO_OTA_CERT= (empty) builds without OTA.
+export PASEO_OTA_CERT=${PASEO_OTA_CERT-$APP/certs/ota-certificate.pem}
+[[ -z $PASEO_OTA_CERT || -f $PASEO_OTA_CERT ]] || { echo "== done FAIL PASEO_OTA_CERT $PASEO_OTA_CERT not found"; exit 1; }
 
 # Xcode 27 only (App Store Connect wants the iOS 27 SDK). DEVELOPER_DIR, never xcode-select.
 export DEVELOPER_DIR=${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}
@@ -48,7 +55,7 @@ echo "xcode: $(xcodebuild -version | tr '\n' ' ')"
 
 # The build lock (shared with the simulator layer and other builds) must be held by lock.sh's holder.
 tf_require_lock() {
-  local hp; hp=$(cat $TF_HOME/holder.pid 2>/dev/null)
+  local hp; hp=$(cat $LOCK.holder 2>/dev/null)
   [[ -n $hp && "$(cat $LOCK 2>/dev/null)" == "$hp" ]] && kill -0 $hp 2>/dev/null \
     || { echo "== done FAIL the build lock is not held by lock.sh (run: lock.sh take)"; exit 75; }
   echo "lock: held by holder $hp"

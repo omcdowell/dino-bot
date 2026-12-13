@@ -42,9 +42,9 @@ export const DEFAULT_HERDR_SESSION = "paseo-bots";
 
 /** A pi model with its effort (thinking level; null when the model has none). */
 export type ModelPick = { provider: string; model: string; thinking: string | null };
-/** The three roles setup asks about (27 Oct): bot chats, OptChat compaction, herdr workers. */
-export type WorkerEngine = "cc" | "pi" | "agy";
-export const WORKER_ENGINES: readonly WorkerEngine[] = ["cc", "pi", "agy"];
+/** The four engines herdr workers can run on: cc, pi, agy, codex. */
+export type WorkerEngine = "cc" | "pi" | "agy" | "codex";
+export const WORKER_ENGINES: readonly WorkerEngine[] = ["cc", "pi", "agy", "codex"];
 export type HostModels = { bots: ModelPick | null; compaction: ModelPick | null; workers: ModelPick | null };
 export const MODEL_ROLES = ["bots", "compaction", "workers"] as const;
 
@@ -108,7 +108,7 @@ const PARTY_RE = /^[a-z][a-z0-9-]{0,63}$/;
 const SESSION_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 const str = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
-const THINKING_RE = /^(off|minimal|low|medium|high|xhigh|max)$/;
+const THINKING_RE = /^(off|minimal|low|medium|high|xhigh|max|ultra|persistent)$/;
 
 export function parseModelPick(value: unknown): ModelPick | null {
   if (!value || typeof value !== "object") return null;

@@ -1,0 +1,5 @@
+# Tap a text (a regex). Run with -e TEXT=<regex>.
+appId: ${APP_ID}
+---
+- tapOn:
+    text: ${TEXT}

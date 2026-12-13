@@ -109,7 +109,13 @@ try {
       "internal=" + g.attributes.isInternalGroup,
       "auto=" + g.attributes.hasAccessToAllBuilds,
     );
-    await addToGroup(g.id, name, id);
+    // A group with access to all builds gets every build itself; ASC answers 404 to an explicit add.
+    if (g.attributes.hasAccessToAllBuilds) {
+      const listed = (await groupBuilds(g.id)).some((b) => b.id === id);
+      console.log(
+        `${name} has access to all builds: build ${BUILD} ${listed ? "listed" : "not listed yet (re-run read)"}`,
+      );
+    } else await addToGroup(g.id, name, id);
   } else if (mode === "external") {
     const G = env("DINOBOT_TF_EXTERNAL_GROUP_ID");
     if (!wttFile) throw new Error("external needs the What to Test file");

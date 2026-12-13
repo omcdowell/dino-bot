@@ -218,6 +218,11 @@ export function resumeCommand(launch: Pick<LaunchRecord, "worker" | "engine" | "
       ? `herdr agent start ${w} --kind agy --pane <pane> --timeout 60000 -- --conversation ${launch.sessionId} --model gemini-4-neon-high --dangerously-skip-permissions`
       : "launch.sh --engine agy on the brief again (workers skill §2): no agy conversation id was recorded at launch, so it cannot resume by id";
   }
+  if (launch.engine === "codex") {
+    return launch.sessionId
+      ? `herdr agent start ${w} --kind codex --pane <pane> --timeout 60000 -- resume ${launch.sessionId} --dangerously-bypass-approvals-and-sandbox`
+      : "launch.sh --engine codex on the brief again (workers skill §2): no codex session id was recorded at launch, so it cannot resume by id";
+  }
   if (launch.sessionId) {
     return `herdr agent start ${w} --kind pi --pane <pane> --timeout 60000 -- --model "<worker model>" <skill flags> --session-id ${launch.sessionId} --name ${w}`;
   }

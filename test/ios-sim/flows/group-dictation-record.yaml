@@ -1,0 +1,15 @@
+# Start dictation from the group composer's mic (bots plugin) and wait until it records (the app's
+# overlay covers the box and offers "Insert transcription"). The microphone is granted by
+# run-on-mac.sh (simctl privacy); the Allow tap covers a simulator that still asks.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: "group-composer-mic"
+- runFlow:
+    when:
+      visible: "Allow"
+    commands:
+      - tapOn: "Allow"
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 20000

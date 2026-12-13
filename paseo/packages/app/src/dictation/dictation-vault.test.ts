@@ -23,6 +23,11 @@ class FakeDaemon {
   finishes: { dictationId: string; finalSeq: number }[] = [];
   private readonly listeners = new Set<(message: SessionOutboundMessage) => void>();
 
+  /** Raw-message subscriptions still open on this client (each sender holds one). */
+  get subscriptions(): number {
+    return this.listeners.size;
+  }
+
   supportsDictationOpus(): boolean {
     return false;
   }
@@ -219,5 +224,60 @@ describe("DictationVault across an app kill", () => {
     await settle();
     expect(storage.records).toEqual([]);
     expect(audio.files.size).toBe(0);
+  });
+});
+
+/**
+ * DR2: a dictation the vault forgets (text delivered, or discarded) let go of its sender, but the
+ * sender kept its raw-message subscription on the client: one leaked listener (and a reachable
+ * sender with its audio) per dictation for as long as the client lived.
+ */
+describe("DictationVault lets go of the client when it forgets a dictation", () => {
+  function begin(vault: DictationVault, daemon: FakeDaemon) {
+    const job = vault.begin({
+      serverId: "host-1",
+      target: "agent:host-1:a1",
+      format: PCM,
+      client: daemon as unknown as DictationStreamClient,
+    });
+    job.sender.enqueueSegment("AAAA");
+    return job;
+  }
+
+  it("release after the text landed closes the sender's subscription", async () => {
+    const daemon = new FakeDaemon();
+    const vault = appRun(memoryStorage(), createMemoryDictationAudioDisk(), daemon);
+    const job = begin(vault, daemon);
+    expect(daemon.subscriptions).toBe(1);
+    await expect(vault.finish(job.record.dictationId)).resolves.toBe("said before the app closed");
+    vault.release(job.record.dictationId);
+    expect(daemon.subscriptions).toBe(0);
+  });
+
+  it("discard closes it too, after telling the daemon to cancel", async () => {
+    const daemon = new FakeDaemon();
+    const cancelled: string[] = [];
+    daemon.cancelDictationStream = (dictationId?: string) => {
+      if (dictationId) cancelled.push(dictationId);
+    };
+    const vault = appRun(memoryStorage(), createMemoryDictationAudioDisk(), daemon);
+    const job = begin(vault, daemon);
+    await job.sender.restartStream("start");
+    vault.discard(job.record.dictationId);
+    expect(cancelled).toEqual([job.record.dictationId]);
+    expect(daemon.subscriptions).toBe(0);
+  });
+
+  it("many dictations in a row leave no subscriptions behind", async () => {
+    const daemon = new FakeDaemon();
+    const vault = appRun(memoryStorage(), createMemoryDictationAudioDisk(), daemon);
+    for (let i = 0; i < 5; i += 1) {
+      const job = begin(vault, daemon);
+      await vault.finish(job.record.dictationId);
+      vault.release(job.record.dictationId);
+    }
+    const kept = begin(vault, daemon);
+    expect(daemon.subscriptions).toBe(1);
+    expect(vault.get(kept.record.dictationId)).not.toBeNull();
   });
 });

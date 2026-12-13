@@ -95,14 +95,30 @@ export function engineChanges(saved: ChatRun | null | undefined, next: ChatRun):
 /** The menu's note under the engine chips when the pick would change engine. */
 export const NEW_CHAT_NOTE = "Starts a new chat on this engine. Memory carries over.";
 
-/** The chat's label in the composer's menu button: "Antigravity · gemini-4-neon · medium". */
-export function pickLabel(pick: MenuPick, modelLabel?: string | null): string {
-  const engine = menuEngine(pick.provider);
-  const parts = [engine?.label ?? pick.provider];
-  const model = modelLabel || pick.model?.modelId;
-  parts.push(model || "default model");
-  if (pick.model?.thinkingId) parts.push(pick.model.thinkingId);
-  return parts.join(" · ");
+/**
+ * A model id as a short name, for the composer chip on apps without the app's own chip (ComposerModelChip): the last
+ * path segment, spelled out, without the "Claude" the engine already says ("claude-opus-5-5" -> "Opus 5.5",
+ * "openai-codex/gpt-6.1-luna" -> "GPT 6.1 Luna"). Newer apps name it from their catalogue instead.
+ */
+export function shortModelName(modelId: string): string {
+  const last = modelId.trim().slice(modelId.trim().lastIndexOf("/") + 1);
+  const words: string[] = [];
+  for (const word of last.split(/[-_\s]+/).filter(Boolean)) {
+    const prev = words[words.length - 1];
+    if (/^\d+$/.test(word) && prev && /^\d+$/.test(prev)) words[words.length - 1] = `${prev}.${word}`;
+    else words.push(/^(gpt|glm)$/i.test(word) ? word.toUpperCase() : word[0]!.toUpperCase() + word.slice(1));
+  }
+  if (words.length > 1 && /^claude$/i.test(words[0]!)) words.shift();
+  return words.join(" ");
+}
+
+/**
+ * The composer chip's words on apps without ComposerModelChip: the model and thinking level only, short ("Opus 5.5 ·
+ * medium"); the engine is the glyph's, never a long run of text beside the ring and mic (CO3).
+ */
+export function chipLabel(pick: MenuPick, modelLabel?: string | null): string {
+  const model = modelLabel || (pick.model?.modelId ? shortModelName(pick.model.modelId) : "Default");
+  return pick.model?.thinkingId ? `${model} · ${pick.model.thinkingId}` : model;
 }
 
 /**

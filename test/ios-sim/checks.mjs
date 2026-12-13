@@ -16,11 +16,25 @@
 //                brought to the front, writes one record with every phase to the daemon's JSONL
 //   chat-search-history  fix/chat-search-history: search on the phone finds an archived Claude Code
 //                bot chat by words said 1,200 log entries ago (it found such a chat by title only)
-// ctx: { driver, link, simctl, appId, snap(name) -> { texts, ocr }, waitFor, now, runId, groupUrl, homeUrl, maestro, daemonHome, botsHomeUrl }
-import { existsSync, readFileSync } from "node:fs";
+//   dictation-restart  fix/dictation-restart-gap (DR1): right after Stop, while the clip still
+//                transcribes (the link held), the overlay has a mic and a press starts a new
+//                recording (it showed only a spinner until the text came back). The daemon is restarted with local
+//                speech on for this check only (--models); every other check runs with dictation off.
+//   group-dictation-restart  fix/dictation-restart-2 (DR2): the same on a group chat (bots plugin):
+//                the group composer's mic records, and after Stop its overlay has the mic too.
+//   composer-overlap  fix/composer-chip-look, CO3: a bot chat's composer has the bots plugin's one
+//                engine and model menu, drawn as the app's own model chip (glyph, short model name,
+//                muted thinking level, as in v0.1.22): present, chip-sized, clear of the ring and the
+//                mic in light and dark, no taller a composer than a plain chat's, and one tap opens
+//                the menu; and a chat's last message ends above the composer when at the bottom
+// ctx: { driver, link, simctl, appId, snap(name) -> { texts, ocr }, waitFor, now, runId, groupUrl, homeUrl, maestro, daemonHome, botsHomeUrl,
+//        shotsDir, restartDaemon(env), modelsDir }
+import { closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ARCHIVED_BOT, BOT_REPLY, GROUP, USER_TEXT } from "./fixtures/group-chat.mjs";
 import { CHAT_ID, DEEP_TEXT, QUERY } from "./fixtures/chat-search.mjs";
+import { BOT_CHAT_ID } from "./fixtures/bot-chat.mjs";
+import { parseBounds } from "./lib/text-check.mjs";
 
 const STEER_PROMPT = "Start the task";
 const STEER_TEXT = "Steer also check tests";
@@ -390,8 +404,450 @@ export const chatSearchHistory = {
     if (!ids.includes(`command-center-chat-row-`) || !ids.includes(`:${CHAT_ID}`)) failures.push("the archived bot chat is not among the results");
     if (!ids.includes("command-center-chat-archived")) failures.push("the hit is not marked archived");
     if (!drawnText(s).includes(DEEP_TEXT.slice(0, 30))) failures.push("the matching message is not drawn as the hit's line");
+    const closed = await maestro.flow("close-chat-search", {});
+    if (!closed.ok) failures.push("command center search sheet did not close after check");
     return { failures, metrics: { shown: shown.ok }, screens: ["chat-search-history"] };
   },
 };
 
-export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, reconnectTiming, chatSearchHistory];
+export const DICTATION_STT_MODEL = "parakeet-tdt-0.6b-v2-int8";
+const DICTATION_MODEL_DIR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
+
+/** The newest file of that name under a folder (Maestro writes screenshots under its own dated folders). */
+function findFile(dir, name) {
+  const hits = readdirSync(dir, { recursive: true }).filter((f) => String(f).split("/").at(-1) === name).map(String).sort();
+  return hits.length ? join(dir, hits.at(-1)) : null;
+}
+
+/** The daemon variables that turn dictation on with local speech from a models folder. */
+export function dictationEnv(modelsDir) {
+  return {
+    PASEO_DICTATION_ENABLED: "1",
+    PASEO_DICTATION_STT_PROVIDER: "local",
+    PASEO_DICTATION_LOCAL_STT_MODEL: DICTATION_STT_MODEL,
+    PASEO_LOCAL_MODELS_DIR: modelsDir,
+    // The dictation stream manager logs a resume at debug: the check reads it from daemon.log.
+    PASEO_LOG_CONSOLE_LEVEL: "debug",
+  };
+}
+
+/** What a daemon log wrote from a byte offset on (the daemon appends across restarts). */
+function readLogFrom(path, from) {
+  if (!path || !existsSync(path)) return "";
+  const size = statSync(path).size;
+  if (size <= from) return "";
+  const buf = Buffer.alloc(size - from);
+  const fd = openSync(path, "r");
+  try { readSync(fd, buf, 0, buf.length, from); } finally { closeSync(fd); }
+  return buf.toString("utf8");
+}
+
+/** Daemon log lines for a dictation picked up again under its own id after a dropped socket. */
+export function countDictationResumes(log) {
+  return (log.match(/Dictation stream resumed|Dictation resumed after its transcript was sent/g) ?? []).length;
+}
+
+/** App log lines for a dictation that failed: the shown clip, or an earlier one finishing behind it. */
+export function dictationFailuresInDeviceLog(log) {
+  // Logged as `'[useDictation] Failed to complete dictation', [Error: <msg>]` or, for an error
+  // with fields, `..., { [DictationNoSpeechError: <msg>] name: ... }`.
+  return [...log.matchAll(/\[useDictation\] (?:Failed to complete dictation|Earlier dictation failed; kept for retry)'?,?[\s{[]*(?:\w*Error: )?([^\]\n]*)/g)].map((m) => m[1].trim());
+}
+
+/**
+ * DR3: how the stopped clips ended once the link was back. `shown` is the drawn text of the
+ * outcome screen, `outcomeShown` whether any outcome appeared, `resumes` the daemon's resume
+ * lines, `appFailures` the failed finishes in the app's log since the check began. The simulator
+ * records silence, so "No speech was heard" (shown as "Dictation failed: No speech ...") is the
+ * expected end; any other failure is not. The app's log catches a failure the screen no longer
+ * shows (before DR3 the vault retried after the reconnect and ended at "No speech" as well).
+ */
+export function judgeDictationOutcome({ shown, outcomeShown, resumes, appFailures = [] }) {
+  const failures = [];
+  const failed = /Timed out waiting for dictation stream delivery|Dictation failed: (?!No speech)[^.]*/.exec(shown);
+  if (failed) failures.push(`a stopped clip failed across the reconnect ("${failed[0].trim()}")`);
+  else if (!outcomeShown) failures.push("no dictation outcome on screen within 60 s of the link coming back");
+  const lost = appFailures.filter((m) => !/^No speech was heard/.test(m));
+  if (lost.length) failures.push(`the app failed ${lost.length} dictation finish(es): ${[...new Set(lost)].join("; ")}`);
+  if (resumes === 0) failures.push("the daemon resumed no dictation stream: the stopped clip was not finished under its own id");
+  return failures;
+}
+
+/**
+ * Stop the recording on screen and press the overlay's mic at once, with the link held from Stop
+ * on: the clip's finish cannot reach the daemon, so it stays "transcribing" (spinner) for as long
+ * as the flow needs, as on a slow link or a daemon slow to answer (a cold speech worker held the
+ * start ack 7-20 s). The mic must be usable meanwhile (DR1, DR2).
+ * DR3: the flow then waits until the app shows "Reconnecting to host" (its liveness check gave up
+ * on the held socket, as in the v0.1.25 dry run), and Stop and the mic must still work. Then the
+ * link comes back: the stopped clips must finish (silence: "No speech was heard"), not fail with
+ * the drain timeout, and the daemon must resume the first one under its own dictation id.
+ * `prefix` names the flow and its screenshots.
+ */
+async function stopAndRestart({ maestro, snap, link, shotsDir, daemonLog, deviceLog, waitFor }, prefix) {
+  const failures = [];
+  const logFrom = daemonLog && existsSync(daemonLog) ? statSync(daemonLog).size : 0;
+  const deviceFrom = deviceLog && existsSync(deviceLog) ? statSync(deviceLog).size : 0;
+  link.down();
+  let again;
+  let stuck = null;
+  try {
+    again = await maestro.flow(`${prefix}-stop-and-restart`, { MIC_TIMEOUT: "3000", RECONNECT_TIMEOUT: "40000" });
+    if (!again.ok) {
+      // The overlay where the flow stopped (link still held).
+      stuck = await snap(`${prefix}-stuck`);
+    }
+  } finally {
+    link.up();
+  }
+  const outcomeFlow = await maestro.flow("dictation-outcome", { TIMEOUT: "60000" });
+  const outcome = await snap(`${prefix}-outcome`);
+  let resumes = 0;
+  try {
+    await waitFor(() => (resumes = countDictationResumes(readLogFrom(daemonLog, logFrom))) > 0, 30_000, "the daemon logs a resumed dictation");
+  } catch {
+    // Judged below.
+  }
+
+  const screens = [];
+  for (const name of [`${prefix}-stopped`, `${prefix}-recording-again`, `${prefix}-reconnecting`, `${prefix}-recording-offline`]) {
+    const png = findFile(join(shotsDir, "..", "maestro"), `${name}.png`);
+    if (png) { copyFileSync(png, join(shotsDir, `${name}.png`)); screens.push(`${name}.png`); }
+  }
+  if (!screens.includes(`${prefix}-stopped.png`)) failures.push("no screenshot right after Stop");
+  const metrics = { restartedWhileTranscribing: screens.includes(`${prefix}-recording-again.png`), reconnectShown: screens.includes(`${prefix}-reconnecting.png`), restartedMidReconnect: again.ok, resumes };
+  if (!again.ok) {
+    const ids = JSON.stringify(stuck?.tree ?? {});
+    metrics.stuck = { micInOverlay: ids.includes("dictation-start-again"), insertShown: /Insert transcription/.test(ids), stillTranscribing: !/Insert transcription|Retry dictation/.test(ids) && /Cancel dictation/.test(ids) };
+    // Maestro's step lines tell "no mic" from "a mic that does nothing".
+    metrics.micPressed = /Tap on id: dictation-start-again\.\.\. COMPLETED/.test(again.out ?? "");
+    let what;
+    if (!metrics.restartedWhileTranscribing) {
+      what = metrics.micPressed
+        ? "the mic was pressed right after Stop but no new recording started within 15 s"
+        : "no mic in the overlay within 3 s of Stop while the clip transcribes";
+    } else if (!metrics.reconnectShown) {
+      what = "the app did not show it was reconnecting (\"Reconnecting to host\" / \"Connection timed out\") within 40 s of the link being held";
+    } else {
+      what = "mid-reconnect, Stop or the overlay's mic did not start a new recording";
+    }
+    failures.push(`${what} (stuck screen: mic ${metrics.stuck.micInOverlay}, still transcribing ${metrics.stuck.stillTranscribing})`);
+    screens.push(`${prefix}-stuck`);
+  }
+  const appFailures = dictationFailuresInDeviceLog(readLogFrom(deviceLog, deviceFrom));
+  metrics.appFailures = appFailures;
+  failures.push(...judgeDictationOutcome({ shown: drawnText(outcome), outcomeShown: outcomeFlow.ok, resumes, appFailures }));
+  screens.push(`${prefix}-outcome`);
+  return { failures, metrics, screens };
+}
+
+function noModels(modelsDir) {
+  if (modelsDir && existsSync(join(modelsDir, DICTATION_MODEL_DIR))) return null;
+  return { failures: [`no local speech models at ${modelsDir ?? "(no --models)"}: copy ${DICTATION_MODEL_DIR} and silero-vad there`], metrics: {}, screens: [] };
+}
+
+export const dictationRestart = {
+  id: "dictation-restart",
+  title: "right after Stop the dictation overlay has a mic, and a press records again, also mid-reconnect; the stopped clip survives the reconnect",
+  async run(ctx) {
+    const { driver, maestro, snap, restartDaemon, modelsDir } = ctx;
+    const missing = noModels(modelsDir);
+    if (missing) return missing;
+    // Dictation on for this check only: the daemon restarts with local speech, then back without.
+    await restartDaemon(dictationEnv(modelsDir));
+    const ref = await driver.createChat({ title: "Dictation restart", reply: "Reply for the dictation check.", intervalMs: 20 });
+    await driver.openChat(ref);
+    await driver.stopPolling();
+    await maestro.flow("wait-composer", {});
+    const recording = await maestro.flow("dictation-record", {});
+    if (!recording.ok) {
+      await snap("dictation-not-recording");
+      return { failures: ["dictation did not start from the composer mic (unavailable, or no microphone)"], metrics: {}, screens: ["dictation-not-recording"] };
+    }
+    return stopAndRestart(ctx, "dictation");
+  },
+};
+
+export const groupDictationRestart = {
+  id: "group-dictation-restart",
+  title: "in a group chat too, right after Stop the dictation overlay has a mic, and a press records again, also mid-reconnect; the stopped clip survives the reconnect",
+  async run(ctx) {
+    const { simctl, maestro, snap, restartDaemon, modelsDir, groupUrl } = ctx;
+    if (!groupUrl) return { failures: ["the bots plugin is not installed in the source tree (plugins/bots pnpm install)"], metrics: {}, screens: [] };
+    const missing = noModels(modelsDir);
+    if (missing) return missing;
+    await restartDaemon(dictationEnv(modelsDir));
+    await simctl.openUrl(groupUrl);
+    let shown = await maestro.flow("wait-text", { TEXT: ".*Testing the group.*", TIMEOUT: "30000" });
+    if (!shown.ok) {
+      // Opened while the app still reconnected to the restarted daemon: the group screen says
+      // "Groups are not available on this host (Transport not connected ...)" with a Retry.
+      const retried = await maestro.flow("tap-text", { TEXT: "Retry" });
+      if (retried.ok) shown = await maestro.flow("wait-text", { TEXT: ".*Testing the group.*", TIMEOUT: "30000" });
+    }
+    if (!shown.ok) {
+      await snap("group-dictation-no-group");
+      return { failures: ["the group's first message is not on screen within 30 s"], metrics: {}, screens: ["group-dictation-no-group"] };
+    }
+    const recording = await maestro.flow("group-dictation-record", {});
+    if (!recording.ok) {
+      await snap("group-dictation-not-recording");
+      return { failures: ["dictation did not start from the group composer's mic (no mic, unavailable, or no microphone)"], metrics: {}, screens: ["group-dictation-not-recording"] };
+    }
+    return stopAndRestart(ctx, "group-dictation");
+  },
+};
+
+/** Every element of a Maestro tree with a frame, in points, with its ancestors' ids and its depth-first order. */
+function framedNodes(tree) {
+  const out = [];
+  (function walk(n, ancestors) {
+    const a = n?.attributes ?? {};
+    const box = parseBounds(a.bounds);
+    const node = { id: a["resource-id"] || "", text: String(a.text || a.accessibilityText || "").trim(), box, ancestors, index: out.length };
+    if (box && box.x2 > box.x1 && box.y2 > box.y1) out.push(node);
+    for (const c of n?.children ?? []) walk(c, box ? [...ancestors, node] : ancestors);
+  })(tree, []);
+  return out;
+}
+
+const inside = (b, outer, slack = 1) => b.x1 >= outer.x1 - slack && b.x2 <= outer.x2 + slack && b.y1 >= outer.y1 - slack && b.y2 <= outer.y2 + slack;
+const overlapX = (a, b) => Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1);
+const overlapY = (a, b) => Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1);
+const fmtBox = (b) => `[${Math.round(b.x1)},${Math.round(b.y1)}][${Math.round(b.x2)},${Math.round(b.y2)}]`;
+
+/**
+ * What in the composer's toolbar row is drawn on top of the model menu (`menuId`): every other
+ * control in the composer (`message-input-root`) on the menu's row whose frame overlaps it
+ * sideways, its own parts and the row's containers aside. Also fails a menu pushed out of the
+ * composer, or squeezed under `minWidth` points (the label must stay readable, not vanish).
+ * @returns {{ problems: string[], menu: object|null, others: object[] }}
+ */
+export function composerRowOverlaps(tree, { menuId, minWidth = 60 }) {
+  const nodes = framedNodes(tree);
+  const root = nodes.find((n) => n.id === "message-input-root");
+  const menu = nodes.find((n) => n.id === menuId);
+  if (!root) return { problems: ["no composer (message-input-root) on screen"], menu: null, others: [] };
+  if (!menu) return { problems: [`no ${menuId} in the composer`], menu: null, others: [] };
+  const problems = [];
+  if (!inside(menu.box, root.box)) problems.push(`${menuId} ${fmtBox(menu.box)} sticks out of the composer ${fmtBox(root.box)}`);
+  if (menu.box.x2 - menu.box.x1 < minWidth) problems.push(`${menuId} is ${Math.round(menu.box.x2 - menu.box.x1)} pt wide, under ${minWidth} pt: its label is not readable`);
+  const rowH = menu.box.y2 - menu.box.y1;
+  const others = nodes.filter(
+    (n) =>
+      n !== menu &&
+      (n.id || n.text) &&
+      !n.ancestors.includes(menu) &&
+      !menu.ancestors.includes(n) &&
+      // In the composer: under its root, or (iOS's hierarchy is flat there) drawn inside its frame.
+      (n.ancestors.includes(root) || inside(n.box, root.box)) &&
+      // A control on the menu's row, not the text field above it or a row-wide container.
+      overlapY(n.box, menu.box) >= Math.min(rowH, n.box.y2 - n.box.y1) / 2 &&
+      n.box.x2 - n.box.x1 < (root.box.x2 - root.box.x1) / 2,
+  );
+  for (const o of others) {
+    const ox = overlapX(o.box, menu.box);
+    if (ox > 1) problems.push(`"${o.id || o.text}" ${fmtBox(o.box)} is drawn over ${menuId} ${fmtBox(menu.box)} (${Math.round(ox)} pt)`);
+  }
+  return { problems, menu: { box: menu.box }, others: others.map((o) => ({ id: o.id, text: o.text, box: o.box })) };
+}
+
+/**
+ * Whether the chat's last lines end above the composer: each text matching one of `res` must end
+ * at or above the composer's top (`message-input-root`), and no scroll-to-bottom button is drawn.
+ */
+export function lastMessageClearsComposer(tree, res) {
+  const nodes = framedNodes(tree);
+  const root = nodes.find((n) => n.id === "message-input-root");
+  if (!root) return ["no composer (message-input-root) on screen"];
+  const problems = [];
+  if (nodes.some((n) => n.id === "scroll-to-bottom-button")) problems.push("the scroll-to-bottom button is drawn: the chat is not at its bottom");
+  for (const re of res) {
+    // The innermost element with the text: a bubble's text, not its row.
+    const hits = nodes.filter((n) => re.test(n.text));
+    const hit = hits.sort((a, b) => b.ancestors.length - a.ancestors.length)[0];
+    if (!hit) problems.push(`no text matching ${re} on screen`);
+    else if (hit.box.y2 > root.box.y1 + 1) problems.push(`${re} ends at y ${Math.round(hit.box.y2)}, under the composer's top (y ${Math.round(root.box.y1)})`);
+  }
+  return problems;
+}
+
+/** The bots plugin's engine and model menu in a bot chat's composer, drawn with the app's model chip (CO3). */
+export const BOT_CHAT_MENU_ID = "bots-chat-menu";
+/** The chip's height bound in points: the app's composer chips are 28 pt (the label the CO2 report had was the row's). */
+const CHIP_MAX_HEIGHT = 34;
+
+/**
+ * Whether the bot chat's menu is the app's chip: present (composerRowOverlaps), at most
+ * CHIP_MAX_HEIGHT points high, saying none of the old long label ("Claude Code · ..."), and
+ * the app's own model control not drawn beside it (one menu).
+ */
+export function botChipProblems(tree, { menuId = BOT_CHAT_MENU_ID } = {}) {
+  const r = composerRowOverlaps(tree, { menuId });
+  const problems = [...r.problems];
+  if (r.menu) {
+    const h = r.menu.box.y2 - r.menu.box.y1;
+    if (h > CHIP_MAX_HEIGHT) problems.push(`${menuId} is ${Math.round(h)} pt high, over a chip's ${CHIP_MAX_HEIGHT} pt`);
+  }
+  const nodes = tree ? framedNodes(tree) : [];
+  if (nodes.some((n) => /Claude Code ·/.test(n.text))) problems.push(`the composer spells the engine out ("Claude Code · ..."), not the chip's glyph`);
+  if (nodes.some((n) => n.id === "combined-model-selector")) problems.push("the app's own model control is drawn too: two model menus");
+  return { problems, menu: r.menu, others: r.others };
+}
+
+/** The composer's height (message-input-root) in points, or null when it is not on screen. */
+export function composerHeight(tree) {
+  const root = tree ? framedNodes(tree).find((n) => n.id === "message-input-root") : null;
+  return root ? root.box.y2 - root.box.y1 : null;
+}
+
+const OVERLAP_PROMPT_END = "the end of the long prompt";
+const OVERLAP_REPLY_END = "the end of the reply";
+/** Words of the bots menu's sheet ("Engine and model", its title; Apply and Cancel). */
+const MENU_SHEET_TEXT = /^(Engine and model|Apply|Cancel)$/;
+
+export const composerOverlap = {
+  id: "composer-overlap",
+  title: "a bot chat's one model menu is drawn as the app's chip, clear of the composer's buttons (light and dark), and a tap opens it; the last message ends above the composer",
+  async run(ctx) {
+    const { driver, observer, simctl, maestro, snap, chatUrl, restartDaemon, modelsDir } = ctx;
+    const failures = [];
+    const screens = [];
+    const metrics = {};
+    // The mic is drawn as on a host with dictation (the report's phone had it), when the models are there.
+    if (modelsDir && existsSync(join(modelsDir, DICTATION_MODEL_DIR))) await restartDaemon(dictationEnv(modelsDir));
+    else metrics.dictation = "off (no local speech models): the row has no mic";
+
+    // 1. The bot chat, in light then dark (the report's phone): the bots menu as the app's chip,
+    // nothing on its row drawn over it; then one tap opens the menu.
+    let botHeight = null;
+    if (!observer) failures.push("no observer in the check's context");
+    else {
+      const got = await observer.fetchAgent(BOT_CHAT_ID).catch(() => null);
+      const workspaceId = got?.agent?.workspaceId;
+      if (!workspaceId) failures.push(`the seeded bot chat ${BOT_CHAT_ID} is not on the daemon (bots plugin not installed?)`);
+      else {
+        await simctl.openUrl(chatUrl({ agentId: BOT_CHAT_ID, workspaceId }));
+        const shown = await maestro.flow("wait-composer", {});
+        if (!shown.ok) failures.push("the bot chat's composer is not on screen within 60 s");
+        await maestro.flow("wait-id", { ID: BOT_CHAT_MENU_ID, TIMEOUT: "20000" });
+        for (const mode of ["light", "dark"]) {
+          const name = mode === "light" ? "composer-overlap-bot" : "composer-overlap-bot-dark";
+          if (mode === "dark") await simctl.appearance("dark");
+          try {
+            const s = await snap(name);
+            screens.push(name);
+            const r = botChipProblems(s.tree);
+            metrics[mode === "light" ? "botRow" : "botRowDark"] = { menu: r.menu, others: r.others };
+            failures.push(...r.problems.map((p) => (mode === "dark" ? `dark: ${p}` : p)));
+            if (mode === "light") botHeight = composerHeight(s.tree);
+          } finally {
+            if (mode === "dark") await simctl.appearance("light");
+          }
+        }
+        // One tap on the chip opens the menu (its sheet is drawn through a portal Maestro's tree
+        // may not show: its words are read from the screen too).
+        const tapped = await maestro.flow("tap-id", { ID: BOT_CHAT_MENU_ID });
+        if (!tapped.ok) failures.push(`could not tap ${BOT_CHAT_MENU_ID}`);
+        else {
+          const sheet = await maestro.flow("wait-text", { TEXT: "Engine and model", TIMEOUT: "10000" });
+          const s = await snap("composer-overlap-bot-menu");
+          screens.push("composer-overlap-bot-menu");
+          const words = [...(s.texts ?? []), ...(s.ocr?.lines ?? []).map((l) => l.text)].map((t) => String(t).trim());
+          if (!sheet.ok && !words.some((t) => MENU_SHEET_TEXT.test(t))) failures.push("one tap on the chip did not open the engine and model menu");
+          await maestro.flow("close-sheet", {});
+        }
+      }
+    }
+
+    // 2. A chat at its bottom: the last lines (a long prompt, then a reply) end above the composer.
+    // One short line: the screen's text check reads a wrapped paragraph whose middle line fills the
+    // width as text cut at its frame edge.
+    const reply = `Done, and this is ${OVERLAP_REPLY_END}.`;
+    const ref = await driver.createChat({ title: "Composer overlap", reply, intervalMs: 10 });
+    await driver.openChat(ref);
+    let done = 0;
+    const off = driver.onEvent(ref, (e) => { if (e.kind === "done") done += 1; });
+    driver.compose(ref, `Make sure it works on the latest version and supports the new persistent features, up to ${OVERLAP_PROMPT_END}`);
+    try {
+      await ctx.waitFor(() => done >= 1, 90_000, "the reply is done");
+    } catch (e) {
+      failures.push(e.message);
+    }
+    off();
+    await driver.stopPolling();
+    await driver.idle();
+    const s2 = await snap("composer-overlap-bottom");
+    screens.push("composer-overlap-bottom");
+    failures.push(...lastMessageClearsComposer(s2.tree, [new RegExp(OVERLAP_PROMPT_END), new RegExp(OVERLAP_REPLY_END)]));
+    // The footer is as high on a bot chat as on a plain one (both empty fields).
+    const plainHeight = composerHeight(s2.tree);
+    metrics.composerHeight = { bot: botHeight, plain: plainHeight };
+    if (botHeight !== null && plainHeight !== null && Math.abs(botHeight - plainHeight) > 1) {
+      failures.push(`the bot chat's composer is ${Math.round(botHeight)} pt high, a plain chat's ${Math.round(plainHeight)} pt: the menu changed the footer's height`);
+    }
+    return { failures, metrics, screens };
+  },
+};
+
+export const codexPicker = {
+  id: "codex-picker",
+  title: "the New bot engine picker shows Codex and selecting it switches the pick to optchat-codex",
+  async run({ simctl, snap, maestro, homeUrl }) {
+    const failures = [];
+    const screens = [];
+    if (!homeUrl) return { failures: ["the bots plugin is not installed in the source tree (plugins/bots pnpm install)"], metrics: {}, screens };
+    await simctl.openUrl(homeUrl);
+    const opened = await maestro.flow("open-home-menu-item", { ITEM: "^New bot$" });
+    if (!opened.ok) return { failures: ["could not open New bot sheet from home menu"], metrics: {}, screens };
+    let shot = await snap("codex-picker-open");
+    screens.push("codex-picker-open");
+    const findCodex = (s) => (s.ocr?.lines ?? []).find((l) => /^Codex$/i.test(l.text.trim()) && l.box);
+    let chip = findCodex(shot);
+    for (let i = 0; !chip && i < 3; i++) {
+      await maestro.flow("swipe-sheet", {});
+      shot = await snap(`codex-picker-scroll-${i + 1}`);
+      screens.push(`codex-picker-scroll-${i + 1}`);
+      chip = findCodex(shot);
+    }
+    if (!chip) {
+      await maestro.flow("close-sheet", {});
+      return { failures: ["Codex chip did not appear in the New bot engine picker"], metrics: { found: false }, screens };
+    }
+    // If Codex is near the bottom of the viewport, scroll once more so the model picker and note below it are visible too.
+    if (chip.box.y > 0.62) {
+      await maestro.flow("swipe-sheet", {});
+      const centered = await snap("codex-picker-centered");
+      screens.push("codex-picker-centered");
+      const moved = findCodex(centered);
+      if (moved) {
+        shot = centered;
+        chip = moved;
+      }
+    }
+    const cx = Math.round((chip.box.x + chip.box.w / 2) * 100);
+    const cy = Math.round((chip.box.y + chip.box.h / 2) * 100);
+    await maestro.flow("tap-point", { POINT: `${cx}%,${cy}%` });
+    let after = await snap("codex-picker-selected");
+    screens.push("codex-picker-selected");
+    let drawn = drawnText(after);
+    if (!/Change it later from the chat/.test(drawn)) {
+      await maestro.flow("swipe-sheet", {});
+      after = await snap("codex-picker-note");
+      screens.push("codex-picker-note");
+      drawn = `${drawn} ${drawnText(after)}`;
+    }
+    if (!/Codex/.test(drawn)) failures.push("Codex is not drawn after tapping its chip");
+    if (!/Change it later from the chat/.test(drawn)) {
+      failures.push(`selecting Codex did not update the picker note (expected "Change it later from the chat's model menu."); got: ${drawn.slice(0, 300)}`);
+    }
+    // Close with the sheet's Cancel button: the swipes above raise the sheet nearly to the top, where
+    // close-sheet's backdrop tap (50%,25%) lands on the sheet and the next check starts on it.
+    const cancel = (after.ocr?.lines ?? []).find((l) => /^Cancel$/.test(l.text.trim()) && l.box);
+    if (cancel) await maestro.flow("tap-point", { POINT: `${Math.round((cancel.box.x + cancel.box.w / 2) * 100)}%,${Math.round((cancel.box.y + cancel.box.h / 2) * 100)}%` });
+    else await maestro.flow("close-sheet", {});
+    return { failures, metrics: { found: true, point: `${cx}%,${cy}%` }, screens };
+  },
+};
+
+export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, codexPicker, reconnectTiming, chatSearchHistory, dictationRestart, groupDictationRestart, composerOverlap];

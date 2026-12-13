@@ -41,6 +41,10 @@ const { useDictation } = await import("./use-dictation");
 
 class FakeClient {
   isConnected = true;
+  authFailureReason: string | null = null;
+  getConnectionState(): { status: string } {
+    return { status: this.isConnected ? "connected" : "disconnected" };
+  }
   dictationOpus = false;
   starts: { dictationId: string; format: string }[] = [];
   chunkFormats: string[] = [];
@@ -332,6 +336,10 @@ interface Deferred {
 
 class DurableFakeClient {
   isConnected = true;
+  authFailureReason: string | null = null;
+  getConnectionState(): { status: string } {
+    return { status: this.isConnected ? "connected" : "disconnected" };
+  }
   starts: { dictationId: string; resume: boolean }[] = [];
   finishes: { dictationId: string; finalSeq: number }[] = [];
   cancels: string[] = [];
@@ -342,6 +350,10 @@ class DurableFakeClient {
   held: Deferred[] = [];
   failFinish: Error | null = null;
   private readonly listeners = new Set<(message: SessionOutboundMessage) => void>();
+  /** Raw-message subscriptions still open (each dictation's sender holds one). */
+  get subscriptions(): number {
+    return this.listeners.size;
+  }
 
   supportsDictationOpus(): boolean {
     return false;
@@ -703,5 +715,384 @@ describe("DS2: an empty transcript is never silent", () => {
       expect.objectContaining({ message: DICTATION_NOTHING_RECORDED_MESSAGE }),
     );
     expect(screen.hook.result.current.status).toBe("idle");
+  });
+});
+
+/*
+ * DR1: after Stop the mic is free at once. Before, the composer stayed on the spinner (no way to
+ * dictate) until the stopped clip was transcribed, which a cold daemon could stretch past 30 s.
+ */
+describe("DR1: a new dictation right after Stop", () => {
+  beforeEach(async () => {
+    mocks.audioConfig = null;
+    vi.clearAllMocks();
+    await dictationVault.resetForTests();
+  });
+
+  async function stop(screen: ReturnType<typeof mount>) {
+    await act(async () => {
+      void screen.hook.result.current.confirmDictation();
+    });
+    await flushLong();
+  }
+
+  it("starts while the last clip transcribes; both texts land once, in the order spoken", async () => {
+    const client = new DurableFakeClient();
+    client.holdFinish = true;
+    const screen = mount(client);
+    await recordSegments(screen, 5);
+    await stop(screen);
+    expect(screen.hook.result.current.status).toBe("uploading");
+
+    await recordSegments(screen, 3);
+    expect(screen.hook.result.current.status).toBe("recording");
+    expect(new Set(client.starts.map((start) => start.dictationId)).size).toBe(2);
+    await stop(screen);
+    expect(client.finishes.map((finish) => finish.finalSeq)).toEqual([4, 2]);
+
+    // The second clip transcribes first; its text still waits for the first one's.
+    act(() => client.held[1]!.resolve("second clip"));
+    await flushLong();
+    expect(screen.onTranscript).not.toHaveBeenCalled();
+    act(() => client.held[0]!.resolve("first clip"));
+    await flushLong();
+
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "first clip",
+      "second clip",
+    ]);
+    expect(screen.hook.result.current.status).toBe("idle");
+    expect(screen.hook.result.current.isProcessing).toBe(false);
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("an earlier clip that fails while the next one records is kept and offered for retry", async () => {
+    const client = new DurableFakeClient();
+    client.holdFinish = true;
+    const screen = mount(client);
+    await recordSegments(screen, 5);
+    await stop(screen);
+    await recordSegments(screen, 3);
+
+    act(() => client.held[0]!.reject(new Error("daemon went away")));
+    await flushLong();
+    expect(screen.hook.result.current.status).toBe("recording");
+
+    await stop(screen);
+    act(() => client.held[1]!.resolve("second clip"));
+    await flushLong();
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual(["second clip"]);
+    expect(screen.hook.result.current.status).toBe("failed");
+
+    client.holdFinish = false;
+    client.text = "first clip, retried";
+    await act(() => screen.hook.result.current.retryFailedDictation());
+    await flushLong();
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "second clip",
+      "first clip, retried",
+    ]);
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("a recording cannot start over a failed clip (retry or discard first)", async () => {
+    const client = new DurableFakeClient();
+    client.failFinish = new Error("boom");
+    const screen = mount(client);
+    await recordSegments(screen, 2);
+    await stop(screen);
+    expect(screen.hook.result.current.status).toBe("failed");
+    await act(() => screen.hook.result.current.startDictation());
+    expect(screen.hook.result.current.isRecording).toBe(false);
+    expect(client.starts).toHaveLength(1);
+  });
+
+  async function stopWith(screen: ReturnType<typeof mount>, options?: { send?: boolean }) {
+    await act(async () => {
+      void screen.hook.result.current.confirmDictation(options);
+    });
+    await flushLong();
+  }
+
+  const landed = (screen: ReturnType<typeof mount>) =>
+    screen.onTranscript.mock.calls.map(([text, meta]) => [text, meta.send]);
+
+  it("DR2: insert and send belongs to its clip; a later plain confirm does not turn it into insert", async () => {
+    const client = new DurableFakeClient();
+    client.holdFinish = true;
+    const screen = mount(client);
+    await recordSegments(screen, 5);
+    await stopWith(screen, { send: true }); // clip 1: insert and send
+    await recordSegments(screen, 3);
+    await stopWith(screen); // clip 2: insert, before clip 1's text arrived
+
+    act(() => client.held[0]!.resolve("first clip"));
+    act(() => client.held[1]!.resolve("second clip"));
+    await flushLong();
+    expect(landed(screen)).toEqual([
+      ["first clip", true],
+      ["second clip", false],
+    ]);
+  });
+
+  it("DR2: and the other way round: insert, then insert and send", async () => {
+    const client = new DurableFakeClient();
+    client.holdFinish = true;
+    const screen = mount(client);
+    await recordSegments(screen, 2);
+    await stopWith(screen);
+    await recordSegments(screen, 2);
+    await stopWith(screen, { send: true });
+
+    act(() => client.held[1]!.resolve("second clip"));
+    act(() => client.held[0]!.resolve("first clip"));
+    await flushLong();
+    expect(landed(screen)).toEqual([
+      ["first clip", false],
+      ["second clip", true],
+    ]);
+  });
+
+  it("DR2: a failed insert-and-send clip comes back from retry as plain insert", async () => {
+    const client = new DurableFakeClient();
+    client.failFinish = new Error("boom");
+    const screen = mount(client);
+    await recordSegments(screen, 2);
+    await stopWith(screen, { send: true });
+    expect(screen.hook.result.current.status).toBe("failed");
+
+    client.failFinish = null;
+    client.text = "retried";
+    await act(() => screen.hook.result.current.retryFailedDictation());
+    await flushLong();
+    expect(landed(screen)).toEqual([["retried", false]]);
+  });
+
+  it("DR2: delivered clips leave no ack subscriptions on the client", async () => {
+    const client = new DurableFakeClient();
+    const screen = mount(client);
+    for (let i = 0; i < 3; i += 1) {
+      await recordSegments(screen, 2);
+      await stopWith(screen);
+    }
+    expect(screen.onTranscript).toHaveBeenCalledTimes(3);
+    expect(dictationVault.list()).toEqual([]);
+    expect(client.subscriptions).toBe(0);
+  });
+});
+
+/**
+ * A client whose socket can drop and come back the way DaemonClient's does: the liveness check
+ * fails in-flight requests, status goes "connecting", and bytes sent meanwhile are lost.
+ */
+class LinkedDurableFakeClient extends DurableFakeClient {
+  private status = "connected";
+  private readonly statusListeners = new Set<(state: { status: string }) => void>();
+
+  override getConnectionState(): { status: string } {
+    return { status: this.status };
+  }
+  override subscribeConnectionStatus(listener?: (state: { status: string }) => void): () => void {
+    if (!listener) return () => {};
+    this.statusListeners.add(listener);
+    listener({ status: this.status });
+    return () => this.statusListeners.delete(listener);
+  }
+  private setStatus(status: string): void {
+    this.status = status;
+    this.isConnected = status === "connected";
+    for (const listener of Array.from(this.statusListeners)) listener({ status });
+  }
+  /** Starts wait for the test (a held socket): a drop fails them, as DaemonClient's clearWaiters. */
+  holdStart = false;
+  private heldStarts: Deferred[] = [];
+  drop(): void {
+    this.setStatus("connecting");
+    for (const finish of this.held.splice(0)) finish.reject(new Error("Connection lost"));
+    for (const start of this.heldStarts.splice(0))
+      start.reject(new Error("Liveness check timed out"));
+  }
+  reconnect(): void {
+    this.setStatus("connected");
+  }
+  override async startDictationStream(
+    dictationId: string,
+    format: string,
+    options?: { resume?: boolean },
+  ) {
+    if (!this.isConnected) throw new Error("Daemon client is disconnected");
+    await super.startDictationStream(dictationId, format, options);
+    if (!this.holdStart) return;
+    await new Promise<string>((resolve, reject) => {
+      this.heldStarts.push({ resolve, reject });
+    });
+  }
+  override sendDictationStreamChunk(dictationId: string, seq: number): void {
+    if (!this.isConnected) return;
+    super.sendDictationStreamChunk(dictationId, seq);
+  }
+}
+
+/** Answer the held finish of one dictation (held finishes are the newest ones, in order). */
+function answerHeld(client: LinkedDurableFakeClient, dictationId: string, text: string): void {
+  const pending = client.finishes.slice(client.finishes.length - client.held.length);
+  client.held[pending.findIndex((finish) => finish.dictationId === dictationId)]!.resolve(text);
+}
+
+describe("DR3: the link drops between Stop and delivery", () => {
+  beforeEach(async () => {
+    mocks.audioConfig = null;
+    vi.clearAllMocks();
+    await dictationVault.resetForTests();
+  });
+
+  function mountLinked(client: LinkedDurableFakeClient) {
+    const onTranscript = vi.fn();
+    const onError = vi.fn();
+    const onPermanentFailure = vi.fn();
+    const hook = renderHook(() =>
+      useDictation({
+        client: client as never,
+        serverId: "host-1",
+        target: TARGET,
+        onTranscript,
+        onError,
+        onPermanentFailure,
+        // As the composer and plugin wire it: both need a live host.
+        canStart: () => client.isConnected,
+        canConfirm: () => client.isConnected,
+        stopTailMs: 0,
+      }),
+    );
+    return { hook, onTranscript, onError, onPermanentFailure };
+  }
+
+  async function stop(screen: ReturnType<typeof mountLinked>) {
+    await act(async () => {
+      void screen.hook.result.current.confirmDictation();
+    });
+    await flushLong();
+  }
+
+  async function record(screen: ReturnType<typeof mountLinked>, count: number) {
+    await act(() => screen.hook.result.current.startDictation());
+    act(() => {
+      for (let i = 0; i < count; i++) mocks.audioConfig!.onAudioSegment("AAAA");
+    });
+    await flushLong();
+  }
+
+  it("the stopped clip finishes after the reconnect under its own id, and the mic works meanwhile", async () => {
+    const client = new LinkedDurableFakeClient();
+    client.holdFinish = true;
+    const screen = mountLinked(client);
+    await record(screen, 5);
+    await stop(screen);
+    expect(screen.hook.result.current.status).toBe("uploading");
+    const firstId = client.finishes[0]!.dictationId;
+
+    // The liveness check drops the socket before the transcript comes back.
+    act(() => client.drop());
+    await flushLong();
+    expect(screen.hook.result.current.status).toBe("uploading");
+    expect(screen.onError).not.toHaveBeenCalled();
+
+    // The mic takes the next clip straight away, mid-reconnect, and Stop works too.
+    await record(screen, 3);
+    expect(screen.hook.result.current.status).toBe("recording");
+    expect(screen.hook.result.current.isRecording).toBe(true);
+    await stop(screen);
+    expect(screen.hook.result.current.isRecording).toBe(false);
+
+    act(() => client.reconnect());
+    await flushLong();
+    // The first clip resumes under the same id (the daemon dedupes by it) and asks once more.
+    expect(client.starts.filter((start) => start.dictationId === firstId)).toEqual([
+      { dictationId: firstId, resume: false },
+      { dictationId: firstId, resume: true },
+    ]);
+    const finishedIds = client.finishes.map((finish) => finish.dictationId);
+    expect(finishedIds.filter((id) => id === firstId)).toHaveLength(2);
+    const secondId = finishedIds.find((id) => id !== firstId)!;
+    expect(finishedIds.filter((id) => id === secondId)).toHaveLength(1);
+
+    const answer = (dictationId: string, text: string) => {
+      const index = client.finishes.length - client.held.length;
+      const pending = client.finishes.slice(index);
+      client.held[pending.findIndex((finish) => finish.dictationId === dictationId)]!.resolve(text);
+    };
+    act(() => {
+      answer(firstId, "first clip");
+      answer(secondId, "second clip");
+    });
+    await flushLong();
+
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "first clip",
+      "second clip",
+    ]);
+    expect(screen.onError).not.toHaveBeenCalled();
+    expect(screen.onPermanentFailure).not.toHaveBeenCalled();
+    expect(screen.hook.result.current.status).toBe("idle");
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("the link drops while the next clip's stream starts: it keeps recording and is delivered", async () => {
+    const client = new LinkedDurableFakeClient();
+    client.holdFinish = true;
+    const screen = mountLinked(client);
+    await record(screen, 4);
+    await stop(screen);
+    const firstId = client.finishes[0]!.dictationId;
+
+    // The next clip starts while the held socket still counts as connected: its start hangs.
+    client.holdStart = true;
+    await act(async () => {
+      void screen.hook.result.current.startDictation();
+    });
+    act(() => {
+      for (let i = 0; i < 3; i++) mocks.audioConfig!.onAudioSegment("AAAA");
+    });
+    await flushLong();
+    expect(screen.hook.result.current.isRecording).toBe(true);
+
+    // The liveness check gives up: the start and the first clip's finish fail with the socket.
+    act(() => client.drop());
+    await flushLong();
+    expect(screen.hook.result.current.isRecording).toBe(true);
+    expect(screen.hook.result.current.status).toBe("recording");
+    expect(screen.onError).not.toHaveBeenCalled();
+    act(() => mocks.audioConfig!.onAudioSegment("AAAA"));
+    await stop(screen);
+    expect(screen.hook.result.current.isRecording).toBe(false);
+
+    client.holdStart = false;
+    act(() => client.reconnect());
+    await flushLong();
+    const secondId = client.starts.map((start) => start.dictationId).find((id) => id !== firstId)!;
+    expect(client.starts).toContainEqual({ dictationId: secondId, resume: true });
+    act(() => {
+      answerHeld(client, firstId, "first clip");
+      answerHeld(client, secondId, "second clip");
+    });
+    await flushLong();
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "first clip",
+      "second clip",
+    ]);
+    expect(client.finishes.filter((f) => f.dictationId === secondId)).toEqual([
+      { dictationId: secondId, finalSeq: 3 },
+    ]);
+    expect(screen.onError).not.toHaveBeenCalled();
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("a fresh recording still needs the host when no clip is waiting", async () => {
+    const client = new LinkedDurableFakeClient();
+    const screen = mountLinked(client);
+    act(() => client.drop());
+    await act(() => screen.hook.result.current.startDictation());
+    expect(screen.hook.result.current.status).toBe("idle");
+    expect(client.starts).toEqual([]);
   });
 });

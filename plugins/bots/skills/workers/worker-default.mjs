@@ -27,8 +27,8 @@ const json = (path) => {
   }
 };
 const engineOf = (v) => (v === "pi" || v === "cc" ? v : "");
-/** Any set default may pick agy (opt-in); the automatic choice never does. */
-const ownEngineOf = (v) => (v === "agy" ? v : engineOf(v));
+/** Any set default may pick agy or codex (opt-in); the automatic choice never does. */
+const ownEngineOf = (v) => (v === "agy" || v === "codex" ? v : engineOf(v));
 const str = (v) => (typeof v === "string" && v.trim() ? v.trim() : "");
 
 // The bots root from the plugin's resolver (server/data-root.mjs: DINOBOT_HOME/data/bots, or ~/bots before the
@@ -68,5 +68,7 @@ let model = str(env.WORKER_MODEL) || str(own.model) || hostModel;
 if (engine === "pi" && model.startsWith("claude-code/")) model = "";
 // agy takes only its own models (agy/<model>[:effort] or gemini-…); anything else: launch-agy.sh's default.
 if (engine === "agy" && !/^(agy\/|antigravity\/|gemini-)/.test(model)) model = "";
+// codex takes only codex/openai models (codex/<model>[:effort], openai-codex/<model>[:effort], or gpt-…/o…); else codex's default.
+if (engine === "codex" && !/^(codex\/|openai-codex\/|gpt-|o[1-9])/.test(model)) model = "";
 
 process.stdout.write(`${engine}\n${model}\n`);

@@ -22,7 +22,8 @@ export interface HostDictation {
   error: string | null;
   start(): Promise<void>;
   cancel(): Promise<void>;
-  confirm(): Promise<void>;
+  /** `send: true` = insert and send; apps from DR2 on report it back with that clip's text. */
+  confirm(options?: { send?: boolean }): Promise<void>;
   retry(): Promise<void>;
   discard(): void;
 }
@@ -39,6 +40,8 @@ export interface DictationOverlayProps {
   onAcceptAndSend(): void;
   onRetry?(): void;
   onDiscard?(): void;
+  /** A mic beside the spinner while the stopped clip transcribes (apps from DR2 on; older ignore it). */
+  onStartAgain?(): void;
 }
 
 export interface DictationApi {
@@ -46,7 +49,8 @@ export interface DictationApi {
     serverId: string;
     /** The composer; text dictated before a remount lands in the next mount with this key. */
     key?: string;
-    onTranscript(text: string): void;
+    /** `meta.send`: that clip was stopped with insert and send. Older apps pass no meta. */
+    onTranscript(text: string, meta?: { send: boolean }): void;
     onError?(error: Error): void;
   }): HostDictation;
   DictationOverlay: ComponentType<DictationOverlayProps>;
@@ -66,6 +70,20 @@ export function hostDictation(module: unknown): DictationApi | null {
 /** The overlay replaces the input from the first sound until the text lands or is discarded. */
 export function showsDictationOverlay(status: DictationStatus, isRecording: boolean, isProcessing: boolean): boolean {
   return isRecording || isProcessing || status === "failed";
+}
+
+/**
+ * Whether a landed transcript should be sent. The app says so per clip (`meta.send`), so a second
+ * recording confirmed with plain insert cannot turn the first one's insert and send into an
+ * insert. `pending` is the composer-wide flag older apps need, which pass no meta: there one
+ * confirm overwrites the other, as before.
+ */
+export function transcriptSends(meta: { send: boolean } | undefined, pending: { current: boolean }): boolean {
+  if (meta) return meta.send;
+  // COMPAT(pluginDictationSendMeta): apps before DR2 (Dec 2026) pass no meta; remove after 2027-06-30.
+  const send = pending.current;
+  pending.current = false;
+  return send;
 }
 
 /**

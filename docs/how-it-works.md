@@ -159,7 +159,7 @@ and rooms. Only the engine differs.
 
 ## Idle engines
 
-A bot's engine process (Claude Code on the SDK or in its TUI, `agy acp`, pi) stops once the bot has been idle for
+A bot's engine process (Claude Code on the SDK or in its TUI, `agy acp`, `codex app-server`, pi) stops once the bot has been idle for
 15 minutes, and starts again with its next message. The chat stays open and shows nothing; the next answer takes a
 few seconds longer to start. Nothing is lost: the memory, the inbox and the chat history live in the daemon, Claude
 Code on the SDK and pi resume the same session, and every turn gets the memory's view.

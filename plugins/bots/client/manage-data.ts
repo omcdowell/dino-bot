@@ -27,6 +27,8 @@ export interface HostExtras {
   homeMenu: boolean;
   /** The app's model picker field (`@getpaseo/plugin/client/ui`, Scoped / All builds); null on older apps. */
   ModelPickerField: ComponentType<ModelPickerFieldProps> | null;
+  /** The composer's own model chip (`@getpaseo/plugin/client/ui`, CO3); null on older apps. */
+  ComposerModelChip: ComponentType<ComposerModelChipProps> | null;
   /** react-native-svg's SvgXml from the app (client/host-svg.ts); null on apps without it (no avatar designer). */
   SvgXml: SvgXmlComponent | null;
 }
@@ -44,18 +46,34 @@ export interface ModelPickerFieldProps {
   testID?: string;
 }
 
+/** What paseo-bots passes to the app's ComposerModelChip (`@getpaseo/plugin/client/ui`). */
+export interface ComposerModelChipProps {
+  serverId: string;
+  provider: string;
+  model: string | null;
+  thinkingOptionId: string | null;
+  onPress(): void;
+  open?: boolean;
+  disabled?: boolean;
+  testID?: string;
+}
+
 /** What the app offers on its react-native plugin module (feature-detected). */
 export function hostExtras(module: unknown, uiModule?: unknown): HostExtras {
   const m = (module && typeof module === "object" ? module : {}) as Record<string, unknown>;
   const ui = (uiModule && typeof uiModule === "object" ? uiModule : {}) as Record<string, unknown>;
   const pickImage = typeof m.pickImage === "function" ? (m.pickImage as HostExtras["pickImage"]) : null;
   const haptic = typeof m.haptic === "function" ? (m.haptic as HostExtras["haptic"]) : () => {};
-  const picker = ui.ModelPickerField;
-  const ModelPickerField =
-    typeof picker === "function" || (picker !== null && typeof picker === "object")
-      ? (picker as ComponentType<ModelPickerFieldProps>)
-      : null;
-  return { pickImage, haptic, homeMenu: pickImage !== null, ModelPickerField, SvgXml: hostSvgXml(module) };
+  const component = <P>(value: unknown): ComponentType<P> | null =>
+    typeof value === "function" || (value !== null && typeof value === "object") ? (value as ComponentType<P>) : null;
+  return {
+    pickImage,
+    haptic,
+    homeMenu: pickImage !== null,
+    ModelPickerField: component<ModelPickerFieldProps>(ui.ModelPickerField),
+    ComposerModelChip: component<ComposerModelChipProps>(ui.ComposerModelChip),
+    SvgXml: hostSvgXml(module),
+  };
 }
 
 /** Pins and archive state, kept on the device so a cold start draws the last known pinned row. */

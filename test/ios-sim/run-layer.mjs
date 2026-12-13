@@ -6,9 +6,9 @@
 // failure.
 //
 // node test/ios-sim/run-layer.mjs --tree <paseo dir> --udid <sim> --app-id <bundle id> --scheme <scheme>
-//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat,usage-sheet-keyboard,home-sheets,chat-search-history]
-//   [--port 6797] [--maestro <maestro binary>]
-import { mkdirSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "node:fs";
+//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat,usage-sheet-keyboard,home-sheets,chat-search-history,dictation-restart,group-dictation-restart]
+//   [--port 6797] [--driver-port <maestro hierarchy's iOS driver port>] [--maestro <maestro binary>] [--models <local speech models dir>]
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -21,6 +21,7 @@ import { checkText } from "./lib/text-check.mjs";
 import { CHECKS } from "./checks.mjs";
 import { seedGroupChat, groupUrl, homeUrl } from "./fixtures/group-chat.mjs";
 import { seedChatSearch, botsHomeUrl } from "./fixtures/chat-search.mjs";
+import { seedBotChat } from "./fixtures/bot-chat.mjs";
 import j2 from "../lab/journeys/j2-send.mjs";
 import j3 from "../lab/journeys/j3-blackout.mjs";
 import j4 from "../lab/journeys/j4-outbox.mjs";
@@ -40,6 +41,8 @@ const { values: a } = parseArgs({
     "update-baselines": { type: "boolean", default: false },
     only: { type: "string" },
     port: { type: "string", default: "6797" },
+    "driver-port": { type: "string" },
+    models: { type: "string" },
   },
 });
 for (const k of ["tree", "udid", "app-id", "out", "baselines"]) if (!a[k]) { console.error(`--${k} is required`); process.exit(2); }
@@ -66,6 +69,12 @@ const allow = JSON.parse(readFileSync(join(HERE, "text-allow.json"), "utf8"));
 
 const results = { startedAt: new Date().toISOString(), journeys: [], checks: [], screens: [], errors: [] };
 let daemon = null, proxy = null, observer = null, driver = null;
+// The bots plugin's OptChat home (OPTCHAT_HOME), one per run, under a short /tmp folder: a chat's
+// profile lock is a Unix socket in it (profiles/<bot>/...), and macOS caps a socket path at 103
+// bytes. Under the run folder (results/<stamp>/work/...) the path was 123 bytes on the release gate
+// and the bot chat failed to load. Every check that starts a bots daemon gets it, so none falls back
+// to the Mac's own ~/.optchat. Removed when the run ends.
+let optchatRoot = null;
 
 async function main() {
   const workDir = join(out, "work");
@@ -74,25 +83,35 @@ async function main() {
   // its bots, groups and rooms are the fixture's, under the run folder.
   const botsPlugin = resolve(a.tree, "..", "plugins", "bots");
   // The chat-search-history check uses the same bots, an OptChat log and an archived chat under the run folder.
-  const withBots = (want("group-chat") || want("home-sheets") || want("chat-search-history")) && existsSync(join(botsPlugin, "node_modules"));
+  const withBots = (want("group-chat") || want("home-sheets") || want("codex-picker") || want("chat-search-history") || want("group-dictation-restart") || want("composer-overlap")) && existsSync(join(botsPlugin, "node_modules"));
   const daemonHome = join(workDir, "daemon-home");
   const botsEnv = withBots ? seedGroupChat(join(workDir, "group-chat")) : {};
-  if (withBots && want("chat-search-history")) {
-    Object.assign(botsEnv, seedChatSearch({ dir: join(workDir, "chat-search"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT }));
+  if (withBots) {
+    optchatRoot = mkdtempSync("/tmp/iosim-");
+    botsEnv.OPTCHAT_HOME = join(optchatRoot, "optchat");
+    mkdirSync(botsEnv.OPTCHAT_HOME, { recursive: true });
+    log(`OPTCHAT_HOME ${botsEnv.OPTCHAT_HOME}`);
   }
-  daemon = await startDaemon({
+  if (withBots && want("chat-search-history")) {
+    Object.assign(botsEnv, seedChatSearch({ dir: join(workDir, "chat-search"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT, optchatHome: botsEnv.OPTCHAT_HOME }));
+  }
+  if (withBots && want("composer-overlap")) {
+    Object.assign(botsEnv, seedBotChat({ dir: join(workDir, "bot-chat"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT }));
+  }
+  const daemonOpts = {
     tree: resolve(a.tree),
     home: daemonHome,
     port: Number(a.port),
     plugins: { "ios-sim-steer-fixture": join(HERE, "fixtures", "steer-order-plugin"), ...(withBots ? { bots: botsPlugin } : {}) },
     env: botsEnv,
     log: join(out, "daemon.log"),
-  });
+  };
+  daemon = await startDaemon(daemonOpts);
   log(`daemon on 127.0.0.1:${daemon.port} (${daemon.serverId})`);
   proxy = await startLinkProxy({ targetPort: daemon.port });
   log(`link proxy on 127.0.0.1:${proxy.port}`);
   observer = await connectObserver({ tree: resolve(a.tree), url: daemon.url });
-  const maestro = createMaestro({ udid: a.udid, appId: a["app-id"], flowsDir: join(HERE, "flows"), workDir: join(out, "maestro"), maestro: a.maestro, log });
+  const maestro = createMaestro({ udid: a.udid, appId: a["app-id"], flowsDir: join(HERE, "flows"), workDir: join(out, "maestro"), maestro: a.maestro, driverPort: a["driver-port"], log });
   const simctl = createSimctl(a.udid);
   // A link opened from outside the app (simctl openurl, a cold start) raises iOS's "Open in ...?"
   // prompt; the open-link flow opens it and confirms the prompt when it shows.
@@ -133,6 +152,24 @@ async function main() {
   await driver.connect();
   await snap("home");
 
+  // A check that needs the daemon set up differently (dictation on) restarts it with extra variables:
+  // same home, port and server id, so the app and the observer reconnect through the same link. The
+  // next check gets the layer's own daemon back.
+  let daemonEnv = null;
+  async function restartDaemon(extra) {
+    await daemon.stop();
+    // Seen the drop first, so the wait below is for the reconnect, not the old socket.
+    for (const t0 = Date.now(); observer.isConnected && Date.now() - t0 < 10_000; ) await new Promise((r) => setTimeout(r, 100));
+    daemon = await startDaemon({ ...daemonOpts, env: { ...daemonOpts.env, ...(extra ?? {}) } });
+    daemonEnv = extra;
+    const t0 = Date.now();
+    while (!observer.isConnected) {
+      if (Date.now() - t0 > 60_000) throw new Error("the observer did not reconnect to the restarted daemon within 60 s");
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    log(`daemon restarted${extra ? ` with ${Object.keys(extra).join(", ")}` : ""}`);
+  }
+
   const ctxBase = { driver, link, budgets: BUDGETS, waitFor, sleepUntil, now: clock.now, runId: "sim" };
   for (const [j, profile, screen] of [[j2, "lan", "j2-reply"], [j3, "bad3g", "j3-resumed"], [j4, "bad3g", "j4-drained"]]) {
     if (!want(j.id)) continue;
@@ -163,8 +200,15 @@ async function main() {
         simctl,
         maestro,
         snap,
+        observer,
+        shotsDir: shots,
+        restartDaemon,
+        modelsDir: a.models ? resolve(a.models) : null,
         appId: a["app-id"],
         daemonHome: daemon.home,
+        daemonLog: daemonOpts.log,
+        // Written by run-on-mac.sh's log stream while the layer runs (absent when run by hand).
+        deviceLog: join(out, "device.log"),
         botsHomeUrl: withBots ? botsHomeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         groupUrl: withBots ? groupUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         homeUrl: withBots ? homeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
@@ -175,6 +219,9 @@ async function main() {
     }
     await driver.close();
     if (!proxy.isUp) link.up();
+    if (daemonEnv) {
+      try { await restartDaemon(null); } catch (e) { r.failures.push(`daemon restart: ${e.message}`); }
+    }
     results.checks.push({ id: c.id, ok: r.failures.length === 0, failures: r.failures, metrics: r.metrics, ms: Math.round(clock.now() - t0), screens: r.screens });
     log(`check ${c.id}: ${r.failures.length ? `FAIL ${r.failures.join("; ")}` : "ok"}`);
   }
@@ -219,6 +266,7 @@ try {
   try { await observer?.close(); } catch {}
   try { await proxy?.close(); } catch {}
   try { await daemon?.stop(); } catch {}
+  if (optchatRoot) try { rmSync(optchatRoot, { recursive: true, force: true }); } catch {}
 }
 try { judgeScreens(); } catch (e) { results.errors.push(`screens: ${e.message}`); }
 

@@ -1,0 +1,54 @@
+# DR1: Stop a dictation, then press the mic again at once. One Maestro run: a run takes seconds to
+# start, longer than the gap being tested. "Insert transcription" is the overlay's Stop. The check
+# holds the link to the daemon meanwhile, so the clip stays "transcribing" (spinner) for the whole
+# flow. The screenshot right after Stop is dictation-stopped. The mic must be there then (testID
+# dictation-start-again), and a press must start a new recording (dictation-recording-again).
+# Without the fix the overlay shows only the spinner until the clip's text arrives, so the wait for
+# the mic fails. Screenshots land in this run's Maestro output folder (Maestro allows no other);
+# the check copies them to screens/. Run with -e MIC_TIMEOUT=<ms>.
+# Taps do not wait for the screen to settle (waitToSettleTimeoutMs): the spinner keeps it moving,
+# and Maestro's settle wait (up to ~10 s a tap on the group screen) let the client's liveness check
+# notice the held link first. Before DR3, offline a press started nothing (canStart).
+# DR3: the link stays held until the app shows "Reconnecting to host" (the drop is certain, not a
+# race with the liveness check); then Stop and the mic must still work. The check brings the link
+# back after this flow and reads the outcome (dictation-outcome). Run with -e MIC_TIMEOUT=<ms>
+# -e RECONNECT_TIMEOUT=<ms>.
+appId: ${APP_ID}
+---
+- tapOn:
+    text: "Insert transcription"
+    waitToSettleTimeoutMs: 500
+- takeScreenshot: dictation-stopped
+- extendedWaitUntil:
+    visible:
+      id: "dictation-start-again"
+    timeout: ${MIC_TIMEOUT}
+- tapOn:
+    id: "dictation-start-again"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 15000
+- takeScreenshot: dictation-recording-again
+# DR3: the held link is noticed (liveness check, 6-25 s): the app is reconnecting from here on.
+# The agent chat says so in a toast, the group chat in its own banner.
+- extendedWaitUntil:
+    visible:
+      text: ".*(Reconnecting to host|Connection timed out).*"
+    timeout: ${RECONNECT_TIMEOUT}
+- takeScreenshot: dictation-reconnecting
+# Stop and the mic must still work mid-reconnect: the stopped clips wait for the link.
+- tapOn:
+    text: "Insert transcription"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible:
+      id: "dictation-start-again"
+    timeout: ${MIC_TIMEOUT}
+- tapOn:
+    id: "dictation-start-again"
+    waitToSettleTimeoutMs: 500
+- extendedWaitUntil:
+    visible: "Insert transcription"
+    timeout: 15000
+- takeScreenshot: dictation-recording-offline

@@ -21,9 +21,12 @@ import { promisify } from "node:util";
 import { ENGINES } from "../shared/engines";
 import { CcEngine } from "../server/cc/engine";
 import { AgyHost } from "../server/agy/engine";
+import { CodexHost } from "../server/codex/engine";
+import { createCodexSession } from "../server/codex/session";
 import { acpSession } from "../server/engine/acp/session";
 import type { PreviousExchange } from "../server/engine/turn-context";
 import { FakeAgent, TEST_TIMEOUTS, until } from "./acp-fake-agent";
+import { FakeCodexServer } from "./codex-fake-server";
 
 const TMP = join(import.meta.dirname, "..", ".test-tmp-tc");
 rmSync(TMP, { recursive: true, force: true });
@@ -189,7 +192,36 @@ function piBench(): TurnBench {
   };
 }
 
-const BENCHES: Record<string, () => TurnBench> = { pi: piBench, "claude-code": ccBench, antigravity: agyBench };
+/** Codex: CodexEngine over a fake codex app-server, a new host per turn (fresh thread / engine switch). */
+function codexBench(): TurnBench {
+  let n = 0;
+  return {
+    async turn(profile, message) {
+      const server = new FakeCodexServer();
+      const host = new CodexHost(join(TMP, `codex${++n}`));
+      try {
+        const e = await host.engine("kit", profile, {
+          env: { ...ENV, DINOBOT_CODEX_ASK_PERMISSIONS: "" },
+          codex: (o) => createCodexSession({ ...o, connect: server.connect, interruptTimeoutMs: 500 }),
+          complete: async () => ({ text: "summary" }),
+        });
+        e.resume();
+        await e.session.send({ id: `cm${n}`, parts: [{ type: "text", text: message }] });
+        await until(() => server.turns.length === 1, "codex's prompt", 15_000);
+        const text = server.turns[0]!.text;
+        const dev = String(server.startedThreads[0]?.developerInstructions ?? "");
+        await server.say([answerTo(message)]);
+        await server.finish();
+        await until(() => e.quiet(), "codex's turn end", 15_000);
+        return { previous: fromText(text), all: `${dev}\n${text}` };
+      } finally {
+        await host.close();
+      }
+    },
+  };
+}
+
+const BENCHES: Record<string, () => TurnBench> = { pi: piBench, "claude-code": ccBench, antigravity: agyBench, codex: codexBench };
 
 // ------------------------------------------------------------------------------------------------------------ tests
 

@@ -26,7 +26,7 @@ go to `<run>/logs`, the archive and IPA to `<run>/out`.
 
   | variable                       | value                                                                            |
   | ------------------------------ | -------------------------------------------------------------------------------- |
-  | `DINOBOT_TF_HOME`              | folder for the profiles, avatars, lock holder and runs                           |
+  | `DINOBOT_TF_HOME`              | folder for the profiles, avatars and runs                                        |
   | `DINOBOT_TF_TEAM_ID`           | the Apple developer team                                                         |
   | `DINOBOT_TF_BUNDLE_ID`         | the app's App ID (the widget is `<id>.LiveActivity`, the app group `group.<id>`) |
   | `DINOBOT_TF_EAS_PROJECT_ID`    | the EAS project that mints the Expo push tokens                                  |

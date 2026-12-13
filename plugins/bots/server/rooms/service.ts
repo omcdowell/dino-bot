@@ -36,6 +36,7 @@ import type { PushRequest } from "../apns-push";
 import {
   blockText,
   catchUp,
+  historyLine,
   memberStatus,
   paseoMessageId,
   readDeliveryState,
@@ -119,6 +120,13 @@ export type TurnEndedEvent = {
   outcome: { kind: "completed" } | { kind: "failed"; error: { message: string } } | { kind: "canceled"; reason: string };
   timeline: ReadonlyArray<{ type: string; text?: string }>;
 };
+
+/** `rooms.bot-read` input: who (as for bot-post), which group, which page. */
+export type BotReadInput = { groupId: string; before?: string; around?: string; limit?: number; agentId?: string; from?: string };
+export type BotReadResult = { ok: boolean; lines: string[]; older: string | null; code?: PostRefusalCode; reason?: string };
+/** `bot-room read` page size: default and most. */
+export const READ_LIMIT = 20;
+export const READ_MAX = 100;
 
 /** `rooms.bot-post` input: who (agentId, else the operator's `from`), which group, which room message it answers. */
 export type BotPostInput = { groupId: string; re: string; text: string; agentId?: string; from?: string };
@@ -398,7 +406,7 @@ export class RoomsService {
     for (const bot of msg.to) {
       const reason = wakeReason(group, msg, bot, names);
       const earlier = catchUp(messages, bot, state.seen[bot], msg.id);
-      const text = blockText({ group, msg, bot, reason, earlier, names });
+      const text = blockText({ group, msg, bot, reason, earlier, first: state.seen[bot] === undefined, names });
       try {
         const main = mode === "queue" ? await this.options.mainChat(paseo, bot).catch(() => null) : null;
         const busy = !!main && agentBusy({ id: "", status: main.status });
@@ -468,6 +476,52 @@ export class RoomsService {
   }
 
   /**
+   * The bot calling `bot-room` and its group: the caller's agent must be a chat of a bot (`agentId`), else the
+   * operator's `from`; the bot must be a member of the group.
+   */
+  private async seat(
+    paseo: RoomsPaseo,
+    input: { groupId: string; agentId?: string; from?: string },
+  ): Promise<{ group: Group; bot: string } | { code: PostRefusalCode; reason: string }> {
+    let from: string | null;
+    if (input.agentId) {
+      from = (await this.options.ownerOf?.(paseo, input.agentId).catch(() => null)) ?? null;
+      if (!from) return { code: "not_bot", reason: `agent ${input.agentId} is not a bot's main chat` };
+      if (input.from && input.from !== from) return { code: "not_bot", reason: `--from ${input.from} does not match the caller, ${from}` };
+    } else if (input.from) {
+      from = input.from;
+    } else {
+      return { code: "not_bot", reason: "no caller: run it inside a bot's chat (PASEO_AGENT_ID), or as an operator with --from <bot>" };
+    }
+    const group = this.options.groups.get(input.groupId);
+    if (!group) return { code: "unknown_group", reason: `no group ${input.groupId}` };
+    if (!group.members.includes(from)) return { code: "not_member", reason: `${from} is not a member of ${group.id} (members: ${group.members.join(", ")})` };
+    return { group, bot: from };
+  }
+
+  /**
+   * `bot-room read`: a member reads the group's history, oldest first, `limit` messages (default READ_LIMIT, at most
+   * READ_MAX): the newest, those just before `before`, or those around `around` (half before it, the rest from it).
+   * Read only: the bot's `seen` cursor and its deliveries are not touched. `older`: the id to pass as --before for
+   * the page before this one (null: this page starts at the oldest message kept).
+   */
+  async botRead(paseo: RoomsPaseo, input: BotReadInput): Promise<BotReadResult> {
+    this.touch(paseo);
+    const refuse = (code: PostRefusalCode, reason: string): BotReadResult => ({ ok: false, lines: [], older: null, code, reason });
+    const seat = await this.seat(paseo, input);
+    if ("code" in seat) return refuse(seat.code, seat.reason);
+    const limit = Math.min(Math.max(1, input.limit ?? READ_LIMIT), READ_MAX);
+    const { messages } = await readRoom(this.dir(seat.group.id), { tailBytes: POST_RE_TAIL_BYTES });
+    const anchor = input.before ?? input.around;
+    const at = anchor === undefined ? messages.length : messages.findIndex((m) => m.id === anchor);
+    if (at < 0) return refuse("unknown_re", `no message ${anchor} in ${seat.group.id}`);
+    const start = input.around === undefined ? Math.max(0, at - limit) : Math.max(0, Math.min(at - Math.floor(limit / 2), messages.length - limit));
+    const page = messages.slice(start, input.before === undefined ? start + limit : at);
+    const { names } = await this.names(paseo);
+    return { ok: true, lines: page.map((m) => historyLine(m, names)), older: start > 0 ? page[0]!.id : null };
+  }
+
+  /**
    * `bot-room post`: the only way a bot speaks in a group. Its main chat posts into the group, answering room
    * message `re`. Refused (ok: false, nothing written) when the caller is not a bot's chat, the group is unknown,
    * the bot is not a member, `re` is not in the group's ledger, or the hop would pass HOP_CAP. The post wakes only
@@ -481,26 +535,10 @@ export class RoomsService {
     const refuse = (code: PostRefusalCode, reason: string): BotPostResult => ({ ok: false, to: [], refused: [], code, reason });
     const body = input.text.trim();
     if (!body) return refuse("empty", "empty message");
-    let from: string | null;
-    if (input.agentId) {
-      from = (await this.options.ownerOf?.(paseo, input.agentId).catch(() => null)) ?? null;
-      if (!from) {
-        return refuse(
-          "not_bot",
-          `agent ${input.agentId} is not a bot's main chat (a room session answers in the room by replying, not with bot-room post)`,
-        );
-      }
-      if (input.from && input.from !== from) return refuse("not_bot", `--from ${input.from} does not match the caller, ${from}`);
-    } else if (input.from) {
-      from = input.from;
-    } else {
-      return refuse("not_bot", "no caller: run it inside a bot's chat (PASEO_AGENT_ID), or as an operator with --from <bot>");
-    }
-    const group = this.options.groups.get(input.groupId);
-    if (!group) return refuse("unknown_group", `no group ${input.groupId}`);
-    if (!group.members.includes(from)) return refuse("not_member", `${from} is not a member of ${group.id} (members: ${group.members.join(", ")})`);
+    const seat = await this.seat(paseo, input);
+    if ("code" in seat) return refuse(seat.code, seat.reason);
+    const { group, bot: sender } = seat;
     const { names } = await this.names(paseo);
-    const sender = from;
     const result = await this.locks.run(group.id, async (): Promise<BotPostResult> => {
       const { messages } = await readRoom(this.dir(group.id), { tailBytes: POST_RE_TAIL_BYTES });
       const parent = messages.find((m) => m.id === input.re);

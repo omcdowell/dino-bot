@@ -16,7 +16,8 @@ import { startLinkProxy } from "./ios-sim/lib/link-proxy.mjs";
 import { screenTexts } from "./ios-sim/lib/maestro.mjs";
 import { chatUrl, encodeWorkspaceSegment, createSimulatorDriver } from "./ios-sim/lib/simulator-driver.mjs";
 import { DRIVER_METHODS } from "./lab/driver/interface.mjs";
-import { CHECKS, HOME_SHEETS, countArchivedSheets, showsTitle } from "./ios-sim/checks.mjs";
+import { CHECKS, HOME_SHEETS, botChipProblems, composerHeight, composerRowOverlaps, countArchivedSheets, countDictationResumes, dictationEnv, dictationFailuresInDeviceLog, judgeDictationOutcome, lastMessageClearsComposer, showsTitle } from "./ios-sim/checks.mjs";
+import { seedBotChat, BOT_CHAT_ID, BOT_CHAT_LABEL } from "./ios-sim/fixtures/bot-chat.mjs";
 import { seedGroupChat, groupUrl, homeUrl, GROUP, ARCHIVED_BOT } from "./ios-sim/fixtures/group-chat.mjs";
 import { seedChatSearch, CHAT_ID, DEEP_TEXT, QUERY } from "./ios-sim/fixtures/chat-search.mjs";
 
@@ -108,6 +109,12 @@ describe("text check", () => {
     };
     const r = checkText({ hierarchy, ocr });
     assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.id}`).sort(), ["clipped:clip", "truncated:dots"]);
+  });
+  it("a status dot read into the line does not hide the ellipsis", () => {
+    // A group row with an unread dot on iOS: OCR reads "…mocku... •" as one line.
+    const hierarchy = screen(node("", "[0,0][400,800]", [node("Another long label that ends in dots", "[20,200][200,230]", [], "row")]));
+    const ocr = { lines: [{ text: "Another long lab... •", confidence: 1, box: { x: 0.06, y: 0.252, w: 0.44, h: 0.03 } }] };
+    assert.deepEqual(checkText({ hierarchy, ocr }).issues.map((i) => i.kind), ["truncated"]);
   });
   it("drawn text past the trailing edge is wider; an icon or padding before it is not", () => {
     // "Worked for 1s" on iOS: Vision's box takes in the copy icon on the left (seen on the first run).
@@ -264,7 +271,130 @@ describe("simulator driver", () => {
     for (const m of DRIVER_METHODS) assert.equal(typeof d[m], "function", m);
   });
   it("the release checks are the ones the release needs", () => {
-    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "reconnect-timing", "chat-search-history"]);
+    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "codex-picker", "reconnect-timing", "chat-search-history", "dictation-restart", "group-dictation-restart", "composer-overlap"]);
+  });
+  // A Maestro tree node: bounds "[x1,y1][x2,y2]" in points.
+  const el = (id, [x1, y1, x2, y2], children = [], text = "") => ({ attributes: { "resource-id": id, bounds: `[${x1},${y1}][${x2},${y2}]`, ...(text ? { accessibilityText: text } : {}) }, children });
+  /** The composer of the report at iPhone 16 Pro width: field above, toolbar row at y 780-808. */
+  const composer = (menuX2) =>
+    el("", [0, 0, 402, 874], [
+      el("message-input-root", [16, 700, 386, 816], [
+        el("", [28, 708, 374, 760], [], "Message agent..."),
+        el("message-input-attach-button", [22, 780, 50, 808]),
+        el("bots-chat-menu", [54, 780, menuX2, 808], [el("", [76, 784, menuX2 - 20, 804], [], BOT_CHAT_LABEL)]),
+        el("context-window-meter", [278, 780, 306, 808]),
+        el("", [310, 780, 338, 808], [], "Dictate"),
+        el("message-input-submit", [346, 780, 374, 808]),
+      ]),
+    ]);
+  it("composer-overlap: a model menu running under the ring and the mic is named, with each control it is under", () => {
+    // Before the fix: the menu keeps the label's full width (to x 360) and runs under three buttons.
+    const r = composerRowOverlaps(composer(360), { menuId: "bots-chat-menu" });
+    assert.deepEqual(r.problems.map((p) => p.split(" ")[0]), ['"context-window-meter"', '"Dictate"', '"message-input-submit"']);
+    assert.ok(!r.problems.some((p) => /Message agent|attach/.test(p)), "the field above and the attach button beside it are not under the menu");
+  });
+  it("composer-overlap: a menu that ends before the right-hand buttons passes; one squeezed to nothing or missing fails", () => {
+    assert.deepEqual(composerRowOverlaps(composer(274), { menuId: "bots-chat-menu" }).problems, []);
+    assert.match(composerRowOverlaps(composer(80), { menuId: "bots-chat-menu" }).problems.join(), /under 60 pt/);
+    assert.match(composerRowOverlaps(el("", [0, 0, 402, 874], [el("message-input-root", [16, 700, 386, 816])]), { menuId: "bots-chat-menu" }).problems.join(), /no bots-chat-menu/);
+  });
+  it("composer-overlap: on the flat hierarchy iOS gives (buttons beside the composer's root, not in it), the overlap is still found", () => {
+    // The before-fix screen from the simulator: the menu to x 341, the ring, Dictate and Voice siblings of the root.
+    const flat = (menuX2) =>
+      el("", [0, 0, 402, 874], [
+        el("message-input-root", [16, 736, 386, 824]),
+        el("", [29, 745, 373, 775], [], "Message agent... Message, @files, /commands"),
+        el("message-input-attach-button", [23, 787, 51, 815], [], "Add attachment"),
+        el("bots-chat-menu", [51, 790, menuX2, 815], [], "Engine and model"),
+        el("context-window-meter", [283, 787, 311, 815], [], "Context window: No context data"),
+        el("", [315, 787, 343, 815], [], "Start dictation"),
+        el("", [351, 787, 379, 815], [], "Enable Voice mode"),
+      ]);
+    assert.deepEqual(composerRowOverlaps(flat(341), { menuId: "bots-chat-menu" }).problems.map((p) => p.split(" ")[0]), ['"context-window-meter"', '"Start']);
+    assert.deepEqual(composerRowOverlaps(flat(283), { menuId: "bots-chat-menu" }).problems, []);
+  });
+  it("composer-overlap: the bot chat's menu passes as a 28 pt chip beside the ring; a row-high label, the old engine words or a second model menu fail", () => {
+    assert.deepEqual(botChipProblems(composer(200)).problems, []);
+    const tall = el("", [0, 0, 402, 874], [el("message-input-root", [16, 700, 386, 816], [el("bots-chat-menu", [54, 760, 200, 808])])]);
+    assert.match(botChipProblems(tall).problems.join(), /48 pt high/);
+    const long = el("", [0, 0, 402, 874], [el("message-input-root", [16, 700, 386, 816], [el("bots-chat-menu", [54, 780, 200, 808], [], "Claude Code · claude-opus-5-5 · medium")])]);
+    assert.match(botChipProblems(long).problems.join(), /spells the engine out/);
+    const two = el("", [0, 0, 402, 874], [el("message-input-root", [16, 700, 386, 816], [el("bots-chat-menu", [54, 780, 150, 808]), el("combined-model-selector", [154, 780, 260, 808])])]);
+    assert.match(botChipProblems(two).problems.join(), /two model menus/);
+    assert.match(botChipProblems(el("", [0, 0, 402, 874], [el("message-input-root", [16, 700, 386, 816])])).problems.join(), /no bots-chat-menu/);
+    assert.equal(composerHeight(composer(200)), 116);
+    assert.equal(composerHeight(el("", [0, 0, 402, 874])), null);
+  });
+  it("composer-overlap: the last message must end above the composer, at the chat's bottom", () => {
+    const screen = (msgY2, button = false) =>
+      el("", [0, 0, 402, 874], [
+        el("", [16, 400, 386, msgY2], [], "Make sure it works, up to the end of the long prompt"),
+        ...(button ? [el("scroll-to-bottom-button", [177, 620, 225, 668])] : []),
+        el("message-input-root", [16, 700, 386, 816]),
+      ]);
+    assert.deepEqual(lastMessageClearsComposer(screen(690), [/the end of the long prompt/]), []);
+    assert.match(lastMessageClearsComposer(screen(730), [/the end of the long prompt/]).join(), /under the composer's top/);
+    assert.match(lastMessageClearsComposer(screen(690, true), [/the end of the long prompt/]).join(), /not at its bottom/);
+    assert.match(lastMessageClearsComposer(screen(690), [/the end of the reply/]).join(), /no text matching/);
+  });
+  it("composer-overlap: the fixture is a closed Claude Code bot chat on the reported model, on a stub claude", () => {
+    const dir = join(REPO, ".test-tmp-ios-sim-bot-chat");
+    rmSync(dir, { recursive: true, force: true });
+    try {
+      const env = seedBotChat({ dir: join(dir, "fixture"), daemonHome: join(dir, "home"), botsRoot: join(dir, "bots") });
+      const rec = JSON.parse(readFileSync(join(dir, "home", "agents", `${BOT_CHAT_ID}.json`), "utf8"));
+      assert.equal(rec.provider, "optchat-cc");
+      // Not alpha: chat-search-history's archived chat and log are alpha's, and a live alpha chat takes the hit.
+      assert.deepEqual(rec.labels, { bot: "bravo" });
+      assert.equal(rec.cwd, join(dir, "bots", "bravo"));
+      assert.notEqual(rec.labels.bot, JSON.parse(readFileSync(join(DIR, "..", "..", "test", "ios-sim", "fixtures", "chat-search.mjs"), "utf8").match(/const BOT = ("\w+")/)[1]));
+      assert.equal(rec.lastStatus, "closed");
+      assert.deepEqual([rec.config.model, rec.config.thinkingOptionId], ["claude-opus-5-5", "medium"]);
+      assert.equal(BOT_CHAT_LABEL, "Opus 5.5 Medium");
+      assert.equal(rec.archivedAt, undefined);
+      // A UUID: opening the chat resumes it (the daemon resumes only those).
+      assert.match(rec.id, /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+      // Idle-stop stays on (its default): a resumed quiet chat starts no Claude Code.
+      assert.doesNotMatch(readFileSync(join(DIR, "run-layer.mjs"), "utf8"), /DINOBOT_ENGINE_IDLE_MINUTES/);
+      // The plugin's claude is a stub that only exits non-zero.
+      assert.equal(env.DINOBOT_CLAUDE_BIN, join(dir, "fixture", "claude"));
+      const stub = spawnSync(env.DINOBOT_CLAUDE_BIN, ["--version"], { encoding: "utf8" });
+      assert.equal(stub.status, 1);
+      assert.equal(stub.stdout, "");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("dictation is off in the layer's daemon; only the dictation-restart checks turn it on, with local speech", () => {
+    assert.match(readFileSync(join(DIR, "lib", "daemon.mjs"), "utf8"), /PASEO_DICTATION_ENABLED: "0"/);
+    const env = dictationEnv("/models");
+    assert.deepEqual(env, { PASEO_DICTATION_ENABLED: "1", PASEO_DICTATION_STT_PROVIDER: "local", PASEO_DICTATION_LOCAL_STT_MODEL: "parakeet-tdt-0.6b-v2-int8", PASEO_LOCAL_MODELS_DIR: "/models", PASEO_LOG_CONSOLE_LEVEL: "debug" });
+  });
+  it("dictation-restart (DR3): a clip that fails across the reconnect, or is not resumed, fails the check", () => {
+    const pino = (msg) => `{"level":20,"dictationId":"d1","msg":"${msg}"}`;
+    assert.equal(countDictationResumes([pino("Dictation stream resumed"), pino("Dictation resumed after its transcript was sent"), pino("Dictation stream started")].join("\n")), 2);
+    assert.equal(countDictationResumes(""), 0);
+    assert.deepEqual(judgeDictationOutcome({ shown: "No speech was heard in that recording. It is kept: retry or discard.", outcomeShown: true, resumes: 1 }), []);
+    // Silence ends as a failed clip with this reason: expected, not a failure of the check.
+    assert.deepEqual(judgeDictationOutcome({ shown: "Dictation failed: No speech was heard in that recording", outcomeShown: true, resumes: 1, appFailures: ["No speech was heard in that recording. It is kept: retry or discard."] }), []);
+    // The v0.1.25 dry run: the drain timed out mid-reconnect; the vault's retry later ended at "No speech".
+    const device = [
+      "E  Paseo[1:2] [com.facebook.react.log:javascript] '[useDictation] Failed to complete dictation', [Error: Timed out waiting for dictation stream delivery]",
+      "E  Paseo[1:2] [com.facebook.react.log:javascript] '[MessageInput] Dictation error:', [Error: Timed out waiting for dictation stream delivery]",
+    ].join("\n");
+    assert.deepEqual(dictationFailuresInDeviceLog(device), ["Timed out waiting for dictation stream delivery"]);
+    const noSpeech = "E  Paseo[1:2] [com.facebook.react.log:javascript] '[useDictation] Failed to complete dictation', { [DictationNoSpeechError: No speech was heard in that recording. It is kept: retry or discard.] name: 'DictationNoSpeechError' }";
+    assert.deepEqual(judgeDictationOutcome({ shown: "Dictation failed: No speech was heard in that recording", outcomeShown: true, resumes: 1, appFailures: dictationFailuresInDeviceLog(noSpeech) }), []);
+    const earlier = "E  Paseo[1:2] [com.facebook.react.log:javascript] '[useDictation] Earlier dictation failed; kept for retry', { [Error: Timed out waiting for dictation stream delivery] }";
+    assert.deepEqual(dictationFailuresInDeviceLog(earlier), ["Timed out waiting for dictation stream delivery"]);
+    assert.deepEqual(judgeDictationOutcome({ shown: "Dictation failed: No speech was heard in that recording", outcomeShown: true, resumes: 1, appFailures: dictationFailuresInDeviceLog(device) }), ["the app failed 1 dictation finish(es): Timed out waiting for dictation stream delivery"]);
+    assert.deepEqual(judgeDictationOutcome({ shown: "Dictation failed: Timed out waiting for dictation stream delivery", outcomeShown: true, resumes: 1 }), ['a stopped clip failed across the reconnect ("Dictation failed: Timed out waiting for dictation stream delivery")']);
+    assert.deepEqual(judgeDictationOutcome({ shown: "Reconnecting to host", outcomeShown: false, resumes: 1 }), ["no dictation outcome on screen within 60 s of the link coming back"]);
+    assert.match(judgeDictationOutcome({ shown: "No speech was heard", outcomeShown: true, resumes: 0 }).join(), /resumed no dictation stream/);
+    for (const prefix of ["dictation", "group-dictation"]) {
+      const flow = readFileSync(join(DIR, "flows", `${prefix}-stop-and-restart.yaml`), "utf8");
+      assert.match(flow, /Reconnecting to host\|Connection timed out[\s\S]*Insert transcription[\s\S]*dictation-start-again[\s\S]*takeScreenshot: .*-recording-offline/, prefix);
+    }
   });
   it("home-sheets: counts one sheet per drawn title and archived row", () => {
     const line = (text) => ({ text, confidence: 1, box: { x: 0, y: 0, w: 1, h: 1 } });
@@ -301,6 +431,29 @@ describe("simulator driver", () => {
       assert.ok(!groups[0].members.includes(ARCHIVED_BOT.id));
       assert.ok(readFileSync(join(env.PASEO_BOTS_ROOT, ARCHIVED_BOT.id, ".optchat-profile"), "utf8").trim());
       assert.equal(homeUrl({ scheme: "app", serverId: "srv_x" }), "app://h/srv_x/plugin/bots/surface/home");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("the layer's OPTCHAT_HOME is a short /tmp folder, so a bot's profile lock socket fits macOS's 103 bytes", () => {
+    const src = readFileSync(join(DIR, "run-layer.mjs"), "utf8");
+    const m = src.match(/mkdtempSync\("([^"]+)"\)/);
+    assert.ok(m, "run-layer.mjs makes its OPTCHAT_HOME with mkdtempSync");
+    assert.match(src, /botsEnv\.OPTCHAT_HOME = join\(optchatRoot, "optchat"\)/);
+    assert.match(src, /optchatHome: botsEnv\.OPTCHAT_HOME/, "chat-search's log goes into the same short home");
+    // pi-optchat's lock: <OPTCHAT_HOME>/profiles/<bot>/lock.sock (optchat/src/lock.ts); macOS resolves /tmp to /private/tmp.
+    const longestBot = [ARCHIVED_BOT.id, "alpha", "bravo", "charlie"].sort((a, b) => b.length - a.length)[0];
+    const sock = `/private${m[1]}XXXXXX/optchat/profiles/${longestBot}/lock.sock`;
+    assert.ok(Buffer.byteLength(sock) <= 103, `${sock} is ${Buffer.byteLength(sock)} bytes`);
+    // The seed writes into the home it is given.
+    const dir = join(REPO, ".test-tmp-ios-sim-optchat-home");
+    rmSync(dir, { recursive: true, force: true });
+    try {
+      const bots = seedGroupChat(join(dir, "group")).PASEO_BOTS_ROOT;
+      const home = join(dir, "short", "optchat");
+      const env = seedChatSearch({ dir: join(dir, "search"), daemonHome: join(dir, "daemon-home"), botsRoot: bots, optchatHome: home });
+      assert.equal(env.OPTCHAT_HOME, home);
+      assert.ok(existsSync(join(home, "profiles", "alpha", "main")));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -356,31 +509,74 @@ describe("flows, fixture and scripts", () => {
     assert.ok(existsSync(join(dir, icon)), "the provider icon must be a file, or the plugin stops at load");
   });
   it("the shell scripts parse", () => {
-    for (const f of ["run.sh", "mac/run-on-mac.sh", "mac/prune.sh", "mac/nightly.sh", "mac/install-nightly.sh", "mac/uninstall-nightly.sh"]) {
+    for (const f of ["run.sh", "mac/run-on-mac.sh", "mac/slots.sh", "mac/prune.sh", "mac/nightly.sh", "mac/install-nightly.sh", "mac/uninstall-nightly.sh"]) {
       execFileSync("bash", ["-n", join(DIR, f)]);
     }
   });
-  it("the run uses one fixed tree path, so paths the app shows match the baselines", () => {
+  it("each slot runs from one fixed tree path, so paths the app shows match the baselines", () => {
     // 10 Dec: the tree lived at src/<stamp>; the Plugins page shows a plugin's directory, so the
-    // home screen differed on every run.
+    // home screen differed on every run. 12 Dec: one fixed path per sim slot (sim1, sim2, ...), the
+    // length of the old "tree", with the paths' slot-dependent lines masked on the home screen.
     const s = readFileSync(join(DIR, "mac", "run-on-mac.sh"), "utf8");
-    const lock = s.indexOf('step "build lock taken');
-    const sync = s.indexOf('rsync -a --delete --exclude node_modules "$SRC/" "$STABLE/"');
-    assert.ok(lock > 0 && sync > lock, "the tree is synced to the fixed path only once the lock is held");
-    assert.match(s, /STABLE="\$ROOT\/tree"/);
-    assert.ok(sync < s.indexOf("build/pnpm.sh\" install"), "before anything is built or run from it");
+    const slot = s.indexOf('step "sim slot $SLOT of');
+    const sync = s.indexOf('rsync -a --delete --exclude node_modules');
+    assert.ok(slot > 0 && sync > slot, "the tree is synced to the slot's path only once the slot is held");
+    assert.match(s, /STABLE=\$\(sim_tree "\$ROOT" "\$SLOT"\)/);
+    assert.ok(sync < s.indexOf('build/pnpm.sh" install'), "before anything is built or run from it");
+    const slots = readFileSync(join(DIR, "mac", "slots.sh"), "utf8");
+    assert.match(slots, /sim_tree\(\) \{ echo "\$1\/sim\$2"; \}/);
+    assert.equal("sim1".length, "tree".length, "the slot tree's name wraps the plugin paths as the old tree did");
+    const masks = JSON.parse(readFileSync(join(DIR, "screens.json"), "utf8")).masks.home;
+    assert.equal(masks.length, 2, "the bots and steer-fixture path lines are masked on home");
+    for (const m of masks) assert.ok(m.y > 0.6 && m.y + m.h < 0.9 && m.x + m.w < 0.75, "masks stay on the path lines, clear of the toggles");
   });
-  it("the run reuses one checkout and removes the tree it was sent", () => {
+  it("the run reuses one checkout per slot and removes the tree it was sent", () => {
     // 11 Dec: every failed run kept its own 2.6 GB tree (own node_modules) in src/: 46 in two days.
     const s = readFileSync(join(DIR, "mac", "run-on-mac.sh"), "utf8");
-    assert.doesNotMatch(s, /rm -rf "\$STABLE"/, "the fixed checkout (and its node_modules) stays between runs");
+    assert.doesNotMatch(s, /rm -rf "\$STABLE"/, "the slot's checkout (and its node_modules) stays between runs");
     assert.doesNotMatch(s, /mv "\$SRC"/);
     const exit = s.slice(s.indexOf("on_exit() {"), s.indexOf("trap on_exit EXIT"));
     assert.match(exit, /rm -rf "\$IN_SRC"/, "the sent tree goes on every exit");
     assert.match(s, /case "\$IN_SRC" in "\$ROOT"\/src\/\?\*\)/, "only a tree under <root>/src/ is removed");
     const cleanup = s.slice(s.indexOf("cleanup() {"), s.indexOf("CLEANUP=1"));
-    assert.ok(cleanup.indexOf("$PRUNE") > 0 && cleanup.indexOf("$PRUNE") < cleanup.indexOf('rm -f "$LOCK"'), "pruning runs while the lock is held");
+    assert.ok(cleanup.indexOf("--dd") > cleanup.indexOf("sim_take_build_lock"), "TestFlight DerivedData is pruned only under the build lock");
+    assert.ok(cleanup.indexOf("sim_release_slot") > cleanup.lastIndexOf("$PRUNE"), "the slot is released last");
     assert.match(readFileSync(join(DIR, "mac", "nightly.sh"), "utf8"), /rm -rf "\$SRC"/);
+  });
+  it("the build lock is held only around prebuild and xcodebuild, and not at all for a cached app", () => {
+    const s = readFileSync(join(DIR, "mac", "run-on-mac.sh"), "utf8");
+    const take = s.indexOf('sim_build_lock_or_cache "$ROOT" "$CKEY" "$FLAVOUR" "$LOCK" $$ "$(left)"');
+    const release = s.indexOf('sim_release_build_lock "$LOCK" $$; BUILD_LOCKED=""');
+    assert.ok(take > 0 && release > take);
+    assert.ok(s.indexOf('build/pnpm.sh" install') < take, "pnpm install and the server build run without the build lock");
+    for (const k of ["npx expo prebuild", "xcodebuild -workspace", "sim_store_app"]) {
+      const i = s.indexOf(k);
+      assert.ok(i > take && i < release, `${k} runs under the build lock`);
+    }
+    assert.ok(s.indexOf("sim_cached_app") < take, "a cached app is looked up before the lock");
+    assert.ok(s.indexOf("simctl boot") > release, "the simulator boots after the lock is released");
+    assert.match(s, /--port "\$PORT"/);
+    assert.match(s, /--driver-port "\$DRIVER_PORT"/, "the slot's own Maestro driver port reaches the layer");
+    assert.match(readFileSync(join(DIR, "lib", "maestro.mjs"), "utf8"), /"--driver-host-port", String\(o\.driverPort\)/, "and maestro hierarchy uses it");
+    assert.doesNotMatch(s, /SIM_NAME=dinobot-ios-sim$/m, "never the simulator of runners from before slots");
+  });
+  it("the app cache is keyed by APPKEY (else the commit); prebuild is skipped only on the same native stamp, own flavour", () => {
+    const s = readFileSync(join(DIR, "mac", "run-on-mac.sh"), "utf8");
+    assert.match(s, /^CKEY=\$\{APPKEY:\+app-\$APPKEY\}; CKEY=\$\{CKEY:-\$COMMIT\}$/m);
+    assert.doesNotMatch(s, /sim_(cached|store)_app "\$ROOT" "\$\{?COMMIT/, "never keyed by the bare commit when an APPKEY exists");
+    const skip = s.indexOf('"$(cat ios/.ios-sim-prebuild 2>/dev/null)" = "$PBKEY"');
+    assert.ok(skip > 0 && skip < s.indexOf("npx expo prebuild"), "the stamp is compared before prebuild");
+    assert.match(s, /\[ "\$FLAVOUR" = own \] && \[ "\$\{IOS_SIM_PREBUILD_CACHE:-1\}" != 0 \]/, "own flavour only, and it can be turned off");
+    assert.match(s, /PBKEY="fp \$FPH nat \$NAT xcode/, "fingerprint, the app's native folders and the Xcode version");
+    assert.ok(s.indexOf('echo "$PBKEY" > ios/.ios-sim-prebuild') > s.indexOf("npx expo prebuild"), "stamped only after a prebuild that passed");
+  });
+  it("DerivedData sees one spelling of its path: ROOT is the real path, a two-spelling module cache is cleared once", () => {
+    const s = readFileSync(join(DIR, "mac", "run-on-mac.sh"), "utf8");
+    const real = s.indexOf('ROOT=$(cd "$ROOT" && pwd -P)');
+    assert.ok(real > 0 && real < s.indexOf('DD="$ROOT/derived-data-$SLOT"'), "ROOT is resolved before DerivedData is named");
+    const retry = s.indexOf('grep -q "is defined in both"');
+    assert.ok(retry > s.indexOf("xcodebuild -workspace") && retry < s.indexOf('fail "xcodebuild'), "one retry, then the failure");
+    assert.match(s, /rm -rf "\$DD\/ModuleCache\.noindex"/);
   });
   it("prune.sh keeps the newest runs and removes the rest", () => {
     const root = join(REPO, ".test-tmp-ios-sim-prune");
@@ -402,10 +598,14 @@ describe("flows, fixture and scripts", () => {
       dir("ios-sim/results/pass", 40, { exit: "0\n" });
       dir("ios-sim/results/oldpass", 50, { exit: "0\n" });
       dir("ios-sim/results/running", 0.01);
-      for (const k of ["tree", "derived-data", "baselines", "bin"]) dir(`ios-sim/${k}`, 60);
+      for (const k of ["tree", "sim1", "slots", "derived-data", "baselines", "bin"]) dir(`ios-sim/${k}`, 60);
+      // apps: 6 cached commits; the oldest is what last-own points to; a stale half copy.
+      for (let i = 1; i <= 6; i++) dir(`ios-sim/apps/c${i}-own`, 10 - i, { "app-name": "Paseo.app" });
+      dir("ios-sim/apps/c9-own.tmp.123", 5);
       // dd: 5 build DerivedData folders and one that is not ours.
       for (let i = 1; i <= 5; i++) dir(`dd/dinobot-b${i}`, 10 - i);
       dir("dd/flint-thing", 90);
+      execFileSync("ln", ["-s", "c1-own", join(root, "ios-sim/apps/last-own")]);
       const run = (extra = []) =>
         spawnSync("bash", [join(DIR, "mac", "prune.sh"), "--root", join(root, "ios-sim"), "--dd", join(root, "dd"), "--except", join(root, "ios-sim/src/current"), ...extra], { encoding: "utf8" });
       const ls = (p) => readdirSync(join(root, p)).sort();
@@ -423,7 +623,8 @@ describe("flows, fixture and scripts", () => {
       assert.ok(results.includes("running") && results.includes("pass"), "the running one and the newest pass stay");
       assert.ok(!results.includes("oldpass") && !results.includes("r25") && results.includes("r19"));
       assert.deepEqual(ls("dd"), ["dinobot-b3", "dinobot-b4", "dinobot-b5", "flint-thing"], "newest 3 build DerivedData; others' folders untouched");
-      assert.deepEqual(ls("ios-sim"), ["baselines", "bin", "derived-data", "results", "src", "tree"]);
+      assert.deepEqual(ls("ios-sim"), ["apps", "baselines", "bin", "derived-data", "results", "sim1", "slots", "src", "tree"]);
+      assert.deepEqual(ls("ios-sim/apps"), ["c1-own", "c3-own", "c4-own", "c5-own", "c6-own", "last-own"], "newest 4 apps and the last one built stay; the stale half copy goes");
 
       r = run();
       assert.equal(r.stdout, "", "a second run has nothing left to remove");
@@ -452,6 +653,38 @@ describe("flows, fixture and scripts", () => {
       r = poll(2);
       assert.equal(r.status, 0);
       assert.match(r.stdout, /^@@exit 1$/m, "finished: the exit code is read");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("APPKEY: a change to what goes into the app gives a new key; bots, server, docs and tests do not", () => {
+    // run.sh keys the Mac's app cache by this, so a wrong "same key" would test a stale app.
+    const fn = readFileSync(join(DIR, "run.sh"), "utf8").match(/^app_key\(\) \{[\s\S]*?^\}$/m)[0];
+    const dir = join(REPO, ".test-tmp-ios-sim-appkey");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const sh = (cmd) => execFileSync("bash", ["-c", cmd], { cwd: dir, encoding: "utf8" }).trim();
+    const put = (f, text) => { mkdirSync(join(dir, f, ".."), { recursive: true }); writeFileSync(join(dir, f), text); };
+    const commit = () => sh("git add -A && git -c user.name=t -c user.email=t@example.com commit -qm c && git rev-parse HEAD");
+    const key = (sha) => sh(`REPO=${JSON.stringify(dir)}; ${fn}\napp_key ${sha}`);
+    try {
+      sh("git init -q");
+      for (const f of ["paseo/packages/app/src/a.ts", "paseo/packages/protocol/src/p.ts", "paseo/packages/server/src/s.ts",
+        "paseo/packages/cli/c.ts", "paseo/pnpm-lock.yaml", "paseo/docs/d.md", "paseo/README.md", "lib/product.json",
+        "test/ios-sim/mac/run-on-mac.sh", "test/ios-sim/run-layer.mjs", "plugins/bots/b.ts", "CHANGELOG.md"]) put(f, "1\n");
+      const base = key(commit());
+      assert.match(base, /^[0-9a-f]{40}$/);
+      for (const f of ["paseo/packages/server/src/s.ts", "paseo/packages/cli/c.ts", "paseo/docs/d.md", "paseo/README.md",
+        "test/ios-sim/run-layer.mjs", "plugins/bots/b.ts", "CHANGELOG.md"]) {
+        put(f, `changed ${f}\n`);
+        assert.equal(key(commit()), base, `${f} does not go into the app`);
+      }
+      for (const f of ["paseo/packages/app/src/a.ts", "paseo/packages/protocol/src/p.ts", "paseo/pnpm-lock.yaml",
+        "lib/product.json", "test/ios-sim/mac/run-on-mac.sh", "paseo/packages/app/src/new.ts", "paseo/patches/x.patch"]) {
+        const before = key(sh("git rev-parse HEAD"));
+        put(f, `changed ${f}\n`);
+        assert.notEqual(key(commit()), before, `${f} goes into the app (or its build)`);
+      }
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

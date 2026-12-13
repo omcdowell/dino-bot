@@ -162,8 +162,8 @@ export function receiveDictationTranscript(
 interface MessageInputKeyboardActions {
   focusInput: () => void;
   isDictationRecording: () => boolean;
-  markTranscriptForSend: () => void;
-  confirmDictation: () => void | Promise<void>;
+  /** Stop the recording; its text is sent once it lands (per clip, see useDictation). */
+  confirmDictationAndSend: () => void | Promise<void>;
   cancelDictation: () => void | Promise<void>;
   startDictation: () => void | Promise<void>;
   toggleRealtimeVoice: () => void;
@@ -212,8 +212,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "send" || action === "dictation-confirm") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
       return true;
     }
     return false;
@@ -237,8 +236,7 @@ export function runMessageInputKeyboardAction(
   }
   if (action === "dictation-toggle") {
     if (actions.isDictationRecording()) {
-      actions.markTranscriptForSend();
-      void actions.confirmDictation();
+      void actions.confirmDictationAndSend();
     } else {
       void actions.startDictation();
     }
