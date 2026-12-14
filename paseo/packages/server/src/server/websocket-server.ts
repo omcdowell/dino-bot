@@ -1047,6 +1047,12 @@ export class VoiceAssistantWebSocketServer {
         ...(Number.isFinite(lowWater) && lowWater > 0 ? { lowWaterBytes: lowWater } : {}),
         ...(Number.isFinite(lingerMs) && lingerMs >= 0 ? { lingerMs } : {}),
         constrained: () => this.linkConstrained(ws),
+        onOverflow: () =>
+          this.closePhysicalSocket({
+            ws,
+            logMessage: "Closing physical WebSocket: priority send queue over its cap",
+            logFields: { bufferedAmount: ws.bufferedAmount },
+          }),
       }),
     );
   }

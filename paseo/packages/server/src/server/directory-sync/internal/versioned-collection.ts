@@ -61,6 +61,8 @@ export class VersionedCollection<T> {
     if (previous?.fingerprint === fingerprint) return null;
 
     const seq = this.advance();
+    // Delete first so the map stays in seq order (a re-set key keeps its old place).
+    if (previous) this.valuesById.delete(id);
     this.valuesById.set(id, { seq, fingerprint, value });
     this.tombstonesById.delete(id);
     return { kind: "upsert", seq, value };
@@ -96,7 +98,7 @@ export class VersionedCollection<T> {
       mode: "snapshot",
       reason,
       headSeq: this.headSeq,
-      values: this.sortedValues(),
+      values: this.valuesAfter(Number.NEGATIVE_INFINITY),
       removals: [],
     };
   }
@@ -108,10 +110,8 @@ export class VersionedCollection<T> {
     return {
       mode: "changes",
       headSeq: this.headSeq,
-      values: this.sortedValues().filter((entry) => entry.seq > afterSeq),
-      removals: Array.from(this.tombstonesById, ([id, seq]) => ({ id, seq }))
-        .filter((entry) => entry.seq > afterSeq)
-        .sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id)),
+      values: this.valuesAfter(afterSeq),
+      removals: this.removalsAfter(afterSeq),
     };
   }
 
@@ -120,13 +120,19 @@ export class VersionedCollection<T> {
     return this.nextSeq;
   }
 
-  private sortedValues(): VersionedValue<T>[] {
-    return Array.from(this.valuesById.values())
-      .map(({ seq, value }) => ({ seq, value }))
-      .sort(
-        (left, right) =>
-          left.seq - right.seq || this.getId(left.value).localeCompare(this.getId(right.value)),
-      );
+  // Both maps are kept in seq order (every change deletes and re-inserts its key), and each seq
+  // belongs to one change, so reads come out in seq order without sorting.
+  private valuesAfter(afterSeq: number): VersionedValue<T>[] {
+    const values: VersionedValue<T>[] = [];
+    for (const { seq, value } of this.valuesById.values())
+      if (seq > afterSeq) values.push({ seq, value });
+    return values;
+  }
+
+  private removalsAfter(afterSeq: number): VersionedRemoval[] {
+    const removals: VersionedRemoval[] = [];
+    for (const [id, seq] of this.tombstonesById) if (seq > afterSeq) removals.push({ id, seq });
+    return removals;
   }
 
   private trimTombstones(): void {

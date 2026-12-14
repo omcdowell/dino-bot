@@ -1,6 +1,34 @@
 # Changelog
 
+## v0.1.27
+
+The first release since v0.1.25: it carries everything listed under v0.1.26 (tagged, never released) plus the below.
+
+### Daemon and bots
+
+- Chat search: v0.1.26's pre-parse filter (raw text) is replaced by one on the rendered text, so a word split by
+  formatting (`**zeb**ra`) is still found; other server speed-ups: the timeline tail page comes from the live
+  projection, source seq ranges merge per range, timeline rows are counted in O(1), directory sync keeps its order
+  without sorting per read.
+- WebSocket send queue: ring-buffer lanes, and a stalled client's backlog is capped (32 MiB) instead of growing.
+- Bots view cache: bodies over 64 MB stream instead of being held in memory.
+
+### Build
+
+- Release workflow: Sigstore trust data is fetched once (one cosign), then signing and verifying run 4 at a time
+  reading it (`build/release-cosign.sh`). v0.1.26's release run failed because parallel cosign processes raced on one
+  TUF cache ("failed to persist metadata"); `build/cosign-race-check.sh` reproduces it off CI.
+- Perf freeze gate (`perf:check`, `perf:ratchet`, `perf:calibrate` in paseo/perf): deterministic metrics gated at
+  x1.00, timings report-only.
+- Tests: the bots' fake loopback servers answer by request, not arrival order (an intermittent httpPush failure);
+  daemon e2e tests for timeline paging and one-chat search; lab journey J15 (four agents streaming beside the open chat).
+- Tests: the app's line-diff test compares against golden digests made once by the old table walk
+  (`lcs-align.golden.mjs`) instead of running it each time (it timed out on a busy machine).
+- iOS: build 25.
+
 ## v0.1.26
+
+Tag only: never released (release CI failed).
 
 ### Daemon and bots
 

@@ -4,6 +4,7 @@
  * plays the agent in TypeScript: it answers initialize, session/new, set_config_option and close by itself, holds each
  * prompt until the test finishes it, and says what the test tells it to.
  */
+import { randomBytes } from "node:crypto";
 import { createServer, type Server, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -86,15 +87,21 @@ export class FakeConn {
     ];
   }
   receive(line: string) {
-    let msg: { $?: string; pid?: number; id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
+    let msg: { $?: string; pid?: number; key?: string; id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
     try {
       msg = JSON.parse(line);
     } catch {
-      // Not the relay (another program found the loopback port): it is no agent.
-      this.socket.destroy();
-      return;
+      msg = {};
     }
-    if (!this.agent.conns.includes(this)) this.agent.conns.push(this);
+    if (!this.agent.conns.includes(this)) {
+      // An agent from its hello with this fake's key. Anything else (another program, or another test's relay,
+      // found the reused loopback port) is no agent: it never joins `conns`, so `latest()` stays the real one.
+      if (msg.$ !== "hello" || msg.key !== this.agent.key) {
+        this.socket.destroy();
+        return;
+      }
+      this.agent.conns.push(this);
+    }
     if (msg.$ === "hello") {
       this.pid = msg.pid ?? 0;
       return;
@@ -193,6 +200,8 @@ export class FakeAgent {
   current: { conn: FakeConn; sessionId: string; promptId: number | null } | null = null;
   private server!: Server;
   port = 0;
+  /** Sent back by this fake's relays in their hello (sessionOptions): only they count as agents. */
+  readonly key = randomBytes(12).toString("hex");
   private bg = 0;
 
   constructor(readonly options: FakeAgentOptions = {}) {}
@@ -217,7 +226,7 @@ export class FakeAgent {
 
   /** The session options that run this agent. */
   sessionOptions(): Pick<AcpOptions, "command" | "args" | "cwd"> {
-    return { command: process.execPath, args: [RELAY, String(this.port)], cwd: import.meta.dirname };
+    return { command: process.execPath, args: [RELAY, String(this.port), this.key], cwd: import.meta.dirname };
   }
 
   private cur() {

@@ -53,6 +53,42 @@ function countMatches(text: string, pattern: RegExp): number {
   return count;
 }
 
+// Raw-text prefilter, so a message that cannot match skips MarkdownIt.parse. Rendered text keeps the
+// raw characters in order and only drops syntax, except where it decodes entities (`&amp;`), drops an
+// image's alt text, or hides a link target between two runs of text (`[a](url)b`). So a pattern of
+// letters, digits and whitespace runs that matches the rendered text also matches the raw text with
+// the characters Markdown can put inside or between words removed (emphasis, code and strike
+// delimiters, escapes, brackets, blockquote markers), either with every simple link target removed
+// or with none (a `](x)` that is not a link stays visible). Entities, images, reference links, link
+// targets with spaces or parentheses, and any other pattern always take the full parse.
+const WORD_PATTERN = /^(?:[\p{L}\p{N}]|\\s\+)+$/u;
+const OPAQUE_MARKDOWN = /&|!\[|\]\[/;
+const LINK_OPEN = /\]\(/g;
+const SIMPLE_LINK_TARGET = /\]\([^()\s]*\)/g;
+const INLINE_MARKUP = /[*_~`\\<>[\]]/g;
+
+function occurrences(text: string, pattern: RegExp): number {
+  let found = 0;
+  for (const _ of text.matchAll(pattern)) found += 1;
+  return found;
+}
+
+function patternFound(text: string, pattern: RegExp): boolean {
+  pattern.lastIndex = 0;
+  const found = pattern.test(text.replace(INLINE_MARKUP, ""));
+  pattern.lastIndex = 0;
+  return found;
+}
+
+/** False only when the rendered Markdown of `text` cannot contain a match of `pattern`. */
+export function renderedMayMatch(text: string, pattern: RegExp): boolean {
+  if (!WORD_PATTERN.test(pattern.source) || OPAQUE_MARKDOWN.test(text)) return true;
+  const links = occurrences(text, LINK_OPEN);
+  if (links === 0) return patternFound(text, pattern);
+  if (occurrences(text, SIMPLE_LINK_TARGET) !== links) return true;
+  return patternFound(text, pattern) || patternFound(text.replace(SIMPLE_LINK_TARGET, ""), pattern);
+}
+
 /** The text a reader sees in a message: rendered blocks for the assistant, the literal text for the user. */
 export function messageBlocks(role: "user" | "assistant", text: string): string[] {
   const raw = text.replace(/\r/g, "");
@@ -64,6 +100,7 @@ export function countMessageMatches(
   text: string,
   pattern: RegExp,
 ): number {
+  if (role === "assistant" && !renderedMayMatch(text.replace(/\r/g, ""), pattern)) return 0;
   return messageBlocks(role, text).reduce((sum, block) => sum + countMatches(block, pattern), 0);
 }
 

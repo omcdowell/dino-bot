@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import {
   TimelineProjection,
   selectProjectedTimelinePage,
+  type ProjectedTimelinePageSelection,
   type ProjectedTimelineRow,
 } from "./timeline-projection.js";
 import type { AgentTimelineItem } from "./agent-sdk-types.js";
@@ -68,6 +69,25 @@ function cloneRow<T extends AgentTimelineRow>(row: T): T {
   return { ...row };
 }
 
+/** The tail page from the live projection (no re-projection of the history). */
+function tailPage(
+  projection: TimelineProjection,
+  bounds: { maxSeq: number },
+  limit: number,
+): ProjectedTimelinePageSelection {
+  const tail = projection.selectTail(Math.max(0, Math.floor(limit)));
+  if (tail.rows.length === 0) {
+    return { entries: [], startSeq: null, endSeq: null, hasOlder: false, hasNewer: false };
+  }
+  return {
+    entries: tail.rows,
+    startSeq: tail.rows[0].seqStart,
+    endSeq: bounds.maxSeq,
+    hasOlder: tail.hasOlder,
+    hasNewer: false,
+  };
+}
+
 export class InMemoryAgentTimelineStore {
   private readonly states = new Map<string, AgentTimelineState>();
 
@@ -99,6 +119,11 @@ export class InMemoryAgentTimelineStore {
     return this.requireState(agentId)
       .projection.getRows()
       .map((row) => row.item);
+  }
+
+  /** Retained (projected) rows, without copying them. */
+  rowCount(agentId: string): number {
+    return this.requireState(agentId).projection.rowCount;
   }
 
   getRows(agentId: string): ProjectedTimelineRow[] {
@@ -140,23 +165,26 @@ export class InMemoryAgentTimelineStore {
     const state = this.requireState(agentId);
     const direction = options?.direction ?? "tail";
     const cursor = options?.cursor;
-    const rows = state.projection.getRows();
     const window = { minSeq: state.minSeq, maxSeq: state.nextSeq - 1, nextSeq: state.nextSeq };
     const staleCursor = cursor !== undefined && cursor.epoch !== state.epoch;
     const gap =
       !staleCursor &&
       direction === "after" &&
       cursor !== undefined &&
-      rows.length > 0 &&
+      state.projection.rowCount > 0 &&
       cursor.seq < state.minSeq - 1;
     const reset = staleCursor || gap;
-    const page = selectProjectedTimelinePage({
-      rows,
-      bounds: window,
-      direction: reset ? "tail" : direction,
-      cursorSeq: cursor?.seq,
-      limit: options?.limit ?? DEFAULT_TIMELINE_FETCH_LIMIT,
-    });
+    const limit = options?.limit ?? DEFAULT_TIMELINE_FETCH_LIMIT;
+    const page =
+      reset || direction === "tail"
+        ? tailPage(state.projection, window, limit)
+        : selectProjectedTimelinePage({
+            rows: state.projection.getRows(),
+            bounds: window,
+            direction,
+            cursorSeq: cursor?.seq,
+            limit,
+          });
     return {
       epoch: state.epoch,
       direction,

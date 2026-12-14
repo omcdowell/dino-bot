@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -256,75 +257,106 @@ test("slotText", () => {
 
 // ---- httpPush against a stand-in for the paseo-apns endpoint ---------------------------------
 
-async function fakeAddon(t: { after(fn: () => unknown): void }, reply: (path: string, body: any) => { status: number; body: unknown }) {
+type AddonRequest = { method: string; path: string; auth: string | undefined; body: any };
+type AddonAnswer = { status: number; body: unknown };
+
+/**
+ * One stand-in add-on per case: its own port (0, any), its own random token, closed when the case ends.
+ * `reply` answers a request by what it is (method, path, body), never by arrival order. Requests without
+ * this case's token are not the client under test (on a loaded host anything may find a reused loopback
+ * port): they get 401, land in `strays` and never reach `reply` or `seen`. `reply` returning nothing: 404.
+ */
+async function fakeAddon(t: { after(fn: () => unknown): void }, reply: (r: AddonRequest) => AddonAnswer | undefined) {
   const dir = mkdtempSync(join(tmpdir(), "apns-dir-"));
-  writeFileSync(join(dir, "notify-token"), "t0ken".repeat(8) + "\n", { mode: 0o600 });
-  const seen: Array<{ path: string; auth: string | undefined; body: any }> = [];
+  const token = randomBytes(24).toString("hex");
+  writeFileSync(join(dir, "notify-token"), token + "\n", { mode: 0o600 });
+  const seen: AddonRequest[] = [];
+  const strays: AddonRequest[] = [];
   const server = createServer((req, res) => {
     let data = "";
     req.on("data", (c) => (data += c));
     req.on("end", () => {
-      const body = data ? JSON.parse(data) : null;
-      seen.push({ path: req.url!, auth: req.headers.authorization, body });
-      const r = reply(req.url!, body);
-      res.writeHead(r.status, { "content-type": "application/json" });
-      res.end(JSON.stringify(r.body));
+      let body: any = data;
+      try {
+        body = data ? JSON.parse(data) : null;
+      } catch {}
+      const r: AddonRequest = { method: req.method!, path: req.url!, auth: req.headers.authorization, body };
+      const answer = r.auth === `Bearer ${token}` ? (seen.push(r), reply(r)) : (strays.push(r), { status: 401, body: { ok: false, code: "unauthorized" } });
+      res.writeHead(answer?.status ?? 404, { "content-type": "application/json" });
+      res.end(JSON.stringify(answer?.body ?? { ok: false, code: "not_found" }));
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", () => r()));
   const port = (server.address() as AddressInfo).port;
   writeFileSync(join(dir, "config.json"), JSON.stringify({ port }));
-  t.after(() => server.close());
-  return { dir, seen, port };
+  let closed: Promise<void> | null = null;
+  const close = () =>
+    (closed ??= new Promise<void>((r) => {
+      server.close(() => r());
+      server.closeAllConnections();
+    }).then(() => rmSync(dir, { recursive: true, force: true })));
+  t.after(close);
+  return { dir, token, seen, strays, port, close };
 }
 
 test("httpPush: reads port and token from the add-on's dir, maps 200/429/409/503", async (t) => {
-  const answers: Array<{ status: number; body: unknown }> = [
-    { status: 200, body: { ok: true, code: "sent", sent: 2, failed: 0, nextSlotAt: "2026-10-10T08:10:00.000Z" } },
-    { status: 429, body: { ok: false, code: "rate_limited", retryAt: "2026-10-10T08:10:00.000Z", retryInSeconds: 300, message: "m" } },
-    { status: 409, body: { ok: false, code: "no_device", message: "none" } },
-    { status: 503, body: { ok: false, code: "not_configured", message: "paseo-apns is not configured: config.json missing" } },
-    { status: 502, body: { ok: false, code: "apns_failed", message: "APNs accepted it for no device" } },
+  const cases: Array<{ answer: AddonAnswer; want: PushOutcome }> = [
+    {
+      answer: { status: 200, body: { ok: true, code: "sent", sent: 2, failed: 0, nextSlotAt: "2026-10-10T08:10:00.000Z" } },
+      want: { kind: "sent", sent: 2, nextSlotAt: "2026-10-10T08:10:00.000Z" },
+    },
+    {
+      answer: { status: 429, body: { ok: false, code: "rate_limited", retryAt: "2026-10-10T08:10:00.000Z", retryInSeconds: 300, message: "m" } },
+      want: { kind: "rate_limited", retryAt: "2026-10-10T08:10:00.000Z", retryInSeconds: 300, message: "m" },
+    },
+    { answer: { status: 409, body: { ok: false, code: "no_device", message: "none" } }, want: { kind: "no_device", message: "none" } },
+    {
+      answer: { status: 503, body: { ok: false, code: "not_configured", message: "paseo-apns is not configured: config.json missing" } },
+      want: { kind: "unavailable", message: "paseo-apns is not configured: config.json missing" },
+    },
+    {
+      answer: { status: 502, body: { ok: false, code: "apns_failed", message: "APNs accepted it for no device" } },
+      want: { kind: "failed", message: "apns_failed: APNs accepted it for no device" },
+    },
   ];
-  const a = await fakeAddon(t, () => answers.shift()!);
-  const push = httpPush({ PASEO_APNS_DIR: a.dir });
-  const req = { sender: "bitzer", title: "Bitzer", body: "hi" };
-  assert.deepEqual(await push.notify(req), { kind: "sent", sent: 2, nextSlotAt: "2026-10-10T08:10:00.000Z" });
-  assert.equal(a.seen[0]!.path, "/notify");
-  assert.equal(a.seen[0]!.auth, `Bearer ${"t0ken".repeat(8)}`);
-  assert.deepEqual(a.seen[0]!.body, req);
-  assert.deepEqual(await push.notify(req), { kind: "rate_limited", retryAt: "2026-10-10T08:10:00.000Z", retryInSeconds: 300, message: "m" });
-  assert.equal((await push.notify(req)).kind, "no_device");
-  assert.equal((await push.notify(req)).kind, "unavailable");
-  assert.deepEqual(await push.notify(req), { kind: "failed", message: "apns_failed: APNs accepted it for no device" });
+  for (const c of cases) {
+    const req = { sender: "bitzer", title: "Bitzer", body: `case ${c.answer.status}` };
+    const a = await fakeAddon(t, (r) => (r.method === "POST" && r.path === "/notify" && r.body?.body === req.body ? c.answer : undefined));
+    assert.deepEqual(await httpPush({ PASEO_APNS_DIR: a.dir }).notify(req), c.want, `HTTP ${c.answer.status}`);
+    // One request per notify (no retry, no probe), with the token from the add-on's dir.
+    assert.deepEqual(a.seen, [{ method: "POST", path: "/notify", auth: `Bearer ${a.token}`, body: req }]);
+    await a.close();
+  }
 });
 
-test("httpPush: no token file or nothing listening -> unavailable with a clear reason", async (t) => {
+test("httpPush: no token file or nothing listening -> unavailable with a clear reason", async () => {
   const empty = mkdtempSync(join(tmpdir(), "apns-none-"));
   const none = await httpPush({ PASEO_APNS_DIR: empty }).notify({ sender: "b", title: "B", body: "x" });
   assert.equal(none.kind, "unavailable");
   assert.match((none as { message: string }).message, /not set up on this machine/);
-  const a = await fakeAddon(t, () => ({ status: 200, body: {} }));
-  // a port nothing listens on: bind one, then close it
-  const probe = createServer();
-  await new Promise<void>((r) => probe.listen(0, "127.0.0.1", () => r()));
-  const closed = (probe.address() as AddressInfo).port;
-  await new Promise<void>((r) => probe.close(() => r()));
-  writeFileSync(join(a.dir, "config.json"), JSON.stringify({ port: closed }));
-  const down = await httpPush({ PASEO_APNS_DIR: a.dir }).notify({ sender: "b", title: "B", body: "x" });
+  // A port nothing listens on: 2 is privileged (no test or user process can take it) and not on fetch's blocked
+  // list (1 is). An ephemeral port bound and closed here could be taken by another process before the request.
+  writeFileSync(join(empty, "notify-token"), "t0ken\n", { mode: 0o600 });
+  writeFileSync(join(empty, "config.json"), JSON.stringify({ port: 2 }));
+  const down = await httpPush({ PASEO_APNS_DIR: empty }).notify({ sender: "b", title: "B", body: "x" });
+  rmSync(empty, { recursive: true, force: true });
   assert.equal(down.kind, "unavailable");
-  assert.match((down as { message: string }).message, new RegExp(`not running .*127\\.0\\.0\\.1:${closed}`));
+  assert.match((down as { message: string }).message, /not running .*127\.0\.0\.1:2\b/);
 });
 
 test("httpPush.status", async (t) => {
-  const answers: unknown[] = [
-    { ok: true, configured: true, devices: 1, expoDevices: 2, nextSlotAt: null, rateWindowSeconds: 600, perSender: false },
-    {},
-    // an older add-on without expoDevices: counts as 0
-    { ok: true, configured: true, devices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: false },
-  ];
-  const a = await fakeAddon(t, () => ({ status: 200, body: answers.shift() }));
-  assert.deepEqual(await httpPush({ PASEO_APNS_DIR: a.dir }).status(), {
+  const asked = async (sender: string | undefined, path: string, body: unknown) => {
+    const a = await fakeAddon(t, (r) => (r.method === "GET" && r.path === path ? { status: 200, body } : undefined));
+    const got = await httpPush({ PASEO_APNS_DIR: a.dir }).status(sender);
+    assert.deepEqual(
+      a.seen.map((r) => [r.method, r.path, r.auth]),
+      [["GET", path, `Bearer ${a.token}`]],
+    );
+    await a.close();
+    return got;
+  };
+  const full = { ok: true, configured: true, devices: 1, expoDevices: 2, nextSlotAt: null, rateWindowSeconds: 600, perSender: false };
+  assert.deepEqual(await asked(undefined, "/status", full), {
     reachable: true,
     configured: true,
     devices: 1,
@@ -333,10 +365,9 @@ test("httpPush.status", async (t) => {
     rateWindowSeconds: 600,
     perSender: false,
   });
-  assert.equal(a.seen[0]!.path, "/status");
-  await httpPush({ PASEO_APNS_DIR: a.dir }).status("worker:w1");
-  assert.equal(a.seen[1]!.path, "/status?sender=worker%3Aw1");
-  const legacy = await httpPush({ PASEO_APNS_DIR: a.dir }).status();
+  assert.equal((await asked("worker:w1", "/status?sender=worker%3Aw1", {})).reachable, true);
+  // an older add-on without expoDevices: counts as 0
+  const legacy = await asked(undefined, "/status", { ok: true, configured: true, devices: 1, nextSlotAt: null, rateWindowSeconds: 600, perSender: false });
   assert.equal(legacy.reachable && legacy.expoDevices, 0);
 });
 
@@ -388,9 +419,9 @@ test("worker push: charged to its launching bot (launch registry), else its own 
 });
 
 test("httpPush.notify passes limitKey through", async (t) => {
-  const a = await fakeAddon(t, () => ({ status: 200, body: { ok: true, code: "sent", sent: 1 } }));
+  const a = await fakeAddon(t, (r) => (r.method === "POST" && r.path === "/notify" ? { status: 200, body: { ok: true, code: "sent", sent: 1 } } : undefined));
   await httpPush({ PASEO_APNS_DIR: a.dir }).notify({ sender: "worker:w", limitKey: "bitzer", title: "w", body: "x" });
-  assert.equal(a.seen[0]!.body.limitKey, "bitzer");
+  assert.deepEqual(a.seen.map((r) => r.body.limitKey), ["bitzer"]);
 });
 
 test("alias: `bot-dm sam` on a host whose settings list that alias reaches the user; recorded as user", async () => {

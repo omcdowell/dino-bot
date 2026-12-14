@@ -28,6 +28,10 @@
  * are empty, the socket buffer is empty and no foreground frame went out for CONSTRAINED_QUIET_MS,
  * one batch of at most CONSTRAINED_BATCH_BYTES at a time. So they use idle time and never hold a
  * token frame back by more than one small batch.
+ *
+ * Stalled client: a socket that stops reading keeps the lower lanes held forever while new messages
+ * arrive. Once more than `maxQueuedBytes` are queued, the queue closes and calls `onOverflow` (the
+ * server closes the socket; the client reconnects and catches up from its cursors).
  */
 export const LANE_COUNT = 7;
 export const BATCH_MAX_BYTES = 16 * 1024;
@@ -37,6 +41,7 @@ export const LINGER_MS = 80;
 export const CONSTRAINED_FOREGROUND_LANE = 2;
 export const CONSTRAINED_QUIET_MS = 300;
 export const CONSTRAINED_BATCH_BYTES = 4 * 1024;
+export const DEFAULT_MAX_QUEUED_BYTES = 32 * 1024 * 1024;
 
 export type Lane = 0 | 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -48,6 +53,55 @@ interface QueuedMessage {
   onSent?: () => void;
 }
 
+/** A FIFO with O(1) push and shift (array + head index), so a long lane does not cost O(n) per send. */
+class MessageRing {
+  private items: QueuedMessage[] = [];
+  private head = 0;
+
+  get length(): number {
+    return this.items.length - this.head;
+  }
+
+  peek(): QueuedMessage | undefined {
+    return this.items[this.head];
+  }
+
+  push(message: QueuedMessage): void {
+    this.items.push(message);
+  }
+
+  shift(): QueuedMessage | undefined {
+    if (this.head >= this.items.length) return undefined;
+    const message = this.items[this.head]!;
+    this.items[this.head] = undefined as unknown as QueuedMessage;
+    this.head += 1;
+    if (this.head === this.items.length) this.clear();
+    else if (this.head >= 1024 && this.head * 2 >= this.items.length) {
+      this.items = this.items.slice(this.head);
+      this.head = 0;
+    }
+    return message;
+  }
+
+  /** Removes and returns every message matching `test`, both parts keeping their order (one pass). */
+  extract(test: (message: QueuedMessage) => boolean): QueuedMessage[] {
+    const kept: QueuedMessage[] = [];
+    const taken: QueuedMessage[] = [];
+    for (let index = this.head; index < this.items.length; index += 1) {
+      const message = this.items[index]!;
+      (test(message) ? taken : kept).push(message);
+    }
+    this.items = kept;
+    this.head = 0;
+    return taken;
+  }
+
+  clear(): void {
+    this.items = [];
+    this.head = 0;
+  }
+}
+
 export interface PrioritySendQueueOptions {
   /** Bytes still waiting in the socket (and its compressor) that the queue cannot reorder. */
   pendingBytes: () => number;
@@ -57,13 +111,20 @@ export interface PrioritySendQueueOptions {
   lingerMs?: number;
   /** R11: true while the client's link is constrained (heartbeat `linkConstrained`). */
   constrained?: () => boolean;
+  /** Queued bytes past which the client counts as stalled (default DEFAULT_MAX_QUEUED_BYTES). */
+  maxQueuedBytes?: number;
+  /** Called once when the queue closes itself on maxQueuedBytes. */
+  onOverflow?: () => void;
   now?: () => number;
   schedule?: (callback: () => void, ms: number) => unknown;
   cancel?: (handle: unknown) => void;
 }
 
 export class PrioritySendQueue {
-  private readonly lanes: QueuedMessage[][] = Array.from({ length: LANE_COUNT }, () => []);
+  private readonly lanes: MessageRing[] = Array.from(
+    { length: LANE_COUNT },
+    () => new MessageRing(),
+  );
   private readonly domainLane = new Map<string, { lane: Lane; count: number }>();
   private readonly lowWater: number;
   private readonly now: () => number;
@@ -76,12 +137,15 @@ export class PrioritySendQueue {
   private immediate = false;
   private closed = false;
   private lastForegroundAt = Number.NEGATIVE_INFINITY;
+  private queuedBytes = 0;
+  private readonly maxQueuedBytes: number;
   /** Counters for diagnostics and tests. */
   readonly stats = { frames: 0, messages: 0, batches: 0, starvationPicks: 0, promotions: 0 };
 
   constructor(private readonly options: PrioritySendQueueOptions) {
     this.lowWater = options.lowWaterBytes ?? DEFAULT_LOW_WATER_BYTES;
     this.lingerMs = options.lingerMs ?? LINGER_MS;
+    this.maxQueuedBytes = options.maxQueuedBytes ?? DEFAULT_MAX_QUEUED_BYTES;
     this.now = options.now ?? (() => performance.now());
     this.schedule = options.schedule ?? ((cb, ms) => setTimeout(cb, ms));
     this.cancel = options.cancel ?? ((h) => clearTimeout(h as ReturnType<typeof setTimeout>));
@@ -89,6 +153,14 @@ export class PrioritySendQueue {
 
   get queuedMessages(): number {
     return this.lanes.reduce((sum, lane) => sum + lane.length, 0);
+  }
+
+  get bytesQueued(): number {
+    return this.queuedBytes;
+  }
+
+  get isClosed(): boolean {
+    return this.closed;
   }
 
   laneOfDomain(domain: string): Lane | null {
@@ -103,6 +175,12 @@ export class PrioritySendQueue {
     linger = false,
   ): void {
     if (this.closed) return;
+    const bytes = Buffer.byteLength(payload);
+    if (this.queuedBytes > 0 && this.queuedBytes + bytes > this.maxQueuedBytes) {
+      this.close();
+      this.options.onOverflow?.();
+      return;
+    }
     let target = lane;
     if (domain !== null) {
       const held = this.domainLane.get(domain);
@@ -115,9 +193,10 @@ export class PrioritySendQueue {
         this.domainLane.set(domain, { lane: target, count: 1 });
       }
     }
+    this.queuedBytes += bytes;
     this.lanes[target]!.push({
       payload,
-      bytes: Buffer.byteLength(payload),
+      bytes,
       domain,
       enqueuedAt: this.now(),
       ...(onSent ? { onSent } : {}),
@@ -126,7 +205,7 @@ export class PrioritySendQueue {
       this.requestDrain();
       return;
     }
-    this.lingerBytes += Buffer.byteLength(payload);
+    this.lingerBytes += bytes;
     if (this.lingerBytes >= BATCH_MAX_BYTES) this.requestDrain();
     else if (this.lingerTimer === null)
       this.lingerTimer = this.schedule(() => {
@@ -151,7 +230,8 @@ export class PrioritySendQueue {
 
   close(): void {
     this.closed = true;
-    for (const lane of this.lanes) lane.length = 0;
+    for (const lane of this.lanes) lane.clear();
+    this.queuedBytes = 0;
     this.domainLane.clear();
     if (this.timer !== null) this.cancel(this.timer);
     this.timer = null;
@@ -208,14 +288,13 @@ export class PrioritySendQueue {
         this.sendBatch(starving);
         continue;
       }
-      const lane = this.lanes.findIndex((queue, index) => index > 0 && queue.length > 0);
-      this.sendBatch(lane as Lane);
+      this.sendBatch(this.firstBusyLane());
     }
   }
 
   /** One step of a constrained drain; false when the rest has to wait (a timer is set). */
   private drainConstrainedStep(): boolean {
-    const lane = this.lanes.findIndex((queue, index) => index > 0 && queue.length > 0) as Lane;
+    const lane = this.firstBusyLane();
     if (lane <= CONSTRAINED_FOREGROUND_LANE) {
       this.sendBatch(lane);
       return true;
@@ -238,11 +317,18 @@ export class PrioritySendQueue {
     return false;
   }
 
+  /** The highest-priority non-empty lane after lane 0 (-1 when none; callers check hasLowerWork). */
+  private firstBusyLane(): Lane {
+    for (let index = 1; index < LANE_COUNT; index += 1)
+      if (this.lanes[index]!.length > 0) return index as Lane;
+    return -1 as Lane;
+  }
+
   private starvingLane(): Lane | null {
-    const first = this.lanes.findIndex((queue, index) => index > 0 && queue.length > 0);
+    const first = this.firstBusyLane();
     const limit = this.now() - STARVATION_MS;
     for (let index = first + 1; index < LANE_COUNT; index += 1) {
-      const head = this.lanes[index]![0];
+      const head = this.lanes[index]!.peek();
       if (head && head.enqueuedAt <= limit) return index as Lane;
     }
     return null;
@@ -258,13 +344,9 @@ export class PrioritySendQueue {
   }
 
   private moveDomain(domain: string, from: Lane, to: Lane): void {
-    const source = this.lanes[from]!;
-    const moved: QueuedMessage[] = [];
-    for (let index = 0; index < source.length; ) {
-      if (source[index]!.domain === domain) moved.push(source.splice(index, 1)[0]!);
-      else index += 1;
-    }
-    this.lanes[to]!.push(...moved);
+    const moved = this.lanes[from]!.extract((message) => message.domain === domain);
+    const target = this.lanes[to]!;
+    for (const message of moved) target.push(message);
     const held = this.domainLane.get(domain);
     if (held) held.lane = to;
   }
@@ -276,11 +358,12 @@ export class PrioritySendQueue {
     let bytes = 0;
     if (lane <= CONSTRAINED_FOREGROUND_LANE) this.lastForegroundAt = this.now();
     while (queue.length > 0) {
-      const next = queue[0]!;
+      const next = queue.peek()!;
       if (taken.length > 0 && bytes + next.bytes > maxBytes) break;
       taken.push(queue.shift()!);
       bytes += next.bytes;
     }
+    this.queuedBytes -= bytes;
     for (const message of taken) this.release(message);
     const payload =
       taken.length === 1

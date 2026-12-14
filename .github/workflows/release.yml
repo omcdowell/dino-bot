@@ -324,14 +324,20 @@ jobs:
       - uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
         with:
           cosign-release: ${{ steps.v.outputs.cosign }}
+      - name: Sigstore trust data, fetched once (one cosign; the parallel ones below only read it)
+        run: |
+          # Parallel cosign processes sharing one TUF cache race to write it ("failed to persist
+          # metadata": 3 of 38 verify-blob calls in the v0.1.26 run). This one process fetches and
+          # TUF-verifies trusted_root.json + signing_config.v0.2.json; sign and verify get them as
+          # files. Off CI: build/cosign-race-check.sh.
+          build/release-cosign.sh trust "$RUNNER_TEMP/cosign-trust"
       - name: sign (keyless; Fulcio certificate for this workflow at this tag, logged in Rekor)
         run: |
           cd release
-          # 4 at a time (each is a Fulcio + Rekor round trip; 39 s one by one). xargs exits non-zero
-          # if any one fails; the verify steps below check every bundle again.
-          printf '%s\0' dinobot-*.tar.gz dinobot-*.tar.zst cosign-*.gz cosign-*.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS |
-            xargs -0 -n1 -P4 sh -c 'cosign sign-blob --yes --bundle "$1.sigstore.json" "$1" >"$1.sign.log" 2>&1 || { cat "$1.sign.log"; exit 1; }' sh
-          rm -f ./*.sign.log
+          # 4 at a time (each is a Fulcio + Rekor round trip; 39 s one by one). Non-zero if any one
+          # fails (its log is printed); the verify steps below check every bundle again.
+          JOBS=4 ../build/release-cosign.sh sign "$RUNNER_TEMP/cosign-trust" \
+            dinobot-*.tar.gz dinobot-*.tar.zst cosign-*.gz cosign-*.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS
           for f in dinobot-*.tar.gz dinobot-*.tar.zst cosign-*.gz cosign-*.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS; do
             [ -s "$f.sigstore.json" ] || { echo "no bundle for $f"; exit 1; }
           done
@@ -342,10 +348,10 @@ jobs:
           [ "$REPO" = "$GITHUB_REPOSITORY" ] || { echo "lib/signing.json repo $REPO != $GITHUB_REPOSITORY: clients would refuse this release"; exit 1; }
           cd release
           export RE ISS REPO
-          printf '%s\0' dinobot-*.tar.gz dinobot-*.tar.zst cosign-*.gz cosign-*.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS |
-            xargs -0 -n1 -P4 sh -c 'cosign verify-blob "$1" --bundle "$1.sigstore.json" \
-              --certificate-identity-regexp "$RE" --certificate-oidc-issuer "$ISS" \
-              --certificate-github-workflow-repository "$REPO"' sh
+          # Same identity checks as clients; trust data from the step above (a client fetches the
+          # same files over TUF), 4 at a time without a shared TUF cache.
+          JOBS=4 ../build/release-cosign.sh verify "$RUNNER_TEMP/cosign-trust" \
+            dinobot-*.tar.gz dinobot-*.tar.zst cosign-*.gz cosign-*.zst install.sh DinoBot-*.AppImage DinoBot-*.dmg SHA256SUMS
       - name: verify exactly as install.sh / dinobot update will by default (sigstore-js, R3b)
         run: |
           RE=$(node -e 'import("./lib/signature.mjs").then(m => console.log(m.identityRegexp()))')

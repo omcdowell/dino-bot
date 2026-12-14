@@ -1,0 +1,342 @@
+{
+  "$comment": "perf freeze baseline (paseo/perf/README.md). x1.00: no increase; x1.05: timing median, no more than 5% slower; report: printed, not enforced. Lower with perf:ratchet only.",
+  "timingGate": 1.05,
+  "gateableMaxDeviation": 0.025,
+  "calibratedAt": "2026-12-14",
+  "metrics": {
+    "deps.direct": {
+      "gate": "x1.00",
+      "value": 146,
+      "unit": "deps",
+      "kind": "count",
+      "what": "unique direct runtime dependencies (12 package.json)"
+    },
+    "deps.zeroImport": {
+      "gate": "x1.00",
+      "value": 10,
+      "unit": "deps",
+      "kind": "count",
+      "what": "direct runtime deps no source file imports",
+      "list": [
+        "@react-native/normalize-colors",
+        "expo-build-properties",
+        "expo-dev-client",
+        "expo-splash-screen",
+        "expo-system-ui",
+        "react-native-edge-to-edge",
+        "react-native-nitro-modules",
+        "react-native-screens",
+        "react-native-web",
+        "sherpa-onnx-node"
+      ]
+    },
+    "daemon.bootModules": {
+      "gate": "x1.00",
+      "value": 1382,
+      "unit": "modules",
+      "kind": "count",
+      "what": "modules loaded by import of the daemon entry (server dist exports.js)"
+    },
+    "cli.versionModules": {
+      "gate": "x1.00",
+      "value": 687,
+      "unit": "modules",
+      "kind": "count",
+      "what": "modules loaded by `paseo --version` (cli dist)"
+    },
+    "wire.inband.roundTrips": {
+      "gate": "x1.00",
+      "value": 4,
+      "unit": "rtt",
+      "kind": "count",
+      "what": "reconnect + 200-agent snapshot, msg1 in-band: round trips (upgrade counted)"
+    },
+    "wire.inband.upBytes": {
+      "gate": "x1.00",
+      "value": 388,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, client->daemon bytes (frames 3)"
+    },
+    "wire.inband.downBytes": {
+      "gate": "x1.00",
+      "value": 2942,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, daemon->client bytes (frames 3)"
+    },
+    "wire.inband.snapshotBytes": {
+      "gate": "x1.00",
+      "value": 2695,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, the CompactV2+zstd+Noise snapshot frame"
+    },
+    "wire.inband.bad3gMs": {
+      "gate": "x1.00",
+      "value": 1231,
+      "unit": "ms",
+      "kind": "count",
+      "what": "same on bad3g (test/lab/profiles.json): RTTs x rttMs + bytes at link rate, computed"
+    },
+    "wire.carrier.roundTrips": {
+      "gate": "x1.00",
+      "value": 3,
+      "unit": "rtt",
+      "kind": "count",
+      "what": "reconnect + 200-agent snapshot, msg1 in the upgrade: round trips (upgrade counted)"
+    },
+    "wire.carrier.upBytes": {
+      "gate": "x1.00",
+      "value": 253,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, client->daemon bytes (frames 2)"
+    },
+    "wire.carrier.downBytes": {
+      "gate": "x1.00",
+      "value": 2942,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, daemon->client bytes (frames 3)"
+    },
+    "wire.carrier.snapshotBytes": {
+      "gate": "x1.00",
+      "value": 2695,
+      "unit": "B",
+      "kind": "bytes",
+      "what": "same, the CompactV2+zstd+Noise snapshot frame"
+    },
+    "wire.carrier.bad3gMs": {
+      "gate": "x1.00",
+      "value": 931,
+      "unit": "ms",
+      "kind": "count",
+      "what": "same on bad3g (test/lab/profiles.json): RTTs x rttMs + bytes at link rate, computed"
+    },
+    "app.streamRender": {
+      "gate": "report",
+      "value": 0.2383,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "buildAgentStreamRenderModel: 200 streamed heads over a 500-item tail, historyStart 40",
+      "calibration": {
+        "runs": 10,
+        "min": 5.8825,
+        "max": 9.1055,
+        "spreadPct": 51.1,
+        "slowestOverMedianPct": 44.3
+      }
+    },
+    "app.hydrateStream": {
+      "gate": "report",
+      "value": 1.2183,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "hydrateStreamState: 900 events / 60 turns",
+      "calibration": {
+        "runs": 10,
+        "min": 1.1576,
+        "max": 2.073,
+        "spreadPct": 72.9,
+        "slowestOverMedianPct": 65.1
+      }
+    },
+    "app.splitHtmlish": {
+      "gate": "report",
+      "value": 0.1508,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "splitHtmlishMarkdown: 100 plain markdown blocks",
+      "calibration": {
+        "runs": 10,
+        "min": 0.1474,
+        "max": 0.2322,
+        "spreadPct": 56.2,
+        "slowestOverMedianPct": 53.9
+      }
+    },
+    "app.lineDiff": {
+      "gate": "report",
+      "value": 0.3631,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "buildLineDiff: 1,500-line file, 5 edits",
+      "calibration": {
+        "runs": 10,
+        "min": 38.653,
+        "max": 58.223,
+        "spreadPct": 46.4,
+        "slowestOverMedianPct": 38
+      }
+    },
+    "app.wordDiff": {
+      "gate": "report",
+      "value": 0.6842,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "buildLineDiff: one 400-word modified line (word-level diff)",
+      "calibration": {
+        "runs": 10,
+        "min": 5.68,
+        "max": 9.2207,
+        "spreadPct": 59.7,
+        "slowestOverMedianPct": 55.4
+      }
+    },
+    "highlight.code": {
+      "gate": "report",
+      "value": 22.773,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "@getpaseo/highlight highlightCode: 42 KB TypeScript",
+      "calibration": {
+        "runs": 10,
+        "min": 21.79,
+        "max": 32.885,
+        "spreadPct": 47.9,
+        "slowestOverMedianPct": 41.9
+      }
+    },
+    "server.highlightSparseDiff": {
+      "gate": "report",
+      "value": 71.9505,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "highlightDiffFromHunks: 2 hunks 40,000 lines apart",
+      "calibration": {
+        "runs": 10,
+        "min": 68.81,
+        "max": 93.488,
+        "spreadPct": 34.3,
+        "slowestOverMedianPct": 29.9
+      }
+    },
+    "server.timelineTail": {
+      "gate": "report",
+      "value": 0.4,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "InMemoryAgentTimelineStore.fetch tail 40 of 3,000 rows",
+      "calibration": {
+        "runs": 10,
+        "min": 0.3603,
+        "max": 0.5987,
+        "spreadPct": 59.6,
+        "slowestOverMedianPct": 49.7
+      }
+    },
+    "server.projectWideRanges": {
+      "gate": "report",
+      "value": 0.6362,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "projectTimelineRows: 40 rows whose ranges span 20,000 seqs",
+      "calibration": {
+        "runs": 10,
+        "min": 0.5808,
+        "max": 0.9087,
+        "spreadPct": 51.5,
+        "slowestOverMedianPct": 42.8
+      }
+    },
+    "server.searchTimeline": {
+      "gate": "report",
+      "value": 5.84,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "searchTimeline: 600 rows, 200 markdown messages, 1 hit",
+      "calibration": {
+        "runs": 10,
+        "min": 5.2955,
+        "max": 8.757,
+        "spreadPct": 59.3,
+        "slowestOverMedianPct": 49.9
+      }
+    },
+    "server.versionedReadAfter": {
+      "gate": "report",
+      "value": 0.08,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "VersionedCollection.readAfter: 2,000 entries, 3 changed",
+      "calibration": {
+        "runs": 10,
+        "min": 0.0777,
+        "max": 0.1122,
+        "spreadPct": 43.1,
+        "slowestOverMedianPct": 40.3
+      }
+    },
+    "server.sendQueue": {
+      "gate": "report",
+      "value": 1.1573,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "PrioritySendQueue: 3,000 frames queued then drained",
+      "calibration": {
+        "runs": 10,
+        "min": 1.0613,
+        "max": 1.7127,
+        "spreadPct": 56.3,
+        "slowestOverMedianPct": 48
+      }
+    },
+    "protocol.validateOutbound": {
+      "gate": "report",
+      "value": 0.7207,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "validateWSOutboundMessage (daemon, Zod): 200-agent fetch_agents_response",
+      "calibration": {
+        "runs": 10,
+        "min": 0.664,
+        "max": 1.1692,
+        "spreadPct": 70.1,
+        "slowestOverMedianPct": 62.2
+      }
+    },
+    "daemon.bootImport": {
+      "gate": "report",
+      "value": 935.9505,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "fresh node: import the daemon entry (CPU ms, fastest of 7)",
+      "calibration": {
+        "runs": 10,
+        "min": 842.129,
+        "max": 1328.22,
+        "spreadPct": 51.9,
+        "slowestOverMedianPct": 41.9
+      }
+    },
+    "cli.version": {
+      "gate": "report",
+      "value": 580.2105,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "fresh node: `paseo --version` (CPU ms, fastest of 7)",
+      "calibration": {
+        "runs": 10,
+        "min": 509.073,
+        "max": 788.258,
+        "spreadPct": 48.1,
+        "slowestOverMedianPct": 35.9
+      }
+    },
+    "highlight.coldImport": {
+      "gate": "report",
+      "value": 122.498,
+      "unit": "ms",
+      "kind": "timing",
+      "what": "fresh node: import @getpaseo/highlight (CPU ms, fastest of 7)",
+      "calibration": {
+        "runs": 10,
+        "min": 111.941,
+        "max": 167.187,
+        "spreadPct": 42.5,
+        "slowestOverMedianPct": 28.6
+      }
+    }
+  }
+}

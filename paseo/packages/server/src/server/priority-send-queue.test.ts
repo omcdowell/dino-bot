@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   BATCH_MAX_BYTES,
   CONSTRAINED_BATCH_BYTES,
+  DEFAULT_MAX_QUEUED_BYTES,
   CONSTRAINED_QUIET_MS,
   PrioritySendQueue,
   STARVATION_MS,
@@ -302,5 +303,83 @@ describe("PrioritySendQueue", () => {
       h.runTimers();
       expect(h.messages()).toEqual(["token", "other", "history"]);
     });
+  });
+
+  describe("stalled client cap", () => {
+    function stalled(maxQueuedBytes: number) {
+      const frames: string[] = [];
+      let overflows = 0;
+      let pending = 1e9;
+      const queue = new PrioritySendQueue({
+        pendingBytes: () => pending,
+        send: (payload) => frames.push(payload),
+        now: () => 0,
+        schedule: () => 0,
+        cancel: () => {},
+        maxQueuedBytes,
+        onOverflow: () => (overflows += 1),
+      });
+      return {
+        queue,
+        frames,
+        overflows: () => overflows,
+        drain: () => ((pending = 0), queue.drain()),
+      };
+    }
+
+    it("closes the queue once and reports it when a stalled socket lets the backlog pass the cap", () => {
+      const s = stalled(10_000);
+      const one = msg("m", 900);
+      for (let i = 0; i < 10; i += 1) s.queue.enqueue(one, 4, "agent:a");
+      s.queue.drain();
+      expect(s.frames).toEqual([]);
+      expect(s.queue.bytesQueued).toBe(10 * Buffer.byteLength(one));
+      expect(s.overflows()).toBe(0);
+      s.queue.enqueue(one, 4, "agent:a");
+      expect(s.overflows()).toBe(1);
+      expect(s.queue.isClosed).toBe(true);
+      expect(s.queue.queuedMessages).toBe(0);
+      expect(s.queue.bytesQueued).toBe(0);
+      s.queue.enqueue(one, 0);
+      s.drain();
+      expect(s.frames).toEqual([]);
+      expect(s.overflows()).toBe(1);
+    });
+
+    it("counts only what is still queued: sending frees the budget", () => {
+      const s = stalled(10_000);
+      const one = msg("m", 900);
+      for (let round = 0; round < 50; round += 1) {
+        for (let i = 0; i < 9; i += 1) s.queue.enqueue(one, 3, null);
+        s.drain();
+        expect(s.queue.bytesQueued).toBe(0);
+      }
+      expect(s.overflows()).toBe(0);
+      expect(s.frames.length).toBeGreaterThan(0);
+    });
+
+    it("lets one message bigger than the cap through an empty queue", () => {
+      const s = stalled(1_000);
+      s.queue.enqueue(msg("big", 5_000), 2);
+      expect(s.overflows()).toBe(0);
+      s.drain();
+      expect(s.frames).toHaveLength(1);
+      expect(DEFAULT_MAX_QUEUED_BYTES).toBe(32 * 1024 * 1024);
+    });
+  });
+
+  it("keeps order through long lanes, partial batches and domain moves", () => {
+    const h = harness();
+    h.setPending(1e9);
+    for (let i = 0; i < 6_000; i += 1)
+      h.queue.enqueue(msg(`m${i}`, 40), 5, i % 3 === 0 ? "agent:x" : null);
+    h.queue.promote("agent:x", 2);
+    h.setPending(0);
+    h.queue.drain();
+    const ids = h.messages();
+    const promoted = Array.from({ length: 2_000 }, (_, k) => `m${k * 3}`);
+    const rest = Array.from({ length: 6_000 }, (_, i) => `m${i}`).filter((_, i) => i % 3 !== 0);
+    expect(ids).toEqual([...promoted, ...rest]);
+    expect(h.queue.queuedMessages).toBe(0);
   });
 });

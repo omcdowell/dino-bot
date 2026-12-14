@@ -2,9 +2,11 @@ import { describe, expect, test } from "vitest";
 
 import type { AgentTimelineRow } from "./agent-manager.js";
 import {
+  mergeSeqRanges,
   projectTimelineRows,
   selectProjectedTimelinePage,
   selectTimelineWindowByProjectedLimit,
+  type TimelineSeqRange,
 } from "./timeline-projection.js";
 
 describe("projectTimelineRows", () => {
@@ -776,5 +778,44 @@ describe("selectProjectedTimelinePage", () => {
 
     expect(page.entries.some((entry) => entry.item.type === "tool_call")).toBe(true);
     expect(page.endSeq).toBe(501);
+  });
+});
+
+describe("mergeSeqRanges", () => {
+  // The per-seq merge it replaced, kept as the reference.
+  function perSeqMerge(existing: TimelineSeqRange[], incoming: TimelineSeqRange[]) {
+    let merged = [...existing];
+    for (const range of incoming) {
+      for (let seq = range.startSeq; seq <= range.endSeq; seq += 1) {
+        const last = merged[merged.length - 1];
+        if (!last) merged = [{ startSeq: seq, endSeq: seq }];
+        else if (seq <= last.endSeq + 1)
+          merged = [...merged.slice(0, -1), { ...last, endSeq: Math.max(last.endSeq, seq) }];
+        else merged = [...merged, { startSeq: seq, endSeq: seq }];
+      }
+    }
+    return merged;
+  }
+
+  test("matches the per-seq merge on ordered, overlapping, backward and empty ranges", () => {
+    let state = 7;
+    const next = (n: number) => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      return Math.floor((state / 2147483648) * n);
+    };
+    const ranges = (count: number) =>
+      Array.from({ length: count }, () => {
+        const startSeq = next(60);
+        return { startSeq, endSeq: startSeq + next(8) - 1 };
+      });
+    for (let i = 0; i < 2000; i++) {
+      const existing = ranges(next(4));
+      const incoming = ranges(next(5));
+      expect(mergeSeqRanges(existing, incoming)).toEqual(perSeqMerge(existing, incoming));
+    }
+    expect(mergeSeqRanges([], [])).toEqual([]);
+    expect(mergeSeqRanges([{ startSeq: 1, endSeq: 3 }], [{ startSeq: 5, endSeq: 4 }])).toEqual([
+      { startSeq: 1, endSeq: 3 },
+    ]);
   });
 });

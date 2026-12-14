@@ -53,6 +53,7 @@ the same change. A measurement that is missing counts as a failure. Sizes are de
 | J12 | release | link drop mid-upload: the retry resumes from the daemon's offset, file intact |
 | J13 | release | 10 s blackout mid-stream, network back: time until a new send is accepted |
 | J14 | release | short drop with a send queued in it: the send lands without the verify stall |
+| J15 | release | 4 agents streaming beside the open chat: its word lateness (p50/p90), every reply whole |
 
 Rollback runs: `LAB_SRV_ENV=K=V,K2=V2` adds daemon env; `LAB_CLIENT_CFG='{"uploadAcks":false}'`
 merges into the client's `DaemonClient` config.

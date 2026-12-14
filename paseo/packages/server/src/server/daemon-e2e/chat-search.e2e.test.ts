@@ -157,3 +157,50 @@ test("a newer search on the connection cancels the older one", async () => {
     ["chat-archived", "We agreed the marmalade budget stays at two jars."],
   ]);
 }, 30_000);
+
+test("searches one chat's history as rendered, paging past 200 hits", async () => {
+  const manager = ctx.daemon.daemon.agentManager;
+  const agent = await ctx.client.createAgent({ provider: "codex", cwd: root, title: "Search" });
+  const expected: Array<{ role: "user" | "assistant"; count: number }> = [];
+  for (let index = 0; index < 600; index += 1) {
+    if (index % 10 === 0) {
+      await manager.appendTimelineItem(agent.id, {
+        type: "user_message",
+        text: `is the zebra crossing ${index} near? Zebra crossing!`,
+      });
+      expected.push({ role: "user", count: 2 });
+    }
+    const kind = index % 3;
+    // Rendered: "The zebra crossing" (a match), a link whose target is not shown, and no match.
+    const text = [
+      `The **zeb**ra crossing ${index}.`,
+      `See [the docs](https://example.com/zebra-crossing) ${index}.`,
+      `Nothing about it ${index}.`,
+    ][kind]!;
+    await manager.appendTimelineItem(agent.id, {
+      type: "assistant_message",
+      text,
+      messageId: `m${index}`,
+    });
+    if (kind === 0) expected.push({ role: "assistant", count: 1 });
+  }
+  const found: Array<{ role: string; count: number; seq: number }> = [];
+  let cursor: number | undefined;
+  let pages = 0;
+  for (;;) {
+    const page = await ctx.client.searchAgentTimeline({
+      agentId: agent.id,
+      query: "zebra crossing",
+      cursor,
+    });
+    pages += 1;
+    found.push(...page.locations);
+    if (page.nextCursor === null) break;
+    cursor = page.nextCursor;
+  }
+  expect(pages).toBe(2);
+  expect(found.map(({ role, count }) => ({ role, count }))).toEqual(expected);
+  const seqs = found.map((location) => location.seq);
+  expect(seqs).toEqual([...seqs].sort((a, b) => a - b));
+  expect(new Set(seqs).size).toBe(seqs.length);
+}, 60_000);

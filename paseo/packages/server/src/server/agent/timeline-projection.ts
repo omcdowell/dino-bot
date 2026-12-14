@@ -44,34 +44,23 @@ export interface ProjectedTimelinePageSelection {
   hasNewer: boolean;
 }
 
-function appendSeqToRanges(ranges: TimelineSeqRange[], seq: number): TimelineSeqRange[] {
-  if (ranges.length === 0) {
-    return [{ startSeq: seq, endSeq: seq }];
-  }
-
-  const next = [...ranges];
-  const last = next[next.length - 1];
-  if (!last) {
-    return [{ startSeq: seq, endSeq: seq }];
-  }
-
-  if (seq <= last.endSeq + 1) {
-    next[next.length - 1] = { ...last, endSeq: Math.max(last.endSeq, seq) };
-    return next;
-  }
-
-  next.push({ startSeq: seq, endSeq: seq });
-  return next;
-}
-
-function mergeSeqRanges(
+/**
+ * Appends `incoming` to `existing` range by range. A range that starts at or before the end of the
+ * last range (+1) extends it; any other starts a new range. Same result as appending each seq one
+ * by one, in O(ranges) instead of O(seqs).
+ */
+export function mergeSeqRanges(
   existing: TimelineSeqRange[],
   incoming: TimelineSeqRange[],
 ): TimelineSeqRange[] {
-  let merged = [...existing];
+  const merged = [...existing];
   for (const range of incoming) {
-    for (let seq = range.startSeq; seq <= range.endSeq; seq += 1) {
-      merged = appendSeqToRanges(merged, seq);
+    if (range.startSeq > range.endSeq) continue;
+    const last = merged[merged.length - 1];
+    if (last && range.startSeq <= last.endSeq + 1) {
+      merged[merged.length - 1] = { ...last, endSeq: Math.max(last.endSeq, range.endSeq) };
+    } else {
+      merged.push({ startSeq: range.startSeq, endSeq: range.endSeq });
     }
   }
   return merged;
@@ -327,6 +316,27 @@ export class TimelineProjection {
     return this.rows.map((row) => ({ ...row }));
   }
 
+  get rowCount(): number {
+    return this.rows.length;
+  }
+
+  /**
+   * The tail page straight from the retained rows: the last `limit` (0 = all), widened back to
+   * every earlier row with a source update inside the page. Same rows as
+   * selectProjectedEntriesTail over a re-projection, without copying or re-projecting the history.
+   */
+  selectTail(limit: number): { rows: ProjectedTimelineRow[]; hasOlder: boolean } {
+    const rows = this.rows;
+    if (rows.length === 0) return { rows: [], hasOlder: false };
+    let start = limit === 0 ? 0 : Math.max(0, rows.length - limit);
+    for (let i = start - 1; i >= 0; i--) {
+      if (rows[i].seqEnd >= rows[start].seqStart) start = i;
+    }
+    const selected: ProjectedTimelineRow[] = [];
+    for (let i = start; i < rows.length; i++) selected.push({ ...rows[i] });
+    return { rows: selected, hasOlder: start > 0 };
+  }
+
   /** PS2 bodies: a tool/plugin row by its identity (callId), through the identity index. */
   findByIdentity(identity: string): ProjectedTimelineRow | null {
     const index = this.identities.get(identity);
@@ -343,7 +353,8 @@ export class TimelineProjection {
       const ranges = row.sourceSeqRanges.length
         ? row.sourceSeqRanges
         : [{ startSeq: row.seqStart, endSeq: row.seqEnd }];
-      if (ranges.some((range) => range.startSeq <= to && range.endSeq >= from)) out.push({ ...row });
+      if (ranges.some((range) => range.startSeq <= to && range.endSeq >= from))
+        out.push({ ...row });
     }
     return out;
   }

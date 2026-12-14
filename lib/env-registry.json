@@ -1088,6 +1088,12 @@
     "PATHEXT": {
       "kind": "external"
     },
+    "PERF_ONLY": {
+      "kind": "dev"
+    },
+    "PERF_OUT": {
+      "kind": "dev"
+    },
     "PI_CODING_AGENT_DIR": {
       "kind": "internal",
       "note": "pi's folder; set from engines.pi.dir."

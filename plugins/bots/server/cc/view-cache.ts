@@ -17,7 +17,7 @@
  */
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { appendFileSync, chmodSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { type ClientRequest, createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
 import { join } from "node:path";
 import { viewBlocks } from "pi-optchat/api";
@@ -163,6 +163,8 @@ export interface ViewCacheOptions {
   stateDir: string;
   /** A port to try first when none is kept (tests: 0, any). */
   port?: number;
+  /** Bodies over this many bytes go up unchanged as they come, not held (default 64 MB; tests: small). */
+  maxBody?: number;
   warn?: (line: string) => void;
 }
 
@@ -269,26 +271,12 @@ export class ViewCacheShim {
     const rest = (req.url ?? "/").slice(`/vc/${m[1]}/${m[2]}`.length) || "/";
     const target = new URL(upstream + rest);
     const isMessages = req.method === "POST" && /\/v1\/messages(\?|$)/.test(target.pathname + (target.search ? "?" : ""));
-    const chunks: Buffer[] = [];
-    let size = 0;
-    let tooBig = false;
-    req.on("data", (c: Buffer) => {
-      size += c.length;
-      if (size > MAX_BODY) tooBig = true;
-      chunks.push(c);
-    });
-    req.on("error", () => res.destroy());
-    req.on("end", () => {
-      let body: Buffer = Buffer.concat(chunks);
-      if (isMessages && !tooBig) {
-        const out = rewriteBody(body, req.headers);
-        body = out.body;
-        this.log(out.result.marked ? { marked: true, whole: out.result.whole, marks: out.result.marks, dropped: out.result.dropped } : { marked: false, why: out.result.why });
-      }
+    const limit = this.opts.maxBody ?? MAX_BODY;
+    const open = (contentLength: string | undefined): ClientRequest => {
       const headers: Rec = {};
       for (const [k, v] of Object.entries(req.headers)) if (!HOP.has(k.toLowerCase()) && v !== undefined) headers[k] = v;
       headers.host = target.host;
-      headers["content-length"] = String(body.length);
+      if (contentLength !== undefined) headers["content-length"] = contentLength;
       const send = target.protocol === "https:" ? httpsRequest : httpRequest;
       const up = send(target.href, { method: req.method, headers: headers as Record<string, string> }, (ur) => {
         const back: Rec = {};
@@ -301,7 +289,39 @@ export class ViewCacheShim {
       res.on("close", () => {
         if (!res.writableFinished) up.destroy();
       });
-      up.end(body);
+      return up;
+    };
+    let chunks: Buffer[] = [];
+    let size = 0;
+    // Set once the body is over the limit: the rest streams up as it comes, unchanged and not held.
+    let streaming: ClientRequest | null = null;
+    req.on("data", (c: Buffer) => {
+      if (streaming) {
+        if (!streaming.write(c)) {
+          req.pause();
+          streaming.once("drain", () => req.resume());
+        }
+        return;
+      }
+      size += c.length;
+      chunks.push(c);
+      if (size <= limit) return;
+      if (isMessages) this.log({ marked: false, why: `body over ${limit} bytes` });
+      streaming = open(req.headers["content-length"]);
+      for (const held of chunks) streaming.write(held);
+      chunks = [];
+    });
+    req.on("error", () => res.destroy());
+    req.on("end", () => {
+      if (streaming) return void streaming.end();
+      let body: Buffer = Buffer.concat(chunks);
+      chunks = [];
+      if (isMessages) {
+        const out = rewriteBody(body, req.headers);
+        body = out.body;
+        this.log(out.result.marked ? { marked: true, whole: out.result.whole, marks: out.result.marks, dropped: out.result.dropped } : { marked: false, why: out.result.why });
+      }
+      open(String(body.length)).end(body);
     });
   }
 

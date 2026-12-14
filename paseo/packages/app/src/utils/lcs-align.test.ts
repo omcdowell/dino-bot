@@ -1,168 +1,26 @@
 import { readFileSync } from "node:fs";
-import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { ALIGN_ADD, ALIGN_MATCH, ALIGN_REMOVE, alignSequences, type AlignOp } from "./lcs-align";
-import { buildLineDiff, type DiffLine, type DiffSegment } from "./tool-call-parsers";
+import {
+  diffCases,
+  digest,
+  EVERYTHING,
+  GOLDEN,
+  MINIFIED,
+  readRealFiles,
+  REAL_FILE_NAMES,
+  rng,
+  sha256,
+  SMALL_EDITS,
+  type DiffDigest,
+} from "./lcs-align.cases";
+import { legacyBuildLineDiff } from "./lcs-align.legacy";
+import { buildLineDiff } from "./tool-call-parsers";
 
-// ---------------------------------------------------------------------------------------------
-// The previous implementation, verbatim apart from names: the O(M×N) table walk. The new diff
-// must give exactly the same lines and word segments.
-function legacySplitIntoLines(text: string): string[] {
-  if (!text) {
-    return [];
-  }
-  return text.replace(/\r\n/g, "\n").split("\n");
-}
-
-function legacySplitIntoWords(text: string): string[] {
-  const result: string[] = [];
-  let current = "";
-  let inWord = false;
-  for (const char of text) {
-    const isWordChar = /\w/.test(char);
-    if (isWordChar) {
-      if (!inWord && current) {
-        result.push(current);
-        current = "";
-      }
-      inWord = true;
-      current += char;
-    } else {
-      if (inWord && current) {
-        result.push(current);
-        current = "";
-      }
-      inWord = false;
-      current += char;
-    }
-  }
-  if (current) {
-    result.push(current);
-  }
-  return result;
-}
-
-function legacyWordLevelDiff(
-  oldLine: string,
-  newLine: string,
-): { oldSegments: DiffSegment[]; newSegments: DiffSegment[] } {
-  const oldWords = legacySplitIntoWords(oldLine);
-  const newWords = legacySplitIntoWords(newLine);
-  const m = oldWords.length;
-  const n = newWords.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      if (oldWords[i] === newWords[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-  const oldInLCS = new Set<number>();
-  const newInLCS = new Set<number>();
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (oldWords[i] === newWords[j]) {
-      oldInLCS.add(i);
-      newInLCS.add(j);
-      i += 1;
-      j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      i += 1;
-    } else {
-      j += 1;
-    }
-  }
-  const buildSegments = (words: string[], inLCS: Set<number>): DiffSegment[] => {
-    if (words.length === 0) return [];
-    const segments: DiffSegment[] = [];
-    let currentText = "";
-    let currentChanged: boolean | null = null;
-    for (let idx = 0; idx < words.length; idx++) {
-      const word = words[idx];
-      const changed = !inLCS.has(idx);
-      if (currentChanged === null) {
-        currentText = word;
-        currentChanged = changed;
-      } else if (changed === currentChanged) {
-        currentText += word;
-      } else {
-        segments.push({ text: currentText, changed: currentChanged });
-        currentText = word;
-        currentChanged = changed;
-      }
-    }
-    if (currentText) {
-      segments.push({ text: currentText, changed: currentChanged ?? false });
-    }
-    return segments;
-  };
-  return {
-    oldSegments: buildSegments(oldWords, oldInLCS),
-    newSegments: buildSegments(newWords, newInLCS),
-  };
-}
-
-function legacyBuildLineDiff(originalText: string, updatedText: string): DiffLine[] {
-  const originalLines = legacySplitIntoLines(originalText);
-  const updatedLines = legacySplitIntoLines(updatedText);
-  if (originalLines.length === 0 && updatedLines.length === 0) {
-    return [];
-  }
-  const m = originalLines.length;
-  const n = updatedLines.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      if (originalLines[i] === updatedLines[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-  const diff: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < m && j < n) {
-    if (originalLines[i] === updatedLines[j]) {
-      diff.push({ type: "context", content: ` ${originalLines[i]}` });
-      i += 1;
-      j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
-      diff.push({ type: "remove", content: `-${originalLines[i]}` });
-      i += 1;
-    } else {
-      diff.push({ type: "add", content: `+${updatedLines[j]}` });
-      j += 1;
-    }
-  }
-  while (i < m) {
-    diff.push({ type: "remove", content: `-${originalLines[i]}` });
-    i += 1;
-  }
-  while (j < n) {
-    diff.push({ type: "add", content: `+${updatedLines[j]}` });
-    j += 1;
-  }
-  for (let idx = 0; idx < diff.length - 1; idx++) {
-    const curr = diff[idx];
-    const next = diff[idx + 1];
-    if (curr.type === "remove" && next.type === "add") {
-      const { oldSegments, newSegments } = legacyWordLevelDiff(
-        curr.content.slice(1),
-        next.content.slice(1),
-      );
-      curr.segments = oldSegments;
-      next.segments = newSegments;
-    }
-  }
-  return diff;
-}
-
+// The previous alignment, verbatim apart from names: the O(M×N) table walk, kept here for the
+// short-sequence tie tests below. The previous buildLineDiff is in lcs-align.legacy.ts; on the large
+// inputs it is compared through golden digests (lcs-align.golden.mjs), so no test here walks a big
+// table (that made "small edits in large real files" cross vitest's 5 s timeout on a loaded machine).
 function legacyAlign<T>(a: readonly T[], b: readonly T[]): AlignOp[] {
   const m = a.length;
   const n = b.length;
@@ -200,46 +58,6 @@ function legacyAlign<T>(a: readonly T[], b: readonly T[]): AlignOp[] {
 }
 // ---------------------------------------------------------------------------------------------
 
-// Deterministic PRNG (mulberry32) so a failure always reproduces.
-function rng(seed: number): () => number {
-  let t = seed >>> 0;
-  return () => {
-    t = (t + 0x6d2b79f5) >>> 0;
-    let r = Math.imul(t ^ (t >>> 15), 1 | t);
-    r = (r + Math.imul(r ^ (r >>> 7), 61 | r)) ^ r;
-    return ((r ^ (r >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-// Real source files from this app as the "file being edited".
-const SRC = path.resolve(__dirname, "..");
-const REAL_FILES = [
-  "utils/tool-call-parsers.ts",
-  "components/tool-call-details.tsx",
-  "composer/index.tsx",
-  "styles/theme.ts",
-].map((file) => readFileSync(path.join(SRC, file), "utf8"));
-
-function editLines(text: string, random: () => number, edits: number): string {
-  const lines = text.split("\n");
-  for (let e = 0; e < edits; e += 1) {
-    const at = Math.floor(random() * lines.length);
-    const kind = Math.floor(random() * 6);
-    if (kind === 0) lines[at] = `${lines[at]} // changed ${e}`;
-    else if (kind === 1) lines.splice(at, 1);
-    else if (kind === 2) lines.splice(at, 0, `const inserted${e} = ${e};`);
-    else if (kind === 3)
-      lines.splice(at, 0, "", "}"); // common lines: many equal-length choices
-    else if (kind === 4) lines[at] = lines[at].replace(/\w+/, "renamed");
-    else {
-      // move a small block
-      const block = lines.splice(at, 3);
-      lines.splice(Math.floor(random() * lines.length), 0, ...block);
-    }
-  }
-  return lines.join("\n");
-}
-
 function expectSameDiff(before: string, after: string): void {
   expect(buildLineDiff(before, after)).toEqual(legacyBuildLineDiff(before, after));
 }
@@ -258,37 +76,55 @@ describe("buildLineDiff matches the old table walk exactly", () => {
     }
   });
 
-  it("small edits in large real files", () => {
-    const random = rng(1);
-    for (const file of REAL_FILES) {
-      for (const edits of [1, 3, 5, 12, 40]) {
-        expectSameDiff(file, editLines(file, random, edits));
-      }
-    }
+  // The old walk's output on large inputs, computed once (__fixtures__/lcs-align/golden.json).
+  const golden = JSON.parse(readFileSync(GOLDEN, "utf8")) as {
+    fixtures: Record<string, string>;
+    cases: Record<string, DiffDigest>;
+  };
+  const realFiles = readRealFiles();
+  const cases = diffCases(realFiles);
+
+  it("golden.json was made from these fixtures and covers every case", () => {
+    // If this fails, the cases or fixtures changed: run `node src/utils/lcs-align.golden.mjs`.
+    expect(golden.fixtures).toEqual(
+      Object.fromEntries(REAL_FILE_NAMES.map((name, i) => [name, sha256(realFiles[i])])),
+    );
+    expect(Object.keys(golden.cases)).toEqual(cases.map((c) => c.name));
   });
 
-  it("one long minified line with small changes (word diff)", () => {
-    const random = rng(2);
-    const minified = REAL_FILES[0].replace(/\s+/g, " ");
-    for (let round = 0; round < 6; round += 1) {
-      const words = minified.split(" ");
-      for (let e = 0; e < 1 + round * 3; e += 1) {
-        const at = Math.floor(random() * words.length);
-        words[at] = random() < 0.5 ? "x" : `${words[at]}_${e}`;
+  for (const group of [SMALL_EDITS, MINIFIED, EVERYTHING]) {
+    it(group, () => {
+      const inGroup = cases.filter((c) => c.group === group);
+      expect(inGroup.length).toBeGreaterThan(0);
+      for (const c of inGroup) {
+        expect({ name: c.name, ...digest(buildLineDiff(c.before, c.after)) }).toEqual({
+          name: c.name,
+          ...golden.cases[c.name],
+        });
       }
-      expectSameDiff(minified, words.join(" "));
-    }
-  });
-
-  it("everything changed", () => {
-    const file = REAL_FILES[1];
-    expectSameDiff(file, file.toUpperCase());
-    expectSameDiff(file, file.split("\n").toReversed().join("\n"));
-    expectSameDiff(REAL_FILES[0], REAL_FILES[1]);
-  });
+    });
+  }
 });
 
 describe("alignSequences equals the table walk on every tie", () => {
+  // Ops are 0/1/2, so joined strings compare exactly. One expect per test instead of three per
+  // pair: ~57k deep-equal calls took 1-4 s on a loaded machine; the comparisons themselves are cheap.
+  function checkAlign(a: string[], b: string[], mismatches: string[]): void {
+    const expected = legacyAlign(a, b).join("");
+    for (const [path, budget] of [
+      ["default", undefined],
+      ["table", 0],
+      ["Myers", Infinity],
+    ] as const) {
+      const got = alignSequences(a, b, budget).join("");
+      if (got !== expected && mismatches.length < 10) {
+        mismatches.push(
+          `${path}: [${a.join("")}] -> [${b.join("")}]: got ${got}, table walk ${expected}`,
+        );
+      }
+    }
+  }
+
   it("all pairs of short sequences over two letters", () => {
     const sequences: string[][] = [[]];
     for (let length = 1; length <= 6; length += 1) {
@@ -297,20 +133,20 @@ describe("alignSequences equals the table walk on every tie", () => {
       }
     }
     let checked = 0;
+    const mismatches: string[] = [];
     for (const a of sequences) {
       for (const b of sequences) {
-        const expected = legacyAlign(a, b);
-        expect(alignSequences(a, b)).toEqual(expected);
-        expect(alignSequences(a, b, 0)).toEqual(expected); // table path
-        expect(alignSequences(a, b, Infinity)).toEqual(expected); // Myers path
+        checkAlign(a, b, mismatches);
         checked += 1;
       }
     }
     expect(checked).toBe(127 * 127);
+    expect(mismatches).toEqual([]);
   });
 
   it("random sequences over small alphabets (many equal-length alignments)", () => {
     const random = rng(3);
+    const mismatches: string[] = [];
     for (let round = 0; round < 3000; round += 1) {
       const alphabet = 2 + Math.floor(random() * 4);
       const gen = () =>
@@ -319,11 +155,9 @@ describe("alignSequences equals the table walk on every tie", () => {
         );
       const a = gen();
       const b = random() < 0.5 ? gen() : a.map((c) => (random() < 0.15 ? "z" : c));
-      const expected = legacyAlign(a, b);
-      expect(alignSequences(a, b, Infinity)).toEqual(expected);
-      expect(alignSequences(a, b, 0)).toEqual(expected);
-      expect(alignSequences(a, b)).toEqual(expected);
+      checkAlign(a, b, mismatches);
     }
+    expect(mismatches).toEqual([]);
   });
 });
 

@@ -1,5 +1,10 @@
 import { expect, it } from "vitest";
-import { chatHistoryKey, searchChats, type ChatSearchCandidate, type SearchableMessage } from "./chats.js";
+import {
+  chatHistoryKey,
+  searchChats,
+  type ChatSearchCandidate,
+  type SearchableMessage,
+} from "./chats.js";
 
 function chat(
   id: string,
@@ -248,6 +253,24 @@ it("finds a phrase that Markdown syntax splits in the raw text", async () => {
     readMessages,
   });
   expect(result.hits.map((hit) => hit.snippet)).toEqual(["a lean codebase"]);
+});
+
+it("finds a word that Markdown syntax splits inside it", async () => {
+  // "zebra" is not in the raw text, but the reader sees it: a raw-text filter must not skip these.
+  const chats = [
+    chat("inside", {
+      messages: [{ role: "assistant", text: "the **zeb**ra crossing" }],
+    }),
+  ];
+  const { readMessages } = reader(chats);
+  const result = await searchChats({
+    candidates: chats,
+    query: "zebra crossing",
+    nameLabel: "bot",
+    includeArchived: true,
+    readMessages,
+  });
+  expect(result.hits.map((hit) => hit.snippet)).toEqual(["the zebra crossing"]);
 });
 
 it("keys a shared history by its session, whichever provider replays it", () => {

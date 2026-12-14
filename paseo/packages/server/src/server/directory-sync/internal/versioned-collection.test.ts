@@ -74,4 +74,55 @@ describe("VersionedCollection", () => {
       removals: [],
     });
   });
+
+  test("reads every entity's latest change in seq order after random updates and removals", () => {
+    let state = 11;
+    const next = (n: number) => {
+      state = (state * 1103515245 + 12345) % 2147483648;
+      return Math.floor((state / 2147483648) * n);
+    };
+    const collection = new VersionedCollection<{ id: string; v: number }>({
+      getId: (value) => value.id,
+      maxTombstones: 40,
+    });
+    const latest = new Map<string, { seq: number; value: { id: string; v: number } }>();
+    const removed = new Map<string, number>();
+    for (let step = 0; step < 3000; step++) {
+      const id = `w${next(60)}`;
+      if (next(4) === 0) {
+        const change = collection.remove(id);
+        if (change) {
+          latest.delete(id);
+          removed.set(id, change.seq);
+        }
+      } else {
+        const change = collection.replace({ id, v: next(3) });
+        if (change) {
+          latest.set(id, { seq: change.seq, value: change.value });
+          removed.delete(id);
+        }
+      }
+      if (step % 50 !== 0) continue;
+      const snapshot = collection.readSnapshot();
+      expect(snapshot.values).toEqual(
+        [...latest.values()].sort((left, right) => left.seq - right.seq),
+      );
+      for (const after of [
+        0,
+        collection.headSeq - 30,
+        collection.headSeq - 3,
+        collection.headSeq,
+      ]) {
+        const read = collection.readAfter(after);
+        if (read.mode === "snapshot") continue;
+        expect(read.values).toEqual(snapshot.values.filter((entry) => entry.seq > after));
+        expect(read.removals).toEqual(
+          [...removed]
+            .map(([removedId, seq]) => ({ id: removedId, seq }))
+            .filter((entry) => entry.seq > after)
+            .sort((left, right) => left.seq - right.seq),
+        );
+      }
+    }
+  });
 });

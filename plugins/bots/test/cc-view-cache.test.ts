@@ -3,6 +3,7 @@
 // unchanged; the shim passes streams and errors through.
 import { strict as assert } from "node:assert";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
 import { createServer, type Server } from "node:http";
 import { gzipSync } from "node:zlib";
 import { join } from "node:path";
@@ -194,6 +195,14 @@ describe("the shim", () => {
   const seen: Array<{ url: string; body: string; headers: Record<string, unknown> }> = [];
   let upstream: Server;
   let upUrl = "";
+  // The upstream answers (and records) only its own random path: anything else on the host that finds the
+  // reused loopback port gets 404 and is not in `seen`. Requests are looked up by URL, not arrival order.
+  const team = `/team-${randomBytes(8).toString("hex")}`;
+  const one = (url: string) => {
+    const hits = seen.filter((s) => s.url === `${team}${url}`);
+    assert.equal(hits.length, 1, `one upstream request for ${url}`);
+    return hits[0]!;
+  };
   const shims: ViewCacheShim[] = [];
   after(() => {
     upstream?.close();
@@ -204,6 +213,10 @@ describe("the shim", () => {
       let body = "";
       req.on("data", (c) => (body += c));
       req.on("end", () => {
+        if (!req.url?.startsWith(`${team}/`)) {
+          res.writeHead(404);
+          return res.end();
+        }
         seen.push({ url: req.url ?? "", body, headers: req.headers });
         if (req.url?.includes("/fail")) {
           res.writeHead(529, { "content-type": "application/json" });
@@ -215,7 +228,7 @@ describe("the shim", () => {
       });
     });
     await new Promise<void>((r) => upstream.listen(0, "127.0.0.1", () => r()));
-    upUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}/team`;
+    upUrl = `http://127.0.0.1:${(upstream.address() as { port: number }).port}${team}`;
   };
   const shimAt = (dir: string) => {
     const s = new ViewCacheShim({ stateDir: dir });
@@ -235,8 +248,7 @@ describe("the shim", () => {
     });
     assert.equal(res.status, 200);
     assert.equal(await res.text(), "event: message_start\ndata: {}\n\nevent: message_stop\ndata: {}\n\n");
-    const got = seen.at(-1)!;
-    assert.equal(got.url, "/team/v1/messages?beta=true");
+    const got = one("/v1/messages?beta=true");
     assert.equal(got.headers.authorization, "Bearer proxy");
     assert.equal(got.headers["anthropic-beta"], "x");
     const sent = JSON.parse(got.body) as Payload;
@@ -248,10 +260,10 @@ describe("the shim", () => {
     const base = (await shim.route(upUrl))!;
     const body = JSON.stringify(ccTurn(view(9)));
     await fetch(`${base}/v1/messages/count_tokens`, { method: "POST", headers: { "content-type": "application/json" }, body });
-    assert.equal(seen.at(-1)!.body, body);
+    assert.equal(one("/v1/messages/count_tokens").body, body);
     const res = await fetch(`${base}/fail/v1/messages`, { method: "POST", body: "{" });
     assert.equal(res.status, 529);
-    assert.equal(seen.at(-1)!.body, "{");
+    assert.equal(one("/fail/v1/messages").body, "{");
     assert.match(await res.text(), /overloaded_error/);
   });
   it("refuses a route it did not hand out, and says 502 when the proxy is down", async () => {
@@ -263,6 +275,33 @@ describe("the shim", () => {
     const res = await fetch(`${down}/v1/messages`, { method: "POST", body: "{}" });
     assert.equal(res.status, 502);
     assert.equal(((await res.json()) as { type: string }).type, "error");
+  });
+  it("streams a body over its limit up unchanged instead of holding it, and logs why it is not marked", async () => {
+    const dir = join(TMP, "s5");
+    const shim = new ViewCacheShim({ stateDir: dir, maxBody: 4096 });
+    shims.push(shim);
+    const base = (await shim.route(upUrl))!;
+    const body = JSON.stringify(ccTurn(view(9) + "x".repeat(300_000)));
+    const res = await fetch(`${base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json" }, body });
+    assert.equal(res.status, 200);
+    await res.text();
+    assert.equal(seen.at(-1)!.body, body);
+    assert.equal(seen.at(-1)!.headers["content-length"], String(Buffer.byteLength(body)));
+    const lines = readFileSync(join(dir, "view-cache.jsonl"), "utf8").trim().split("\n");
+    assert.match(JSON.parse(lines.at(-1)!).why, /^body over 4096 bytes$/);
+    // Chunked (no content-length): still passes through whole.
+    const parts = [body.slice(0, 100_000), body.slice(100_000)];
+    const stream = new ReadableStream({
+      pull(c) {
+        const p = parts.shift();
+        if (p === undefined) c.close();
+        else c.enqueue(new TextEncoder().encode(p));
+      },
+    });
+    const res2 = await fetch(`${base}/v1/messages/count_tokens`, { method: "POST", body: stream, duplex: "half" } as unknown as RequestInit);
+    assert.equal(res2.status, 200);
+    await res2.text();
+    assert.equal(seen.at(-1)!.body, body);
   });
   it("a new daemon keeps the port and the routes it handed out", async () => {
     const dir = join(TMP, "s4");

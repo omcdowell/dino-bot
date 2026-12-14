@@ -495,4 +495,147 @@ describe("daemon E2E - timeline window", () => {
       rmSync(cwd, { recursive: true, force: true });
     }
   });
+  test("projected tail, before and after pages cover every row and source seq when tool lifecycles span pages", async () => {
+    const cwd = tmpCwd();
+    try {
+      const agent = await ctx.client.createAgent({
+        provider: "codex",
+        cwd,
+        title: "Timeline Paging Continuity Test",
+        modeId: "full-access",
+      });
+      await appendLongToolLifecycles(ctx, agent.id);
+      const lastSeq = 160 + 4 * 2;
+      const all = await ctx.client.fetchAgentTimeline(agent.id, {
+        direction: "after",
+        cursor: { epoch: ctx.daemon.daemon.agentManager.fetchTimeline(agent.id).epoch, seq: 0 },
+        limit: 1_000,
+        projection: "projected",
+      });
+      const everyRow = all.entries.map((entry) => entry.seqStart);
+      expect(everyRow).toHaveLength(164);
+
+      for (const limit of [7, 25, 64]) {
+        const tail = await ctx.client.fetchAgentTimeline(agent.id, {
+          direction: "tail",
+          limit,
+          projection: "projected",
+        });
+        expect(tail.endCursor?.seq).toBe(lastSeq);
+        // The tail page alone covers every source seq in its window: a tool row updated inside it
+        // comes with it, even though the row starts earlier.
+        const tailSeqs = new Set(sourceSeqs(tail.entries));
+        const window = seqsFrom(tail.startCursor!.seq, lastSeq);
+        expect(window.filter((seq) => !tailSeqs.has(seq))).toEqual([]);
+
+        const backward = await pageBackFrom(ctx, agent.id, tail, limit);
+        expect([...backward.keys()].sort((a, b) => a - b)).toEqual(everyRow);
+        // The newest copy of each row is the final one (tool rows completed).
+        expect(all.entries.map((entry) => backward.get(entry.seqStart)?.item)).toEqual(
+          all.entries.map((entry) => entry.item),
+        );
+
+        const forward = await pageForward(ctx, agent.id, tail.epoch, limit);
+        expect([...new Set(sourceSeqs(forward))].sort((a, b) => a - b)).toEqual(
+          seqsFrom(1, lastSeq),
+        );
+      }
+    } finally {
+      rmSync(cwd, { recursive: true, force: true });
+    }
+  }, 60_000);
 });
+
+type TimelinePage = Awaited<ReturnType<DaemonTestContext["client"]["fetchAgentTimeline"]>>;
+type TimelinePageEntry = TimelinePage["entries"][number];
+
+function seqsFrom(first: number, last: number): number[] {
+  return Array.from({ length: last - first + 1 }, (_, index) => first + index);
+}
+
+function sourceSeqs(entries: readonly TimelinePageEntry[]): number[] {
+  return entries.flatMap((entry) =>
+    entry.sourceSeqRanges.flatMap((range) => seqsFrom(range.startSeq, range.endSeq)),
+  );
+}
+
+function shellTool(callId: string, status: "running" | "completed") {
+  return {
+    type: "tool_call" as const,
+    callId,
+    name: "shell",
+    status,
+    error: null,
+    detail: { type: "unknown" as const, input: { cmd: callId }, output: null },
+  };
+}
+
+/** 160 user rows; four tool calls start early and finish late, so their rows reach into later pages. */
+async function appendLongToolLifecycles(ctx: DaemonTestContext, agentId: string): Promise<void> {
+  const manager = ctx.daemon.daemon.agentManager;
+  const startAt = new Map([
+    [3, "call_a"],
+    [20, "call_b"],
+    [21, "call_c"],
+    [140, "call_d"],
+  ]);
+  const finishAt = new Map([
+    [37, "call_a"],
+    [90, "call_b"],
+    [151, "call_c"],
+    [158, "call_d"],
+  ]);
+  for (let index = 1; index <= 160; index += 1) {
+    const started = startAt.get(index);
+    if (started) await manager.appendTimelineItem(agentId, shellTool(started, "running"));
+    await manager.appendTimelineItem(agentId, { type: "user_message", text: `row ${index}` });
+    const done = finishAt.get(index);
+    if (done) await manager.appendTimelineItem(agentId, shellTool(done, "completed"));
+  }
+}
+
+/** Rows by seqStart from the tail page and every `before` page under it (newest copy wins). */
+async function pageBackFrom(
+  ctx: DaemonTestContext,
+  agentId: string,
+  tail: TimelinePage,
+  limit: number,
+): Promise<Map<number, TimelinePageEntry>> {
+  const seen = new Map<number, TimelinePageEntry>();
+  let page = tail;
+  for (let pages = 1; pages < 200; pages += 1) {
+    for (const entry of page.entries)
+      if (!seen.has(entry.seqStart)) seen.set(entry.seqStart, entry);
+    if (!page.hasOlder) return seen;
+    page = await ctx.client.fetchAgentTimeline(agentId, {
+      direction: "before",
+      cursor: { epoch: page.epoch, seq: page.startCursor!.seq },
+      limit,
+      projection: "projected",
+    });
+  }
+  throw new Error("before paging did not reach the start");
+}
+
+/** Every entry from `after` pages starting at seq 0. */
+async function pageForward(
+  ctx: DaemonTestContext,
+  agentId: string,
+  epoch: string,
+  limit: number,
+): Promise<TimelinePageEntry[]> {
+  const entries: TimelinePageEntry[] = [];
+  let cursorSeq = 0;
+  for (let pages = 1; pages < 200; pages += 1) {
+    const page = await ctx.client.fetchAgentTimeline(agentId, {
+      direction: "after",
+      cursor: { epoch, seq: cursorSeq },
+      limit,
+      projection: "projected",
+    });
+    entries.push(...page.entries);
+    if (!page.hasNewer) return entries;
+    cursorSeq = page.endCursor!.seq;
+  }
+  throw new Error("after paging did not reach the end");
+}
