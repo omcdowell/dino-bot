@@ -21,7 +21,9 @@
 # the same native inputs), IOS_SIM_REUSE_APP=1 (reuse the last built app of any commit: work on the layer only),
 # IOS_SIM_FLAVOUR (own|public), IOS_SIM_MODELS (local speech models for dictation-restart, default
 # ~/code/paseo-sim/models/local-speech), IOS_SIM_SIMSLIM=0 (leave the simulator's daemons stock; by default
-# simslim slims it, see mac/slots.sh), IOS_SIM_SIMSLIM_PROFILE (default mac/simslim.json).
+# simslim slims it, see mac/slots.sh), IOS_SIM_SIMSLIM_PROFILE (default mac/simslim.json),
+# IOS_SIM_DRIVER (xcuitest, the default: the flows talk to Maestro's XCTest runner directly, one
+# runner per run on the slot's driver port; maestro: one `maestro test` per flow, as before).
 set -uo pipefail
 
 SRC="" OUT="" UPDATE="" ONLY=""
@@ -54,6 +56,8 @@ MODELS=${IOS_SIM_MODELS:-$(dirname "$ROOT")/models/local-speech}
 [ -n "${JAVA_HOME:-}" ] && export PATH="$JAVA_HOME/bin:$PATH"
 export MAESTRO_CLI_NO_ANALYTICS=1 MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 MAESTRO=${IOS_SIM_MAESTRO:-$(command -v maestro || echo "$HOME/.maestro/maestro/bin/maestro")}
+DRIVER=${IOS_SIM_DRIVER:-xcuitest}
+case "$DRIVER" in xcuitest|maestro) ;; *) echo "IOS_SIM_DRIVER is xcuitest or maestro, not $DRIVER" >&2; exit 2 ;; esac
 mkdir -p "$OUT" "$ROOT"
 rm -f "$OUT/exit"
 LOG="$OUT/run.log"
@@ -117,7 +121,7 @@ fi
 PORT=$(sim_port "$SLOT")
 DRIVER_PORT=$(sim_driver_port "$SLOT")
 SIM_NAME=$(sim_name "$SLOT")
-step "sim slot $SLOT of $(sim_max) taken (pid $$; port $PORT, maestro driver port $DRIVER_PORT, simulator $SIM_NAME) after $((SECONDS - T_START)) s"
+step "sim slot $SLOT of $(sim_max) taken (pid $$; port $PORT, $DRIVER driver port $DRIVER_PORT, simulator $SIM_NAME) after $((SECONDS - T_START)) s"
 # The slot's own tree, at one fixed path per slot, reused by that slot's runs. The app shows some
 # of its paths (the fixture plugins' directories on the Plugins page): a path with the run's stamp
 # in it changed the home screen on every run. sim<n> has the length of the old "tree", so the paths
@@ -143,7 +147,7 @@ XCODE=$(xcodebuild -version 2>/dev/null | tr '\n' ' ')
 step "xcode: $XCODE ($(xcode-select -p))"
 step "node: $(node -v), java: $(java -version 2>&1 | head -1), maestro: $("$MAESTRO" --version 2>/dev/null | tail -1)"
 [ -x "$MAESTRO" ] || command -v "$MAESTRO" >/dev/null || fail "maestro not found (set IOS_SIM_MAESTRO)"
-TOOLS_BASE=$(printf '"xcode":"%s","node":"%s","maestro":"%s","java":"%s","commit":"%s","slot":%s' "$XCODE" "$(node -v)" "$("$MAESTRO" --version 2>/dev/null | tail -1)" "$(java -version 2>&1 | head -1 | tr -d '"')" "$COMMIT" "$SLOT")
+TOOLS_BASE=$(printf '"xcode":"%s","node":"%s","maestro":"%s","java":"%s","commit":"%s","slot":%s,"driver":"%s"' "$XCODE" "$(node -v)" "$("$MAESTRO" --version 2>/dev/null | tail -1)" "$(java -version 2>&1 | head -1 | tr -d '"')" "$COMMIT" "$SLOT" "$DRIVER")
 printf '{%s}\n' "$TOOLS_BASE" > "$OUT/tools.json"
 
 # 4. Build: server (the layer's daemon) in the slot's tree, no lock needed. Then the app for the
@@ -308,7 +312,8 @@ xcrun simctl spawn "$UDID" log stream --style compact --level debug \
   --predicate "process == \"$APP_EXEC\" OR process CONTAINS \"WebContent\"" > "$OUT/device.log" 2>&1 &
 LOG_PID=$!
 node "$SRC/test/ios-sim/run-layer.mjs" --tree "$SRC/paseo" --udid "$UDID" --app-id "$APP_ID" --scheme "$SCHEME_URL" \
-  --out "$OUT" --baselines "$BASE" --port "$PORT" --driver-port "$DRIVER_PORT" --maestro "$MAESTRO" --models "$MODELS" ${OCR:+--ocr "$OCR"} ${UPDATE:+--update-baselines} ${ONLY:+--only "$ONLY"}
+  --out "$OUT" --baselines "$BASE" --port "$PORT" --driver-port "$DRIVER_PORT" --maestro "$MAESTRO" \
+  --driver "$DRIVER" --runner-cache "$ROOT/xctest-runner" --models "$MODELS" ${OCR:+--ocr "$OCR"} ${UPDATE:+--update-baselines} ${ONLY:+--only "$ONLY"}
 rc=$?
 kill "$LOG_PID" 2>/dev/null
 step "simulator memory after the layer: $(sim_measure "$UDID")"

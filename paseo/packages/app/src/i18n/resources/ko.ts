@@ -86,6 +86,8 @@ export const ko: TranslationResources = {
       placeholder: "명령, 채팅, 파일, 워크스페이스 및 에이전트 검색...",
       filePlaceholder: "파일 검색...",
       searchingFiles: "파일 검색 중...",
+      searchingChats: "채팅 검색 중...",
+      chatSearchFailed: "채팅 검색 실패",
       noMatches: "일치 항목 없음",
       actions: "작업",
       files: "파일",

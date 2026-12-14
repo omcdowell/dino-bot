@@ -82,6 +82,8 @@ export const en = {
       placeholder: "Search commands, chats, files, workspaces, and agents...",
       filePlaceholder: "Search files...",
       searchingFiles: "Searching files...",
+      searchingChats: "Searching chats...",
+      chatSearchFailed: "Chat search failed",
       noMatches: "No matches",
       actions: "Actions",
       files: "Files",

@@ -31,6 +31,17 @@ export interface ChatSearchCandidate {
   historyKey?: string | null;
 }
 
+/**
+ * The history a chat replays, for `historyKey`: its persisted session. The provider is left out on
+ * purpose: a plugin bot's chats on different engines (Claude Code, Antigravity) persist the same
+ * session, the bot, and replay the same log, so a hit in it belongs to one chat, not one per engine.
+ */
+export function chatHistoryKey(
+  persistence: { provider: string; sessionId: string } | null | undefined,
+): string | null {
+  return persistence?.sessionId || null;
+}
+
 export type ChatSearchMatch = "name" | "title" | "message";
 
 export interface ChatSearchHit {
@@ -110,8 +121,24 @@ function nameMatches(name: string, pattern: RegExp): boolean {
   return matches(name, pattern) || matches(name.replace(/[-_.]+/g, " "), pattern);
 }
 
-function snippetOf(messages: readonly SearchableMessage[], pattern: RegExp): string | null {
+/**
+ * Patterns every message that can match must contain in its raw text: each run of letters and digits
+ * in the query. What a reader sees is cut from the raw text (Markdown only drops syntax), so a
+ * message missing one cannot match, and its Markdown is never parsed. A long bot session is
+ * thousands of messages; parsing them all made one search page take half a second.
+ */
+function rawFilters(query: string): RegExp[] {
+  // Letters and digits only, so a fragment is never regex syntax.
+  return (query.match(/[\p{L}\p{N}]+/gu) ?? []).map((fragment) => new RegExp(fragment, "iu"));
+}
+
+function snippetOf(
+  messages: readonly SearchableMessage[],
+  pattern: RegExp,
+  filters: readonly RegExp[],
+): string | null {
   for (const message of messages) {
+    if (!filters.every((filter) => filter.test(message.text))) continue;
     for (const block of messageBlocks(message.role, message.text)) {
       const line = block.replace(/\s+/g, " ").trim();
       pattern.lastIndex = 0;
@@ -133,6 +160,7 @@ export async function searchChats(input: SearchChatsInput): Promise<ChatSearchRe
   const hits: ChatSearchHit[] = [];
   if (!input.query.trim()) return { hits, nextCursor: null };
   const pattern = searchPattern(input.query);
+  const filters = rawFilters(input.query);
   const limit = input.limit ?? DEFAULT_LIMIT;
   const readBudget = input.readBudget ?? DEFAULT_READ_BUDGET;
   const ordered = input.candidates
@@ -181,7 +209,7 @@ export async function searchChats(input: SearchChatsInput): Promise<ChatSearchRe
       throw error;
     }
     throwIfCancelled(input.signal);
-    const snippet = messages ? snippetOf(messages, pattern) : null;
+    const snippet = messages ? snippetOf(messages, pattern, filters) : null;
     if (snippet !== null) hits.push({ ...base, match: "message", snippet });
     // Large histories: let other daemon work in between chats.
     await setImmediate();

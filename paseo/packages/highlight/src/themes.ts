@@ -1,6 +1,11 @@
 import { darkHighlightColors, lightHighlightColors } from "./colors.js";
 import type { HighlightStyle } from "./types.js";
 
+// `@getpaseo/highlight/themes` is this file: colours and syntax themes with no parser, so the
+// app's theme and settings modules can load at start without evaluating the Lezer grammars.
+export { darkHighlightColors, lightHighlightColors };
+export type { HighlightStyle };
+
 // Syntax-highlighting themes are chosen independently of the app's light/dark
 // theme. The ONLY coupling is the light/dark axis: a theme that ships both
 // variants uses its light palette on a light app and its dark palette on a dark

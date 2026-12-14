@@ -13,7 +13,9 @@ Rules (28 Oct, "protections not to continually burn credit"; private repo, Free 
   - `concurrency` with `cancel-in-progress: true`, keyed on the ref
   - every job has `timeout-minutes`, at most: test 10, release 15, any other job 30
   - no `fail-fast: false`, no `continue-on-error`
-  - a job on a macOS runner (10x minutes) `needs` test and every Linux build job
+  - a job on a macOS runner (10x minutes) `needs` test (RS1, 13 Dec: it no longer waits for the
+    Linux builds too; the release runs on the public repo, where minutes are not billed, and that
+    wait was 9 of the 26 minutes)
   - build-linux and build-macos run the same steps (one build recipe)
 
 One exemption from the tag-only rule (EXEMPT_TRIGGERS): gitleaks.yml, the secret scan, must run on
@@ -73,7 +75,6 @@ def policy(d):
         if not (isinstance(c, dict) and c.get("cancel-in-progress") is True and "github.ref" in str(c.get("group", ""))):
             errs.append(f"{name}: needs `concurrency: {{group: ...github.ref..., cancel-in-progress: true}}`")
         jobs = w.get("jobs") or {}
-        linux_builds = [j for j, job in jobs.items() if j.startswith("build") and all(r.startswith("ubuntu") for r in runners(job))]
         for j, job in jobs.items():
             lim = LIMITS.get(j, DEFAULT_LIMIT)
             t = job.get("timeout-minutes")
@@ -86,16 +87,15 @@ def policy(d):
             if any("macos" in r for r in runners(job)):
                 needs = job.get("needs") or []
                 needs = [needs] if isinstance(needs, str) else needs
-                missing = [n for n in ["test", *linux_builds] if n not in needs]
-                if missing or not linux_builds:
-                    errs.append(f"{name}: job {j} runs on macOS but does not need {missing or 'a Linux build job'}")
+                if "test" not in needs:
+                    errs.append(f"{name}: job {j} runs on macOS but does not need test")
         if "build-linux" in jobs and "build-macos" in jobs and jobs["build-linux"]["steps"] != jobs["build-macos"]["steps"]:
             errs.append(f"{name}: build-linux and build-macos steps differ")
     for e in errs:
         print("workflow-check:", e, file=sys.stderr)
     if errs:
         sys.exit(1)
-    print(f"workflow-check: {len(files)} workflow(s) ok: tag-only, concurrency cancels, timeouts, macOS after Linux")
+    print(f"workflow-check: {len(files)} workflow(s) ok: tag-only, concurrency cancels, timeouts, macOS after test")
 
 
 def step(f, job, name, *kv):

@@ -1,5 +1,35 @@
 # Changelog
 
+## v0.1.26
+
+### Daemon and bots
+
+- Chat search: one row per bot log (a bot's Claude Code and Antigravity chats share one log, so an archived chat on
+  the other engine no longer repeats the newest hit), and messages that cannot match are skipped before their
+  Markdown is parsed: a full search over real bot logs about 4-8x faster.
+- Dictation: debug log "Dictation stream started".
+
+### App
+
+- Command Center chat search: while it runs the header shows a spinner and the list no longer says "No matches"; a
+  search interrupted by a dropped connection resumes from where it stopped once the app reconnects (up to 60 s,
+  three tries), or says "Chat search failed: …".
+- Dictation: pressing the mic while the app reconnects records at once and streams the clip when the link is back,
+  instead of doing nothing; the agent composer's mic stays enabled while the link recovers.
+- Composer model chip: the thinking label (e.g. "Persistent", "Ultra") is no longer hidden on the web app when it fits.
+- Faster: theme colours load without the highlight parser, the diff view no longer builds an M×N table (a large
+  diff 28 ms -> 0.8 ms), and streaming reuses its render caches while tokens arrive.
+- Android audio: thread-safe playback queue, a full tearDown, and a correct mic level (compile-checked only).
+- Unused dependencies removed: `@anthropic-ai/sdk`, `p-memoize`, `yaml` (server), `tree-kill` (cli), `expo-image`,
+  `react-native-draggable-flatlist` (app); the relay's `ws` is a dev dependency.
+
+### Build
+
+- Release workflow: every build starts right after the tests, cosign assets are built beside them, signing runs 4 at a
+  time; the core .tar.gz and .tar.zst are written at once (same artifacts, same checks).
+- iOS: build 24. The simulator gate can run flows through Maestro's XCTest runner directly (`IOS_SIM_DRIVER`), has a
+  chat-search-drop check, and its r10 screens are the same on every run; app unit tests 147 s -> 47 s.
+
 ## v0.1.25
 
 ### Daemon and bots

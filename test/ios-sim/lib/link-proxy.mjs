@@ -3,7 +3,8 @@
 // holds the data, as a link losing every packet makes TCP retransmit) and new connections are
 // accepted but not forwarded. up(): everything resumes. Nothing is dropped by the proxy itself;
 // whether the app's sockets survive the blackout is the app's and daemon's business (heartbeats).
-// cut(): resets every open connection (a hard drop), for journeys that want one.
+// cut(): resets every open connection (a hard drop), for journeys that want one. held: how many
+// connections opened while down are waiting (with down + cut: the app is reconnecting, for certain).
 import net from "node:net";
 
 export function startLinkProxy({ listenPort = 0, host = "127.0.0.1", targetPort, targetHost = "127.0.0.1" }) {
@@ -52,6 +53,8 @@ export function startLinkProxy({ listenPort = 0, host = "127.0.0.1", targetPort,
         port,
         get isUp() { return isUp; },
         get connections() { return pairs.size; },
+        /** Connections opened while down, held unforwarded (the app trying to reconnect). */
+        get held() { return held.filter((c) => !c.destroyed).length; },
         down() {
           if (!isUp) return;
           isUp = false;

@@ -86,6 +86,8 @@ export const ar: TranslationResources = {
       placeholder: "ابحث في الأوامر والمحادثات والملفات ومساحات العمل والوكلاء...",
       filePlaceholder: "البحث في الملفات...",
       searchingFiles: "جارٍ البحث في الملفات...",
+      searchingChats: "جارٍ البحث في المحادثات...",
+      chatSearchFailed: "فشل البحث في المحادثات",
       noMatches: "لا توجد مباريات",
       actions: "الإجراءات",
       files: "الملفات",

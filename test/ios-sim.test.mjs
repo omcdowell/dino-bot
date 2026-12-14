@@ -5,7 +5,7 @@
 //   node --test test/ios-sim.test.mjs
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, utimesSync } from "node:fs";
+import { readFileSync, readdirSync, existsSync, rmSync, mkdirSync, writeFileSync, utimesSync, statSync } from "node:fs";
 import net from "node:net";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -19,7 +19,7 @@ import { DRIVER_METHODS } from "./lab/driver/interface.mjs";
 import { CHECKS, HOME_SHEETS, botChipProblems, composerHeight, composerRowOverlaps, countArchivedSheets, countDictationResumes, dictationEnv, dictationFailuresInDeviceLog, judgeDictationOutcome, lastMessageClearsComposer, showsTitle } from "./ios-sim/checks.mjs";
 import { seedBotChat, BOT_CHAT_ID, BOT_CHAT_LABEL } from "./ios-sim/fixtures/bot-chat.mjs";
 import { seedGroupChat, groupUrl, homeUrl, GROUP, ARCHIVED_BOT } from "./ios-sim/fixtures/group-chat.mjs";
-import { seedChatSearch, CHAT_ID, DEEP_TEXT, QUERY } from "./ios-sim/fixtures/chat-search.mjs";
+import { seedChatSearch, AGY_CHAT_ID, CHAT_ID, DEEP_TEXT, DROP_QUERY, DROP_TEXT, QUERY } from "./ios-sim/fixtures/chat-search.mjs";
 
 const DIR = join(import.meta.dirname, "ios-sim");
 const REPO = join(import.meta.dirname, "..");
@@ -271,7 +271,7 @@ describe("simulator driver", () => {
     for (const m of DRIVER_METHODS) assert.equal(typeof d[m], "function", m);
   });
   it("the release checks are the ones the release needs", () => {
-    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "codex-picker", "reconnect-timing", "chat-search-history", "dictation-restart", "group-dictation-restart", "composer-overlap"]);
+    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "codex-picker", "reconnect-timing", "chat-search-history", "chat-search-drop", "dictation-restart", "group-dictation-restart", "composer-overlap"]);
   });
   // A Maestro tree node: bounds "[x1,y1][x2,y2]" in points.
   const el = (id, [x1, y1, x2, y2], children = [], text = "") => ({ attributes: { "resource-id": id, bounds: `[${x1},${y1}][${x2},${y2}]`, ...(text ? { accessibilityText: text } : {}) }, children });
@@ -475,11 +475,39 @@ describe("simulator driver", () => {
       assert.equal(readFileSync(join(bots, bot, ".optchat-profile"), "utf8").trim(), bot);
       const main = join(env.OPTCHAT_HOME, "profiles", bot, "main");
       const entries = readdirSync(main).sort().flatMap((f) => readFileSync(join(main, f), "utf8").trim().split("\n").map((l) => JSON.parse(l)));
-      assert.equal(entries.length, 1200);
+      // The three newest days (1,200 entries) and 50 older days of 400 (chat-search-drop's history).
+      assert.equal(entries.length, 1200 + 50 * 400);
       const at = entries.findIndex((e) => e.text === DEEP_TEXT);
       // A reopened chat replays the newest 400 entries (CcEngine.recent): the words are older.
       assert.ok(at >= 0 && at < entries.length - 400 && entries[at].kind === "talk", String(at));
       assert.ok(new RegExp(QUERY, "i").test(DEEP_TEXT));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it("chat-search-drop: a real-sized bot log, the words on an early day, one log under two engines' archived chats", () => {
+    const dir = join(REPO, ".test-tmp-ios-sim-search-drop");
+    rmSync(dir, { recursive: true, force: true });
+    try {
+      const bots = seedGroupChat(join(dir, "group")).PASEO_BOTS_ROOT;
+      const daemonHome = join(dir, "daemon-home");
+      const env = seedChatSearch({ dir: join(dir, "search"), daemonHome, botsRoot: bots });
+      const read = (id) => JSON.parse(readFileSync(join(daemonHome, "agents", `${id}.json`), "utf8"));
+      const cc = read(CHAT_ID);
+      const agy = read(AGY_CHAT_ID);
+      assert.deepEqual([cc.provider, agy.provider], ["optchat-cc", "optchat-agy"]);
+      assert.ok(cc.archivedAt && agy.archivedAt);
+      // Both engines persist the bot as their session and replay its one log.
+      assert.equal(agy.persistence.sessionId, cc.persistence.sessionId);
+      assert.ok(!new RegExp(DROP_QUERY, "i").test(cc.title));
+      const main = join(env.OPTCHAT_HOME, "profiles", "alpha", "main");
+      const files = readdirSync(main).sort();
+      // A real bot log's size class (14 Dec: 20-52 day files, 1-41 MB per bot).
+      const bytes = files.reduce((sum, f) => sum + statSync(join(main, f)).size, 0);
+      assert.ok(files.length >= 50 && bytes > 8e6 && bytes < 40e6, `${files.length} files, ${bytes} bytes`);
+      const hits = files.filter((f) => readFileSync(join(main, f), "utf8").includes(DROP_TEXT));
+      assert.deepEqual(hits, [files[4]]);
+      assert.ok(new RegExp(DROP_QUERY, "i").test(DROP_TEXT));
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -602,6 +630,9 @@ describe("flows, fixture and scripts", () => {
       // apps: 6 cached commits; the oldest is what last-own points to; a stale half copy.
       for (let i = 1; i <= 6; i++) dir(`ios-sim/apps/c${i}-own`, 10 - i, { "app-name": "Paseo.app" });
       dir("ios-sim/apps/c9-own.tmp.123", 5);
+      // xctest-runner: 3 unpacked driver jars and a stale half-unpacked one.
+      for (let i = 1; i <= 3; i++) dir(`ios-sim/xctest-runner/j${i}`, 10 - i);
+      dir("ios-sim/xctest-runner/j9.tmp-42", 5);
       // dd: 5 build DerivedData folders and one that is not ours.
       for (let i = 1; i <= 5; i++) dir(`dd/dinobot-b${i}`, 10 - i);
       dir("dd/flint-thing", 90);
@@ -623,7 +654,8 @@ describe("flows, fixture and scripts", () => {
       assert.ok(results.includes("running") && results.includes("pass"), "the running one and the newest pass stay");
       assert.ok(!results.includes("oldpass") && !results.includes("r25") && results.includes("r19"));
       assert.deepEqual(ls("dd"), ["dinobot-b3", "dinobot-b4", "dinobot-b5", "flint-thing"], "newest 3 build DerivedData; others' folders untouched");
-      assert.deepEqual(ls("ios-sim"), ["apps", "baselines", "bin", "derived-data", "results", "sim1", "slots", "src", "tree"]);
+      assert.deepEqual(ls("ios-sim"), ["apps", "baselines", "bin", "derived-data", "results", "sim1", "slots", "src", "tree", "xctest-runner"]);
+      assert.deepEqual(ls("ios-sim/xctest-runner"), ["j2", "j3"], "newest 2 runners stay; the stale half unpack goes");
       assert.deepEqual(ls("ios-sim/apps"), ["c1-own", "c3-own", "c4-own", "c5-own", "c6-own", "last-own"], "newest 4 apps and the last one built stay; the stale half copy goes");
 
       r = run();
@@ -694,5 +726,158 @@ describe("flows, fixture and scripts", () => {
     assert.match(un, /launchctl bootout/);
     assert.match(un, /local\.dinobot\.ios-sim-nightly\.plist/);
     assert.match(readFileSync(join(DIR, "README.md"), "utf8"), /uninstall-nightly\.sh/);
+  });
+});
+
+describe("r10 screens: island mask and daemon test clock", () => {
+  it("every screen masks the Dynamic Island and only the island, clear of the clock and the status icons", () => {
+    // 14 Dec: SpringBoard drew the island as a black pill in one r10-drained screenshot (39k px at
+    // x 415-790, y 40-152 of 1206x2622) and not in its baseline; the app draws nothing there.
+    const [m, ...rest] = JSON.parse(readFileSync(join(DIR, "screens.json"), "utf8")).masks["*"];
+    assert.equal(rest.length, 0);
+    const [W, H] = [1206, 2622];
+    assert.ok(m.x * W <= 415 && (m.x + m.w) * W >= 790 && m.y * H <= 40 && (m.y + m.h) * H >= 152, "the island's pixels are inside");
+    assert.ok(m.x * W > 300, "the status bar clock (09:41, left of x 300) is compared");
+    assert.ok((m.x + m.w) * W < 860, "the signal, wifi and battery icons (right of x 860) are compared");
+    assert.ok((m.y + m.h) * H < 180, "the chat header (from y 190) is compared");
+  });
+
+  it("moves the wall clock of a daemon process and its children, and nothing else", async () => {
+    const { clockEnv, setClock, todayAt, clockProcesses } = await import("./ios-sim/lib/daemon-clock.mjs");
+    const { spawn } = await import("node:child_process");
+    const dir = join(REPO, ".test-tmp-ios-sim-clock");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const file = join(dir, "clock");
+    // A parent that forks a child (as the supervisor forks its worker); each answers "t" with its clocks.
+    const script = join(dir, "proc.mjs");
+    writeFileSync(script, `
+      import { fork } from "node:child_process";
+      import { createInterface } from "node:readline";
+      const report = () => JSON.stringify({ pid: process.pid, now: Date.now(), made: new Date().getTime(), str: Date(), fixed: new Date(0).getTime(), parsed: Date.parse("2020-01-01T00:00:00Z"), inst: new Date() instanceof Date });
+      if (process.argv[2] === "child") {
+        process.on("message", () => process.send(report()));
+        process.send("ready");
+      } else {
+        const kid = fork(process.argv[1], ["child"]);
+        const answers = [];
+        kid.on("message", (m) => { if (m === "ready") console.log("ready"); else answers.push(m); });
+        createInterface({ input: process.stdin }).on("line", () => {
+          kid.send("t");
+          kid.once("message", (m) => console.log(JSON.stringify([JSON.parse(report()), JSON.parse(m)])));
+        });
+        process.stdin.on("end", () => kid.kill());
+      }
+    `);
+    const p = spawn(process.execPath, [script], { env: { ...process.env, ...clockEnv(file) }, stdio: ["pipe", "pipe", "inherit"] });
+    const lines = [];
+    let wake = () => {};
+    let buf = "";
+    p.stdout.on("data", (d) => {
+      buf += d;
+      for (let i; (i = buf.indexOf("\n")) >= 0; buf = buf.slice(i + 1)) { lines.push(buf.slice(0, i)); wake(); }
+    });
+    const nextLine = () => new Promise((r) => { if (lines.length) r(lines.shift()); else wake = () => { wake = () => {}; r(lines.shift()); }; });
+    try {
+      assert.equal(await nextLine(), "ready");
+      assert.equal(clockProcesses(file).length, 2, "the parent and its child both loaded the clock");
+      const target = todayAt(23, 28);
+      const before = Date.now();
+      const r = await setClock(file, target);
+      assert.equal(r.pids.length, 2);
+      p.stdin.write("t\n");
+      const answers = JSON.parse(await nextLine());
+      const spent = Date.now() - before;
+      for (const a of answers) {
+        assert.ok(a.now >= target && a.now <= target + spent + 50, `Date.now() reads the set time (${a.now - target} ms after it)`);
+        assert.ok(a.made >= target && a.made <= target + spent + 50, "new Date() too");
+        assert.match(a.str, /23:28:/, "Date() as a function too");
+        assert.equal(a.fixed, 0, "a Date built from a value is untouched");
+        assert.equal(a.parsed, Date.UTC(2020, 0, 1));
+        assert.equal(a.inst, true, "instanceof Date still holds");
+      }
+    } finally {
+      p.stdin.end();
+      await new Promise((r) => p.on("close", r));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("refuses to report a clock no daemon process applied", async () => {
+    const { setClock } = await import("./ios-sim/lib/daemon-clock.mjs");
+    const dir = join(REPO, ".test-tmp-ios-sim-clock-none");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    try {
+      await assert.rejects(setClock(join(dir, "clock"), Date.now(), { timeoutMs: 300 }), /did not apply generation 1/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("the r10 check sets the baseline's message times and waits for one header before each screen", () => {
+    const s = readFileSync(join(DIR, "checks.mjs"), "utf8");
+    const body = s.slice(s.indexOf("export const phoneStore"), s.indexOf("export const mermaid"));
+    assert.ok(body.indexOf("clock.set(todayAt(23, 28))") < body.indexOf("driver.compose(ref, prompt)"), "the first prompt is stamped 23:28");
+    assert.ok(body.indexOf("clock.set(todayAt(23, 30))") < body.indexOf("link.up()"), "the drained draft is stamped 23:30");
+    for (const n of ["r10-cold-offline", "r10-draft-restored"]) assert.match(body, new RegExp(`r10Snap\\("${n}", \\{ offline: true \\}\\)`), `${n} waits for the connection banner`);
+    assert.match(body, /r10Snap\("r10-drained"\)/);
+    assert.match(body, /"wait-id", \{ ID: "connection-banner"/);
+    assert.doesNotMatch(body, /[^0-9A-Za-z]snap\("r10-/, "no r10 screen skips the header wait");
+    assert.match(body, /const headerId = pluginHome \? "back-to-home" : "menu-button"/);
+    assert.match(body, /"wait-id", \{ ID: headerId/);
+    assert.match(readFileSync(join(DIR, "run-layer.mjs"), "utf8"), /pluginHome: withBots,/);
+  });
+});
+
+describe("daemon restart waits for the app", () => {
+  const hello = (clientId, pid = 1) => JSON.stringify({ level: 30, pid, clientId, peer: "loopback", msg: "Client connected via hello" });
+  it("counts only the app's hellos: not the daemon's plugins, not the layer's observer", async () => {
+    const { appHellos } = await import("./ios-sim/lib/daemon.mjs");
+    const text = [hello("plugin:bots"), hello("ios-sim-observer-42"), "not json", JSON.stringify({ msg: "Client connected; awaiting hello" }), hello("cid_app")].join("\n");
+    assert.deepEqual(appHellos(text), ["cid_app"]);
+    assert.deepEqual(appHellos([hello("plugin:ios-sim-steer-fixture"), hello("ios-sim-observer-1")].join("\n")), []);
+  });
+
+  it("resolves on the app's hello after the restart, not on one from before it", async () => {
+    const { waitForAppSession } = await import("./ios-sim/lib/daemon.mjs");
+    const dir = join(REPO, ".test-tmp-ios-sim-restart");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    const { appendFileSync, statSync } = await import("node:fs");
+    const log = join(dir, "daemon.log");
+    try {
+      writeFileSync(log, `${hello("cid_app", 1)}\n`); // the old daemon's session
+      const from = statSync(log).size;
+      const wait = waitForAppSession(log, from, { timeoutMs: 20_000 });
+      // The new daemon: its plugins and the observer, then the app.
+      appendFileSync(log, `${hello("plugin:bots", 2)}\n${hello("ios-sim-observer-9", 2)}\n${hello("cid_app2", 2)}\n`);
+      assert.equal(await wait, "cid_app2", "the old daemon's hello (before the offset) does not count");
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("fails when the app does not come back", async () => {
+    const { waitForAppSession } = await import("./ios-sim/lib/daemon.mjs");
+    const dir = join(REPO, ".test-tmp-ios-sim-restart-none");
+    rmSync(dir, { recursive: true, force: true });
+    mkdirSync(dir, { recursive: true });
+    try {
+      const log = join(dir, "daemon.log");
+      writeFileSync(log, `${hello("cid_app")}\n${hello("ios-sim-observer-1")}\n`);
+      await assert.rejects(waitForAppSession(log, 0 + Buffer.byteLength(`${hello("cid_app")}\n`), { timeoutMs: 300 }), /the app did not reconnect/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("restartDaemon waits for the app after the observer, and the layer daemon has the clock from the start", () => {
+    const s = readFileSync(join(DIR, "run-layer.mjs"), "utf8");
+    const body = s.slice(s.indexOf("async function restartDaemon"), s.indexOf("const ctxBase"));
+    assert.ok(body.indexOf("statSync(daemonOpts.log)") < body.indexOf("daemon = await startDaemon("), "the log offset is taken before the new daemon starts");
+    assert.ok(body.indexOf("observer.isConnected") < body.indexOf("waitForAppSession(daemonOpts.log, logFrom)"));
+    assert.match(s, /env: \{ \.\.\.botsEnv, \.\.\.clockEnv\(clockFile\) \}/);
+    assert.doesNotMatch(body.slice(body.indexOf("useDaemonClock")), /restartDaemon\(/, "setting the clock never restarts the daemon");
   });
 });

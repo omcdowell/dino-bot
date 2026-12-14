@@ -2,7 +2,7 @@
 // providers, relay off, and the steer fixture plugin. Never the live install: the home is created
 // fresh under the run folder and the port is the layer's own (default 6797, not 6767).
 import { spawn } from "node:child_process";
-import { mkdirSync, writeFileSync, readFileSync, existsSync, openSync } from "node:fs";
+import { mkdirSync, writeFileSync, readFileSync, existsSync, openSync, fstatSync, readSync, closeSync } from "node:fs";
 import { join } from "node:path";
 import net from "node:net";
 
@@ -74,6 +74,45 @@ export async function startDaemon(o) {
       clearTimeout(t);
     },
   };
+}
+
+/** The ids of the clients the daemon logged a hello from in `text` (its log, from some byte on),
+ * leaving out the daemon's own plugins and the layer's observer: the app's sessions. */
+export function appHellos(text) {
+  const ids = [];
+  for (const line of text.split("\n")) {
+    if (!line.includes('"Client connected via hello"')) continue;
+    let j;
+    try { j = JSON.parse(line); } catch { continue; }
+    const id = String(j.clientId ?? "");
+    if (id && !id.startsWith("plugin:") && !id.startsWith("ios-sim-observer-")) ids.push(id);
+  }
+  return ids;
+}
+
+/** Resolves with the app's client id once the daemon's log, from byte `from` on, has the app's
+ * hello: a restarted daemon is ready for the app only then (14 Dec: group-chat opened 3.5 s before
+ * the app was back and showed "Transport not connected"). */
+export async function waitForAppSession(log, from, { timeoutMs = 60_000 } = {}) {
+  const t0 = Date.now();
+  for (;;) {
+    let text = "";
+    try {
+      const fd = openSync(log, "r");
+      try {
+        const size = fstatSync(fd).size;
+        if (size > from) {
+          const buf = Buffer.alloc(size - from);
+          readSync(fd, buf, 0, buf.length, from);
+          text = buf.toString("utf8");
+        }
+      } finally { closeSync(fd); }
+    } catch { /* not written yet */ }
+    const [id] = appHellos(text);
+    if (id) return id;
+    if (Date.now() - t0 > timeoutMs) throw new Error(`the app did not reconnect to the daemon within ${Math.round(timeoutMs / 1000)} s (no hello from it in ${log})`);
+    await sleep(100);
+  }
 }
 
 /** A daemon-side client: seeds chats and watches what the daemon records (straight to the daemon, not through the link). */

@@ -166,6 +166,61 @@ describe("collectChatHits", () => {
       await collectChatHits({ isStale: () => true, search: async () => page([hit("a")], null) }),
     ).toBeNull();
   });
+
+  it("resumes at the page a dropped connection lost, keeping the pages before it", async () => {
+    const cursors: Array<number | undefined> = [];
+    const recovered: unknown[] = [];
+    const replies: Array<() => ChatSearchPayload> = [
+      () => page([hit("active-log-hit")], 12),
+      () => {
+        throw new Error("Connection closed");
+      },
+      () => page([hit("archived-log-hit", { archived: true })], null),
+    ];
+    const hits = await collectChatHits({
+      isStale: () => false,
+      search: async ({ cursor }) => {
+        cursors.push(cursor);
+        return replies.shift()!();
+      },
+      recover: async (error) => {
+        recovered.push(error);
+        return true;
+      },
+    });
+    expect(cursors).toEqual([undefined, 12, 12]);
+    expect(recovered).toHaveLength(1);
+    expect(hits?.map((entry) => entry.agentId)).toEqual(["active-log-hit", "archived-log-hit"]);
+  });
+
+  it("fails instead of answering no hits when the host does not come back", async () => {
+    let attempts = 0;
+    await expect(
+      collectChatHits({
+        isStale: () => false,
+        search: async () => {
+          attempts += 1;
+          throw new Error("Connection closed");
+        },
+        recover: async () => attempts < 3,
+      }),
+    ).rejects.toThrow("Connection closed");
+    expect(attempts).toBe(3);
+  });
+
+  it("drops a failed search the app has moved past", async () => {
+    let stale = false;
+    expect(
+      await collectChatHits({
+        isStale: () => stale,
+        search: async () => {
+          stale = true;
+          throw new Error("Connection closed");
+        },
+        recover: async () => true,
+      }),
+    ).toBeNull();
+  });
 });
 
 it("merges hosts in one ranking", () => {

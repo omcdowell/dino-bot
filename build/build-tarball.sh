@@ -454,20 +454,20 @@ node "$HERE/build/split-packs.mjs" "$STAGE" "$OUT" | while read -r l; do say "$l
 TAR="$OUT/$NAME.tar.gz"
 ZTAR="$OUT/$NAME.tar.zst"
 rm -f "$TAR" "$TAR.sha256" "$ZTAR" "$ZTAR.sha256"
-say "packing $TAR"
-if command -v pigz >/dev/null; then
-  tar -C "$OUT" -cf - "$NAME" | pigz -9 >"$TAR"
-else
-  tar -C "$OUT" -cf - "$NAME" | gzip -9 >"$TAR"
-fi
-( cd "$OUT" && sha256sum "$NAME.tar.gz" >"$NAME.tar.gz.sha256" )
+# The two run side by side (RS1, 13 Dec: one after the other they were ~60 s of a CI build; the
+# bytes are the same either way). Each waits for its own exit status.
+[ "${ZSTD:-1}" != 1 ] || command -v zstd >/dev/null || { echo "zstd is missing (needed for $NAME.tar.zst; ZSTD=0 skips it)" >&2; exit 1; }
+say "packing $TAR$([ "${ZSTD:-1}" = 1 ] && echo " and $ZTAR")"
+if command -v pigz >/dev/null; then GZ="pigz -9"; else GZ="gzip -9"; fi
+( set -o pipefail; tar -C "$OUT" -cf - "$NAME" | $GZ >"$TAR" ) & gz_pid=$!
+zst_pid=
 if [ "${ZSTD:-1}" = 1 ]; then
-  command -v zstd >/dev/null || { echo "zstd is missing (needed for $NAME.tar.zst; ZSTD=0 skips it)" >&2; exit 1; }
-  say "packing $ZTAR"
-  tar -C "$OUT" -cf - "$NAME" | zstd -q -19 --long=27 -T0 -o "$ZTAR"
-  zstd -q -t "$ZTAR" # decodes with default decoder limits
-  ( cd "$OUT" && sha256sum "$NAME.tar.zst" >"$NAME.tar.zst.sha256" )
+  ( set -o pipefail; tar -C "$OUT" -cf - "$NAME" | zstd -q -19 --long=27 -T0 -o "$ZTAR" && zstd -q -t "$ZTAR" ) & zst_pid=$! # -t: decodes with default decoder limits
 fi
+wait "$gz_pid" || { echo "packing $TAR failed" >&2; exit 1; }
+[ -z "$zst_pid" ] || wait "$zst_pid" || { echo "packing $ZTAR failed" >&2; exit 1; }
+( cd "$OUT" && sha256sum "$NAME.tar.gz" >"$NAME.tar.gz.sha256" )
+[ -z "$zst_pid" ] || ( cd "$OUT" && sha256sum "$NAME.tar.zst" >"$NAME.tar.zst.sha256" )
 rm -rf "$STAGE"
 say "done: $(du -h "$TAR" | cut -f1) $TAR$([ -f "$ZTAR" ] && echo ", $(du -h "$ZTAR" | cut -f1) $ZTAR")"
 for p in "$OUT/$NAME"-pack-*.tar.zst; do [ -f "$p" ] && say "pack: $(du -h "$p" | cut -f1) $p"; done; true

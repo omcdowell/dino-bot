@@ -16,12 +16,18 @@
 //                brought to the front, writes one record with every phase to the daemon's JSONL
 //   chat-search-history  fix/chat-search-history: search on the phone finds an archived Claude Code
 //                bot chat by words said 1,200 log entries ago (it found such a chat by title only)
+//   chat-search-drop  fix/chat-search-real (CS5): the connection drops while a search is out (its
+//                reply is lost); once the app is back the search finishes and finds the archived bot chat
+//                by words said on an early day of a real-sized log, as one row (the app showed "No
+//                matches" until the query was typed again; the bot's other-engine chat repeated the hit)
 //   dictation-restart  fix/dictation-restart-gap (DR1): right after Stop, while the clip still
 //                transcribes (the link held), the overlay has a mic and a press starts a new
 //                recording (it showed only a spinner until the text came back). The daemon is restarted with local
 //                speech on for this check only (--models); every other check runs with dictation off.
 //   group-dictation-restart  fix/dictation-restart-2 (DR2): the same on a group chat (bots plugin):
 //                the group composer's mic records, and after Stop its overlay has the mic too.
+//                DR4 (fix/dictation-press-reconnect), both dictation checks: the first press on the
+//                mic lands while the app reconnects (link held, socket reset) and must record.
 //   composer-overlap  fix/composer-chip-look, CO3: a bot chat's composer has the bots plugin's one
 //                engine and model menu, drawn as the app's own model chip (glyph, short model name,
 //                muted thinking level, as in v0.1.22): present, chip-sized, clear of the ring and the
@@ -32,9 +38,10 @@
 import { closeSync, copyFileSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { ARCHIVED_BOT, BOT_REPLY, GROUP, USER_TEXT } from "./fixtures/group-chat.mjs";
-import { CHAT_ID, DEEP_TEXT, QUERY } from "./fixtures/chat-search.mjs";
+import { AGY_CHAT_ID, CHAT_ID, DEEP_TEXT, DROP_QUERY, DROP_TEXT, QUERY } from "./fixtures/chat-search.mjs";
 import { BOT_CHAT_ID } from "./fixtures/bot-chat.mjs";
 import { parseBounds } from "./lib/text-check.mjs";
+import { todayAt } from "./lib/daemon-clock.mjs";
 
 const STEER_PROMPT = "Start the task";
 const STEER_TEXT = "Steer also check tests";
@@ -112,10 +119,32 @@ export const steerOrder = {
 export const phoneStore = {
   id: "phone-store",
   title: "R10: offline cold start shows the last chat; a draft survives a kill; an offline send drains once",
-  async run({ driver, link, simctl, appId, waitFor, snap, maestro, chatUrl, runId }) {
+  async run({ driver, link, simctl, appId, waitFor, snap, maestro, chatUrl, runId, useDaemonClock, pluginHome }) {
     const failures = [];
     const prompt = `R10 cold start prompt ${runId}`;
     const draft = `R10 draft survives ${runId}`;
+    // The screens show each message's time, which the daemon stamps from its wall clock: on a test
+    // clock they are the baseline's 23:28 (the first prompt) and 23:30 (the drained draft), today, on
+    // every run (lib/daemon-clock.mjs).
+    const clock = await useDaemonClock();
+    // The chat header is the back-to-home arrow when a plugin gives the app a mobile home (a run with
+    // the bots plugin: every full run), else the menu icon, and the arrow only once the app knows that
+    // home. Each screen waits for the header this run's plugins give, so it is the same on every run
+    // with the same plugins. The baselines are from a run without the bots plugin (the menu icon); a
+    // full run differs from them by the arrow, 773 px, always.
+    const headerId = pluginHome ? "back-to-home" : "menu-button";
+    // Offline, the connection banner shows once the fault has held 2 s (CONNECTION_FAULT_DEBOUNCE_MS):
+    // the offline screens wait for it, else a fast run took them before it and a slow one after.
+    const r10Snap = async (name, { offline = false } = {}) => {
+      const header = await maestro.flow("wait-id", { ID: headerId, TIMEOUT: "20000" });
+      if (!header.ok) failures.push(`${name}: the chat header has no ${headerId} within 20 s`);
+      if (offline) {
+        const banner = await maestro.flow("wait-id", { ID: "connection-banner", TIMEOUT: "20000" });
+        if (!banner.ok) failures.push(`${name}: no connection banner within 20 s offline`);
+      }
+      return snap(name);
+    };
+    await clock.set(todayAt(23, 28));
     const ref = await driver.createChat({ title: "Phone store cold start", reply: "Short reply for the phone store check.", intervalMs: 30 });
     await driver.openChat(ref);
     let done = 0;
@@ -132,7 +161,7 @@ export const phoneStore = {
     await simctl.openUrl(chatUrl(ref));
     const cold = await maestro.flow("wait-text", { TEXT: `.*${prompt}.*`, TIMEOUT: "60000" });
     if (!cold.ok) failures.push("offline cold start: the last prompt is not on screen within 60 s");
-    const s1 = await snap("r10-cold-offline");
+    const s1 = await r10Snap("r10-cold-offline", { offline: true });
     if (!s1.texts.some((t) => t.text.includes(prompt))) failures.push("offline cold start: the prompt is not in the chat");
     // The chat header shows the workspace, not the chat title: the stored reply is the second proof.
     if (!s1.texts.some((t) => t.text.includes("Short reply for the phone store check"))) failures.push("offline cold start: the stored reply is not in the chat");
@@ -145,7 +174,7 @@ export const phoneStore = {
     await maestro.flow("wait-composer", {});
     // A text field's accessibility label ("Message agent...") can hide its value from the tree, so
     // the screenshot's drawn text counts as well.
-    const s2 = await snap("r10-draft-restored");
+    const s2 = await r10Snap("r10-draft-restored", { offline: true });
     // The draft can wrap over two lines: match on all drawn text joined, spaces collapsed.
     const drawn2 = [...s2.texts.map((x) => x.text), ...(s2.ocr?.lines ?? []).map((l) => l.text)].join(" ").replace(/\s+/g, " ");
     const restored = { ok: drawn2.includes(draft) };
@@ -154,6 +183,7 @@ export const phoneStore = {
     // Send it offline: it waits in the outbox, then drains once when the link returns.
     await maestro.flow("send", {});
     await driver.idle();
+    await clock.set(todayAt(23, 30));
     link.up();
     try {
       await waitFor(async () => {
@@ -168,7 +198,7 @@ export const phoneStore = {
     const k = t.filter((m) => m.role === "user" && m.text === draft).length;
     if (k !== 1) failures.push(`the offline message is in the chat ${k} times, not once`);
     await driver.refreshScreen();
-    await snap("r10-drained");
+    await r10Snap("r10-drained");
     return { failures, metrics: { drafted: restored.ok, coldStart: cold.ok, sentTimes: k }, screens: ["r10-cold-offline", "r10-draft-restored", "r10-drained"] };
   },
 };
@@ -410,6 +440,47 @@ export const chatSearchHistory = {
   },
 };
 
+export const chatSearchDrop = {
+  id: "chat-search-drop",
+  title: "a search whose reply a dropped connection lost finishes once the app is back",
+  async run({ simctl, snap, maestro, botsHomeUrl, link, waitFor }) {
+    const failures = [];
+    if (!botsHomeUrl) return { failures: ["the bots plugin is not installed in the source tree (plugins/bots pnpm install)"], metrics: {}, screens: [] };
+    await simctl.openUrl(botsHomeUrl);
+    const home = await maestro.flow("wait-id", { ID: "home-menu-trigger", TIMEOUT: "30000" });
+    if (!home.ok) failures.push("the bots home did not open");
+    // The link goes dark before the query is typed, so the search's request is held on its way, then
+    // the socket is reset: the request in flight fails, as on 14 Dec when the daemon's reply met a
+    // closing socket. The app reconnects only once the link is up again.
+    link.down();
+    let metrics = {};
+    try {
+      const typed = await maestro.flow("open-chat-search", { TEXT: DROP_QUERY });
+      if (!typed.ok) failures.push("search could not be opened from the home menu");
+      link.cut();
+      await waitFor(() => link.held > 0, 60_000, "the app is reconnecting");
+      // While the link is down: the search is still under way (a spinner), not "No matches".
+      const during = await snap("chat-search-drop-cut");
+      metrics.duringNoMatches = drawnText(during).includes("No matches");
+      metrics.duringLoading = JSON.stringify(during.tree).includes("command-center-chat-search-loading");
+      if (metrics.duringNoMatches) failures.push(`"No matches" shown while the search waits for the connection`);
+    } finally {
+      link.up();
+    }
+    const shown = await maestro.flow("wait-text", { TEXT: ".*by the north gate.*", TIMEOUT: "60000" });
+    if (!shown.ok) failures.push(`no hit for "${DROP_QUERY}" within 60 s of the app reconnecting (the lost search was never asked again?)`);
+    const s = await snap("chat-search-drop");
+    const ids = JSON.stringify(s.tree);
+    if (!ids.includes(`:${CHAT_ID}`)) failures.push("the archived bot chat is not among the results");
+    if (ids.includes(`:${AGY_CHAT_ID}`)) failures.push("the bot's other-engine chat repeats the same hit from the same log");
+    if (!drawnText(s).includes(DROP_TEXT.slice(0, 30))) failures.push("the matching message is not drawn as the hit's line");
+    if (drawnText(s).includes("No matches")) failures.push(`"No matches" is shown with the hit`);
+    const closed = await maestro.flow("close-chat-search", {});
+    if (!closed.ok) failures.push("command center search sheet did not close after check");
+    return { failures, metrics: { ...metrics, shown: shown.ok }, screens: ["chat-search-drop-cut", "chat-search-drop"] };
+  },
+};
+
 export const DICTATION_STT_MODEL = "parakeet-tdt-0.6b-v2-int8";
 const DICTATION_MODEL_DIR = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8";
 
@@ -541,6 +612,42 @@ async function stopAndRestart({ maestro, snap, link, shotsDir, daemonLog, device
   return { failures, metrics, screens };
 }
 
+/**
+ * DR4: the first press on the mic lands while the app reconnects, for certain. The train of 14 Dec
+ * pressed it by chance during the app's reconnect backoff after the daemon restart, and before DR4
+ * the press did nothing (no recording, no message). Here the link is held and the app's socket
+ * reset, and the press waits until the app's next connect is held at the proxy: the app is
+ * reconnecting, whatever its backoff. The press must record at once; once the link is back the clip
+ * must stream (the daemon logs its start), so the rest of the check runs on a clip recorded offline.
+ * `recordFlow` taps the mic and waits for the recording overlay.
+ */
+async function pressMidReconnect({ maestro, snap, link, daemonLog, waitFor }, prefix, recordFlow) {
+  const logFrom = daemonLog && existsSync(daemonLog) ? statSync(daemonLog).size : 0;
+  link.down();
+  link.cut();
+  let recording;
+  try {
+    try {
+      await waitFor(() => link.held > 0, 60_000, "the app tries to reconnect (a connect held at the link)");
+    } catch {
+      return { failures: ["the app did not try to reconnect within 60 s of its socket being reset"], screens: [] };
+    }
+    recording = await maestro.flow(recordFlow, {});
+    await snap(`${prefix}-pressed-reconnecting`);
+  } finally {
+    link.up();
+  }
+  if (!recording.ok) {
+    return { failures: [`a press on the mic while the app reconnected started no recording (${prefix})`], screens: [`${prefix}-pressed-reconnecting`] };
+  }
+  try {
+    await waitFor(() => /Dictation stream started/.test(readLogFrom(daemonLog, logFrom)), 60_000, "the clip recorded offline streams to the daemon");
+  } catch {
+    return { failures: ["the clip recorded while the app reconnected never reached the daemon (no stream start within 60 s of the link coming back)"], screens: [`${prefix}-pressed-reconnecting`] };
+  }
+  return { failures: [], screens: [`${prefix}-pressed-reconnecting`] };
+}
+
 function noModels(modelsDir) {
   if (modelsDir && existsSync(join(modelsDir, DICTATION_MODEL_DIR))) return null;
   return { failures: [`no local speech models at ${modelsDir ?? "(no --models)"}: copy ${DICTATION_MODEL_DIR} and silero-vad there`], metrics: {}, screens: [] };
@@ -559,12 +666,10 @@ export const dictationRestart = {
     await driver.openChat(ref);
     await driver.stopPolling();
     await maestro.flow("wait-composer", {});
-    const recording = await maestro.flow("dictation-record", {});
-    if (!recording.ok) {
-      await snap("dictation-not-recording");
-      return { failures: ["dictation did not start from the composer mic (unavailable, or no microphone)"], metrics: {}, screens: ["dictation-not-recording"] };
-    }
-    return stopAndRestart(ctx, "dictation");
+    const pressed = await pressMidReconnect(ctx, "dictation", "dictation-record");
+    if (pressed.failures.length) return { failures: pressed.failures, metrics: {}, screens: pressed.screens };
+    const r = await stopAndRestart(ctx, "dictation");
+    return { ...r, screens: [...pressed.screens, ...r.screens] };
   },
 };
 
@@ -589,12 +694,10 @@ export const groupDictationRestart = {
       await snap("group-dictation-no-group");
       return { failures: ["the group's first message is not on screen within 30 s"], metrics: {}, screens: ["group-dictation-no-group"] };
     }
-    const recording = await maestro.flow("group-dictation-record", {});
-    if (!recording.ok) {
-      await snap("group-dictation-not-recording");
-      return { failures: ["dictation did not start from the group composer's mic (no mic, unavailable, or no microphone)"], metrics: {}, screens: ["group-dictation-not-recording"] };
-    }
-    return stopAndRestart(ctx, "group-dictation");
+    const pressed = await pressMidReconnect(ctx, "group-dictation", "group-dictation-record");
+    if (pressed.failures.length) return { failures: pressed.failures, metrics: {}, screens: pressed.screens };
+    const r = await stopAndRestart(ctx, "group-dictation");
+    return { ...r, screens: [...pressed.screens, ...r.screens] };
   },
 };
 
@@ -850,4 +953,4 @@ export const codexPicker = {
   },
 };
 
-export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, codexPicker, reconnectTiming, chatSearchHistory, dictationRestart, groupDictationRestart, composerOverlap];
+export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, codexPicker, reconnectTiming, chatSearchHistory, chatSearchDrop, dictationRestart, groupDictationRestart, composerOverlap];

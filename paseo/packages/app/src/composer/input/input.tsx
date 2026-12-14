@@ -28,6 +28,7 @@ import CornerDownLeft from "lucide-react-native/icons/corner-down-left";
 import Plus from "lucide-react-native/icons/plus";
 import Square from "lucide-react-native/icons/square";
 import { useDictation } from "@/hooks/use-dictation";
+import { isDaemonLinkRecovering } from "@/hooks/use-dictation.shared";
 import { DictationOverlay } from "@/components/dictation-controls";
 import { RealtimeVoiceOverlay } from "@/components/realtime-voice-overlay";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -858,8 +859,8 @@ async function startDictationIfAvailableImpl(ctx: StartDictationContext): Promis
     ctx.toast.error(ctx.dictationUnavailableMessage);
     return;
   }
-  // useDictation applies canStartDictation itself, and lets the mic take the next clip while
-  // the stopped one waits for a reconnect (DR3).
+  // useDictation applies canStartDictation itself: mid-reconnect a press records and streams once
+  // the link is back (DR3, DR4); a press the host cannot take says why.
   await ctx.startDictation();
 }
 
@@ -937,8 +938,10 @@ function computeIsDictationStartEnabled(
   isReadyForDictation: boolean | undefined,
   isConnected: boolean,
   disabled: boolean,
+  linkRecovering: boolean,
 ): boolean {
-  return (isReadyForDictation ?? isConnected) && !disabled;
+  // Mid-reconnect the mic stays live: a press records and streams once the link is back (DR4).
+  return ((isReadyForDictation ?? isConnected) || linkRecovering) && !disabled;
 }
 
 function isPhoneComposer(isCompact: boolean): boolean {
@@ -1334,12 +1337,14 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       [client, disabled, dictationUnavailableMessage, isReadyForDictation],
     );
 
+    const dictationComposerEnabled = useCallback(() => !disabled, [disabled]);
     const canConfirmDictation = useCallback(() => client?.isConnected ?? false, [client]);
     const isConnected = client?.isConnected ?? false;
     const isDictationStartEnabled = computeIsDictationStartEnabled(
       isReadyForDictation,
       isConnected,
       disabled,
+      isDaemonLinkRecovering(client),
     );
 
     const {
@@ -1362,6 +1367,7 @@ export const MessageInput = forwardRef<MessageInputRef, MessageInputProps>(
       onTranscript: handleDictationTranscript,
       onError: handleDictationError,
       canStart: canStartDictation,
+      composerEnabled: dictationComposerEnabled,
       canConfirm: canConfirmDictation,
       enableDuration: true,
     });

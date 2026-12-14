@@ -417,6 +417,8 @@ export class DictationStreamManager {
       finalSeq: null,
       finalTimeout: null,
     });
+    // The iOS sim check reads it (debug) to know a clip recorded offline reached the daemon.
+    this.logger.debug({ dictationId, format }, "Dictation stream started");
 
     stt.on("committed", ({ segmentId, auto }) => {
       const state = this.streams.get(dictationId);

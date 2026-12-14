@@ -14,6 +14,8 @@
 #                     Releases keep their own copy of the gate's results on the host (ios-sim-gate.sh).
 #   <root>/apps/*     the per-commit app cache (mac/slots.sh). Keeps the newest IOS_SIM_KEEP_APPS (4)
 #                     and the one apps/last-<flavour> points to; half-copied *.tmp.* older than the grace.
+#   <root>/xctest-runner/*  Maestro's XCTest runner unpacked once per driver jar (lib/xcuitest-client.mjs).
+#                     Keeps the newest IOS_SIM_KEEP_RUNNERS (2); half-unpacked *.tmp-* older than the grace.
 #   <dd>/dinobot-*    Xcode DerivedData folders of the TestFlight build scripts (one per build). Keeps
 #                     the newest IOS_SIM_KEEP_DD (3). Nothing else in <dd> is touched.
 # Never touched: <root>/tree, sim<n>, slots, sent and sent.lock (run.sh's upload base), derived-data*, baselines*, bin, nightly, and <except>.
@@ -34,6 +36,7 @@ KEEP_SRC=${IOS_SIM_KEEP_SRC:-3}
 KEEP_RESULTS=${IOS_SIM_KEEP_RESULTS:-20}
 KEEP_DD=${IOS_SIM_KEEP_DD:-3}
 KEEP_APPS=${IOS_SIM_KEEP_APPS:-4}
+KEEP_RUNNERS=${IOS_SIM_KEEP_RUNNERS:-2}
 GRACE=${IOS_SIM_SRC_GRACE_MIN:-720}
 
 remove() {
@@ -78,6 +81,18 @@ if [ -d "$ROOT/apps" ]; then
     n=$((n + 1))
     [ "$n" -le "$KEEP_APPS" ] && continue
     printf '%s\n' "$LAST" | grep -qxF "$(basename "$d")" && continue
+    remove "$d"
+  done
+fi
+
+if [ -d "$ROOT/xctest-runner" ]; then
+  n=0
+  newest "$ROOT/xctest-runner" '*' | while read -r d; do
+    case $(basename "$d") in
+      *.tmp-*) young "$d" || remove "$d"; continue ;;
+    esac
+    n=$((n + 1))
+    [ "$n" -le "$KEEP_RUNNERS" ] && continue
     remove "$d"
   done
 fi

@@ -5,7 +5,11 @@ import { act, renderHook } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SessionOutboundMessage } from "@getpaseo/protocol/messages";
 import type { DictationAudioSourceConfig } from "./use-dictation-audio-source.types";
-import { resolveInterruptedDictation } from "./use-dictation.shared";
+import {
+  DICTATION_HOST_OFFLINE_MESSAGE,
+  DICTATION_NOT_READY_MESSAGE,
+  resolveInterruptedDictation,
+} from "./use-dictation.shared";
 import {
   DICTATION_NO_SPEECH_MESSAGE,
   DICTATION_NOTHING_RECORDED_MESSAGE,
@@ -915,6 +919,15 @@ class LinkedDurableFakeClient extends DurableFakeClient {
   reconnect(): void {
     this.setStatus("connected");
   }
+  /** Between reconnect attempts (the backoff after a refused connect): disconnected, no auth failure. */
+  backoff(): void {
+    this.setStatus("disconnected");
+  }
+  /** Gone for good: the host refused the credentials, the client stops reconnecting. */
+  refuseAuth(): void {
+    this.authFailureReason = "invalid credentials";
+    this.setStatus("disconnected");
+  }
   override async startDictationStream(
     dictationId: string,
     format: string,
@@ -1086,13 +1099,141 @@ describe("DR3: the link drops between Stop and delivery", () => {
     expect(screen.onError).not.toHaveBeenCalled();
     expect(dictationVault.list()).toEqual([]);
   });
+});
 
-  it("a fresh recording still needs the host when no clip is waiting", async () => {
+describe("DR4: a press on the mic while the host reconnects", () => {
+  beforeEach(async () => {
+    mocks.audioConfig = null;
+    vi.clearAllMocks();
+    await dictationVault.resetForTests();
+  });
+
+  function mountComposer(
+    client: LinkedDurableFakeClient,
+    options: { ready?: () => boolean; enabled?: () => boolean } = {},
+  ) {
+    const onTranscript = vi.fn();
+    const onError = vi.fn();
+    const onPermanentFailure = vi.fn();
+    const hook = renderHook(() =>
+      useDictation({
+        client: client as never,
+        serverId: "host-1",
+        target: TARGET,
+        onTranscript,
+        onError,
+        onPermanentFailure,
+        // As computeCanStartDictation: a live socket and dictation ready on the host.
+        canStart: () => client.isConnected && (options.ready ? options.ready() : true),
+        composerEnabled: options.enabled,
+        canConfirm: () => client.isConnected,
+        stopTailMs: 0,
+      }),
+    );
+    return { hook, onTranscript, onError, onPermanentFailure };
+  }
+
+  async function press(screen: ReturnType<typeof mountComposer>, segments: number) {
+    await act(() => screen.hook.result.current.startDictation());
+    act(() => {
+      for (let i = 0; i < segments; i++) mocks.audioConfig!.onAudioSegment("AAAA");
+    });
+    await flushLong();
+  }
+
+  async function stop(screen: ReturnType<typeof mountComposer>) {
+    await act(async () => {
+      void screen.hook.result.current.confirmDictation();
+    });
+    await flushLong();
+  }
+
+  it("host restart: a press in the reconnect backoff records, streams once the link is back, and delivers", async () => {
     const client = new LinkedDurableFakeClient();
-    const screen = mountLinked(client);
+    const screen = mountComposer(client);
+    // The daemon restarts: the socket drops, a connect is refused, the client waits to retry.
+    act(() => client.drop());
+    act(() => client.backoff());
+
+    await press(screen, 3);
+    expect(mocks.audioStart).toHaveBeenCalledTimes(1);
+    expect(screen.hook.result.current.isRecording).toBe(true);
+    expect(screen.hook.result.current.status).toBe("recording");
+    expect(client.starts).toEqual([]);
+    expect(screen.onError).not.toHaveBeenCalled();
+
+    act(() => client.reconnect());
+    await flushLong();
+    // The stream starts on the reconnect under the clip's own id, with the audio held meanwhile.
+    expect(client.starts).toHaveLength(1);
+    const clipId = client.starts[0]!.dictationId;
+    expect(dictationVault.list().map((record) => record.dictationId)).toEqual([clipId]);
+    expect(client.chunks).toBe(3);
+
+    act(() => mocks.audioConfig!.onAudioSegment("AAAA"));
+    await stop(screen);
+    expect(client.finishes).toEqual([{ dictationId: clipId, finalSeq: 3 }]);
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "the sentence I was saying",
+    ]);
+    expect(screen.onError).not.toHaveBeenCalled();
+    expect(screen.hook.result.current.status).toBe("idle");
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("a press while connecting, stopped before the link is back: the clip finishes on the reconnect", async () => {
+    const client = new LinkedDurableFakeClient();
+    const screen = mountComposer(client);
+    act(() => client.drop());
+
+    await press(screen, 2);
+    expect(screen.hook.result.current.isRecording).toBe(true);
+    await stop(screen);
+    expect(screen.hook.result.current.isRecording).toBe(false);
+    expect(screen.hook.result.current.status).toBe("uploading");
+    expect(client.finishes).toEqual([]);
+
+    act(() => client.reconnect());
+    await flushLong();
+    expect(client.starts).toHaveLength(1);
+    expect(client.finishes).toEqual([{ dictationId: client.starts[0]!.dictationId, finalSeq: 1 }]);
+    expect(screen.onTranscript.mock.calls.map((call) => call[0])).toEqual([
+      "the sentence I was saying",
+    ]);
+    expect(screen.onError).not.toHaveBeenCalled();
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("the host is gone for good (credentials refused): the press says why instead of nothing", async () => {
+    const client = new LinkedDurableFakeClient();
+    const screen = mountComposer(client);
+    act(() => client.refuseAuth());
+
+    await act(() => screen.hook.result.current.startDictation());
+    expect(mocks.audioStart).not.toHaveBeenCalled();
+    expect(screen.hook.result.current.status).toBe("idle");
+    expect(screen.onError).toHaveBeenCalledTimes(1);
+    expect(screen.onError.mock.calls[0]![0].message).toBe(DICTATION_HOST_OFFLINE_MESSAGE);
+    expect(dictationVault.list()).toEqual([]);
+  });
+
+  it("connected but dictation not ready on the host: the press says so", async () => {
+    const client = new LinkedDurableFakeClient();
+    const screen = mountComposer(client, { ready: () => false });
+    await act(() => screen.hook.result.current.startDictation());
+    expect(mocks.audioStart).not.toHaveBeenCalled();
+    expect(screen.onError.mock.calls.map((call) => call[0].message)).toEqual([
+      DICTATION_NOT_READY_MESSAGE,
+    ]);
+  });
+
+  it("a disabled composer does not record, even mid-reconnect", async () => {
+    const client = new LinkedDurableFakeClient();
+    const screen = mountComposer(client, { enabled: () => false });
     act(() => client.drop());
     await act(() => screen.hook.result.current.startDictation());
+    expect(mocks.audioStart).not.toHaveBeenCalled();
     expect(screen.hook.result.current.status).toBe("idle");
-    expect(client.starts).toEqual([]);
+    expect(dictationVault.list()).toEqual([]);
   });
 });

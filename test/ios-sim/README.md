@@ -119,8 +119,8 @@ latency gate; this layer checks behaviour on the real app.
 | `group-chat` | fix/groupchat-blank: a group opened by link shows its messages and the composer under the chat header. With a draft typed, the composer shows Send now and no Assign toggle (GD1 S5; screen `group-chat-draft`). |
 | `usage-sheet-keyboard` | A sheet opened from the composer with the keyboard up is drawn above the keyboard; the draft stays. |
 | `home-sheets` | fix/archived-sheet-stack: on the bots home, open the group from its row and go Back twice, then open each "⋯" sheet (Archived, New bot, New group chat): closing it once leaves the home (OCR; stacked sheets each need a close), and the archived bot is drawn once. |
-| `dictation-restart` | fix/dictation-restart-gap (DR1). The daemon is restarted with dictation on (local speech, `--models`) for this check only; the others run with dictation off. In a chat, the composer mic starts a recording. Then the link is held (`down()`), so the stopped clip stays "transcribing" however long Maestro takes, and one flow taps Stop ("Insert transcription"), screenshots the overlay (`dictation-stopped.png`), and must find its mic (`dictation-start-again`) within 3 s and record again with it (`dictation-recording-again.png`). Without the mic, `dictation-stuck` shows the overlay while the clip transcribes. The simulator records the Mac's input (silence here), so the clips end as "No speech was heard". DR3 (fix/dictation-reconnect): the flow keeps the link held until the app shows "Reconnecting to host" (its liveness check gave up on the socket, as in the v0.1.25 dry run; `dictation-reconnecting.png`), then Stop and the overlay's mic must still record (`dictation-recording-offline.png`). The link comes back, `dictation-outcome` stops the last clip and waits for the outcome. Silence ends as "Dictation failed: No speech was heard" (expected; the overlay cuts it to two lines, waived in `text-allow.json`). Any other failure fails the check: on screen, or in the app's log since the check began (`device.log`, "[useDictation] Failed to complete dictation", e.g. the old 30 s "Timed out waiting for dictation stream delivery", which the vault's later retry hides from the end screen). So does a daemon log (debug for this check) with no "Dictation stream resumed": the stopped clip must be finished under its own id. `dictation-outcome.png` is the end screen. |
-| `group-dictation-restart` | fix/dictation-restart-2 (DR2). `dictation-restart` on a group chat (bots plugin), with dictation on the same way: the group composer's mic (`group-composer-mic`) starts a recording, then with the link held one flow taps Stop, screenshots (`group-dictation-stopped.png`), must find the overlay's mic (`dictation-start-again`) within 3 s and record again (`group-dictation-recording-again.png`). The overlay is the app's; the plugin has to pass it `onStartAgain` for the mic to show. Without it, `group-dictation-stuck`. DR3: the same reconnect steps and outcome as `dictation-restart` (the group screen shows the drop as "Connection timed out", not the toast) (`group-dictation-reconnecting.png`, `group-dictation-recording-offline.png`, `group-dictation-outcome.png`). |
+| `dictation-restart` | fix/dictation-restart-gap (DR1). The daemon is restarted with dictation on (local speech, `--models`) for this check only; the others run with dictation off. In a chat, the composer mic starts a recording, pressed while the app reconnects (DR4, fix/dictation-press-reconnect): the link is held and the app's socket reset (`cut()`), and the press waits until the app's next connect is held at the proxy, so it lands mid-reconnect every run (the train of 14 Dec hit the reconnect backoff after a daemon restart by chance, and the press did nothing). It must record at once (`dictation-pressed-reconnecting.png`); the link comes back and the daemon must log "Dictation stream started" within 60 s, the clip recorded offline reaching it. Then the link is held (`down()`), so the stopped clip stays "transcribing" however long Maestro takes, and one flow taps Stop ("Insert transcription"), screenshots the overlay (`dictation-stopped.png`), and must find its mic (`dictation-start-again`) within 3 s and record again with it (`dictation-recording-again.png`). Without the mic, `dictation-stuck` shows the overlay while the clip transcribes. The simulator records the Mac's input (silence here), so the clips end as "No speech was heard". DR3 (fix/dictation-reconnect): the flow keeps the link held until the app shows "Reconnecting to host" (its liveness check gave up on the socket, as in the v0.1.25 dry run; `dictation-reconnecting.png`), then Stop and the overlay's mic must still record (`dictation-recording-offline.png`). The link comes back, `dictation-outcome` stops the last clip and waits for the outcome. Silence ends as "Dictation failed: No speech was heard" (expected; the overlay cuts it to two lines, waived in `text-allow.json`). Any other failure fails the check: on screen, or in the app's log since the check began (`device.log`, "[useDictation] Failed to complete dictation", e.g. the old 30 s "Timed out waiting for dictation stream delivery", which the vault's later retry hides from the end screen). So does a daemon log (debug for this check) with no "Dictation stream resumed": the stopped clip must be finished under its own id. `dictation-outcome.png` is the end screen. |
+| `group-dictation-restart` | fix/dictation-restart-2 (DR2). `dictation-restart` on a group chat (bots plugin), with dictation on the same way: the group composer's mic (`group-composer-mic`) starts a recording, pressed mid-reconnect as there (DR4, `group-dictation-pressed-reconnecting.png`), then with the link held one flow taps Stop, screenshots (`group-dictation-stopped.png`), must find the overlay's mic (`dictation-start-again`) within 3 s and record again (`group-dictation-recording-again.png`). The overlay is the app's; the plugin has to pass it `onStartAgain` for the mic to show. Without it, `group-dictation-stuck`. DR3: the same reconnect steps and outcome as `dictation-restart` (the group screen shows the drop as "Connection timed out", not the toast) (`group-dictation-reconnecting.png`, `group-dictation-recording-offline.png`, `group-dictation-outcome.png`). |
 | `composer-overlap` | fix/composer-chip-look, CO3. A closed Claude Code bot chat (`fixtures/bot-chat.mjs`, seeded in the daemon's home; the plugin's `claude` is a stub and idle-stop keeps the quiet chat from starting it) on the reported model, claude-opus-5-5 at medium. With dictation on (as `dictation-restart`, so the mic is drawn), the composer must show the bots plugin's one engine and model menu (`bots-chat-menu`) drawn as the app's model chip (`ComposerModelChip`, as in v0.1.22): at most 34 pt high, at least 60 pt wide, with no "Claude Code · ..." words and no second model control (`combined-model-selector`). It must end before every other control drawn in the composer on its row (ring, mic, Voice; iOS lists them beside the composer's root, not in it), in light (`composer-overlap-bot`) and dark (`composer-overlap-bot-dark`; the simulator's appearance, set back to light after). One tap on it opens the menu (`composer-overlap-bot-menu`). Then a mock chat gets a long prompt and a one-line reply: at the bottom, both must end above the composer's top and no scroll-to-bottom button is drawn (`composer-overlap-bottom`), and its composer must be as high as the bot chat's (within 1 pt). |
 | `reconnect-timing` | fix/reconnect-timing. The app is sent to the back (Settings in front), its socket is cut, and it is brought to the front. A new foreground (or drop) record must reach the daemon's `diagnostics/reconnect-timing.jsonl` with every phase from attempt to ui, in order. |
 
@@ -137,7 +137,19 @@ Each screen has `screens/<name>.png`, its accessibility tree (`.hierarchy.json`)
   simulator model and iOS version. A missing baseline is reported, not failed. Set the baselines
   with `--update-baselines` after looking at the screens.
 - **Settings and masks** are in `screens.json`. Masks are rectangles in fractions of the screen,
-  for every screen (`*`) or by screen name.
+  for every screen (`*`) or by screen name. Mask only what the screen does not test. `*` masks the
+  Dynamic Island: SpringBoard sometimes draws it black in simctl's screenshot and sometimes not
+  (39k px, three times the limit, on `r10-drained` on 14 Dec), and the app draws nothing there.
+- **Message times** are the daemon's wall clock, shown in the phone's time zone. The layer's daemon
+  runs on a test clock (`lib/daemon-clock.mjs`), at the real time until a check sets it
+  (`useDaemonClock()` in a check's context) before each message, so the times match the baseline
+  on every run. The layer sets it back after the check; setting it never restarts the daemon.
+  A check that restarts the daemon (`restartDaemon`) gets it back once the observer and the app
+  have both said hello to the new one. The phone-store check stamps its messages 23:28 and 23:30, today.
+- **A chat's header** is the back-to-home arrow when a plugin gives the app a mobile home (the
+  bots plugin, loaded when the run includes a bots check: every full run), else the menu icon. A
+  screen waits for the header its run gives before the screenshot. An offline screen also waits
+  for the connection banner, which shows once a fault has held 2 s.
 - **Text check** (`lib/text-check.mjs`). It finds these kinds of problem:
   - `wider`: a text frame sticks out of its parent, or the drawn text sticks out of its frame;
   - `offscreen`: text is cut by the screen edge;
@@ -147,8 +159,8 @@ Each screen has `screens/<name>.png`, its accessibility tree (`.hierarchy.json`)
   Vision's line box can run on over an icon drawn right after a text (a message time's delivery
   tick), sometimes reading it as a symbol (`01:09 ~`). For `wider`, the drawn end is cut back to the
   text's own characters, and a box that runs into the next element on the row is not measured.
-  Message times come from the wall clock and differ per run; the simulator has no clock of its own
-  (only the status bar is fixed), so the check copes with that rather than a fixed clock.
+  Message times on other screens come from the real clock and differ per run, so the check copes
+  with any time.
 
   A text that is one line by design (`numberOfLines={1}`: a list row's message preview) declares it
   with a `testID` that ends in `-one-line`. Its ellipsis is then listed under `waived`, not reported
@@ -171,6 +183,22 @@ to talk to the Node journeys. Maestro is a single CLI the Node layer calls, it i
 React Native apps, and its flows read like the steps a person takes.
 
 Each command is serialised, because two Maestro processes on one simulator interfere.
+
+### The direct driver (`lib/xcuitest-client.mjs`, the default)
+
+Every `maestro test` used to start a JVM, connect to the device, launch Maestro's XCTest runner and
+check it, for every flow (several seconds each, around 100 flows a run). The layer now runs the
+same flow files itself against that same runner, which it starts once per run
+(`xcodebuild test-without-building` on the runner Maestro ships in `lib/maestro-ios-driver.jar`,
+unpacked once per jar into `$IOS_SIM_ROOT/xctest-runner/`) and talks to over its HTTP port. It
+follows Maestro 2.13's commands step by step: the same element lookup (`lib/hierarchy.mjs`: text and
+id regexes, deepest match, off-screen elements dropped), the same timeouts (17 s for
+`extendedWaitUntil`, 7 s for `when` and optional taps, counted from the last screen-changing
+command), the same settling after taps, swipes and typing, the same `hideKeyboard`, `clearState` and
+`waitForAnimationToEnd`. The flow files (`lib/flow-yaml.mjs`) are unchanged and still run under
+Maestro; a construct the driver does not know fails the run instead of being skipped. There are no
+retries: a failed command fails the flow, with the screen and hierarchy saved as Maestro does.
+`IOS_SIM_DRIVER=maestro` runs the flows through the Maestro CLI as before.
 
 ## Settings
 
@@ -200,7 +228,8 @@ On the Mac:
 - `IOS_SIM_PREBUILD_CACHE=0`: run `expo prebuild` even when the slot's `ios/` has the same native inputs.
 - `IOS_SIM_DEVICE`: the simulator model.
 - `IOS_SIM_BASELINES`: the baselines folder.
-- `IOS_SIM_MAESTRO`: the path to the Maestro CLI.
+- `IOS_SIM_MAESTRO`: the path to the Maestro CLI (its `lib/maestro-ios-driver.jar` holds the runner the direct driver starts).
+- `IOS_SIM_DRIVER`: `xcuitest` (default: flows run by `lib/xcuitest-client.mjs`) or `maestro` (one `maestro test` per flow).
 - `IOS_SIM_PORT`: the base port; slot n's daemon listens on `IOS_SIM_PORT + 10n` (default 6797, so 6807, 6817, ...).
 - `IOS_SIM_DRIVER_PORT`: base for the Maestro iOS driver port that `maestro hierarchy` uses; slot n uses `IOS_SIM_DRIVER_PORT + n` (default 22100, so 22101, 22102, ...). Without it every slot shares Maestro's fixed 22087, and with two sims one slot can read the other's screen.
 - `IOS_SIM_MODELS`: local speech models for `dictation-restart` (default

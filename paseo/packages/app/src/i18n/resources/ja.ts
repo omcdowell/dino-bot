@@ -87,6 +87,8 @@ export const ja: TranslationResources = {
       placeholder: "コマンド、チャット、ファイル、ワークスペース、エージェントを検索...",
       filePlaceholder: "ファイルを検索...",
       searchingFiles: "ファイルを検索中...",
+      searchingChats: "チャットを検索中...",
+      chatSearchFailed: "チャットの検索に失敗しました",
       noMatches: "一致なし",
       actions: "アクション",
       files: "ファイル",

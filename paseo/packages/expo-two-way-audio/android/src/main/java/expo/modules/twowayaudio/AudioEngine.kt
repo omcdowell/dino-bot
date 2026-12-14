@@ -14,9 +14,9 @@ import android.os.Build
 import android.os.PowerManager
 import android.util.Log
 import androidx.annotation.RequiresApi
-import java.util.LinkedList
-import java.util.Queue
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.pow
 
 
@@ -29,7 +29,10 @@ class AudioEngine (context: Context) {
     private lateinit var audioManager: AudioManager
     private lateinit var audioTrack: AudioTrack
     private var audioFocusRequest: AudioFocusRequest? = null
-    private val audioSampleQueue: Queue<ByteArray> = LinkedList()
+    // Filled from the JS thread, drained on the playback thread.
+    private val audioSampleQueue = ConcurrentLinkedQueue<ByteArray>()
+    private val playbackScheduled = AtomicBoolean(false)
+    private var audioDeviceCallback: android.media.AudioDeviceCallback? = null
     private var echoCanceler: AcousticEchoCanceler? = null
     private var noiseSuppressor: NoiseSuppressor? = null
     private val executorServiceMicrophone = Executors.newFixedThreadPool(1)
@@ -44,9 +47,9 @@ class AudioEngine (context: Context) {
     private var playbackWrites = 0
     private var playbackWriteBytes = 0L
 
-    var isRecording = false
+    @Volatile var isRecording = false
     private var isRecordingBeforePause = false
-    var isPlaying = false
+    @Volatile var isPlaying = false
 
     // Callbacks
     var onMicDataCallback: ((ByteArray) -> Unit)? = null
@@ -89,7 +92,7 @@ class AudioEngine (context: Context) {
         }
 
         // Listen for changes in audio routing
-        audioManager.registerAudioDeviceCallback(object:android.media.AudioDeviceCallback(){
+        val deviceCallback = object:android.media.AudioDeviceCallback(){
             override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>?) {
                 Log.d("AudioEngine", "onAudioDevicesAdded")
                 super.onAudioDevicesAdded(addedDevices)
@@ -104,7 +107,9 @@ class AudioEngine (context: Context) {
                     updateAudioRouting()
                 }
             }
-        }, null)
+        }
+        audioDeviceCallback = deviceCallback
+        audioManager.registerAudioDeviceCallback(deviceCallback, null)
 
         val bufferSize = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
@@ -367,8 +372,10 @@ class AudioEngine (context: Context) {
                 Log.d("AudioEngine", "Mic sample tap stopped.")
             }catch (e: Exception){
                 Log.e("AudioEngine", "Error reading mic sample data", e)
-                isRecording = false
-                tearDown()
+                // Free the recorder and give the session back, but keep the engine usable: the
+                // module still holds it, and tearDown() now releases the player for good.
+                stopRecording()
+                releaseAudioSession()
                 throw e
             }
         }
@@ -379,9 +386,18 @@ class AudioEngine (context: Context) {
         isRecording = false
         if (audioRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
             audioRecord.stop()
-            audioRecord.release()
         }
+        // Release in every state: a recorder that never reached RECORDING still holds the mic.
+        audioRecord.release()
+        releaseVoiceEffects()
         onInputVolumeCallback?.invoke(0.0F)
+    }
+
+    private fun releaseVoiceEffects() {
+        echoCanceler?.release()
+        echoCanceler = null
+        noiseSuppressor?.release()
+        noiseSuppressor = null
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
@@ -410,26 +426,33 @@ class AudioEngine (context: Context) {
                 "head=${data.take(12).joinToString(" ") { byte -> "%02x".format(byte.toInt() and 0xff) }}"
         )
         flushBridgeStats("queue")
-        if (!isPlaying) {
-            playAudioFromSampleQueue()
-        }
+        playAudioFromSampleQueue()
     }
 
+    /**
+     * One drain task at a time. The task re-checks the queue after giving up the flag, so a
+     * chunk queued between its last poll and the flag reset is still played, not stranded.
+     */
     private fun playAudioFromSampleQueue() {
+        if (!playbackScheduled.compareAndSet(false, true)) return
         executorServicePlayback.execute{
             isPlaying = true
             try {
-                while (audioSampleQueue.isNotEmpty()){
+                while (true) {
                     val data = audioSampleQueue.poll()
-                    if (data != null){
+                    if (data != null) {
                         playSample(data)
                         val audioVolume = calculateRMSLevel(data)
                         onOutputVolumeCallback?.invoke(audioVolume)
-                    }else{
+                        continue
+                    }
+                    playbackScheduled.set(false)
+                    if (audioSampleQueue.isEmpty() || !playbackScheduled.compareAndSet(false, true)) {
                         break
                     }
                 }
             }catch (e: Exception){
+                playbackScheduled.set(false)
                 Log.e("AudioEngine", "Error playing audio", e)
                 e.printStackTrace()
             }finally {
@@ -514,7 +537,13 @@ class AudioEngine (context: Context) {
     @SuppressLint("NewApi")
     fun tearDown() {
         stopRecording()
+        releaseVoiceEffects()
+        audioSampleQueue.clear()
+        executorServicePlayback.shutdownNow()
         audioTrack.stop()
+        audioTrack.release()
+        audioDeviceCallback?.let { audioManager.unregisterAudioDeviceCallback(it) }
+        audioDeviceCallback = null
         releaseCommunicationRoute()
         audioFocusRequest?.let { request ->
             audioManager.abandonAudioFocusRequest(request)
@@ -531,7 +560,9 @@ class AudioEngine (context: Context) {
         val floatBuffer = FloatArray(buffer.size / 2)
         for (i in floatBuffer.indices) {
             // Combine two bytes into a 16-bit signed integer
-            val sample = (buffer[i * 2].toInt() or (buffer[i * 2 + 1].toInt() shl 8)).toShort()
+            // The low byte must be masked: toInt() sign-extends, so a low byte >= 0x80 would
+            // set all the high bits and wipe out the high byte.
+            val sample = ((buffer[i * 2].toInt() and 0xff) or (buffer[i * 2 + 1].toInt() shl 8)).toShort()
             // Normalize sample to -1.0 to 1.0 range for FloatArray
             floatBuffer[i] = sample / 32768.0f
         }

@@ -86,6 +86,8 @@ export const zhCN: TranslationResources = {
       placeholder: "搜索命令、聊天、文件、工作区和 Agent...",
       filePlaceholder: "搜索文件...",
       searchingFiles: "正在搜索文件...",
+      searchingChats: "正在搜索聊天...",
+      chatSearchFailed: "聊天搜索失败",
       noMatches: "没有匹配项",
       actions: "操作",
       files: "文件",

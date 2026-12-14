@@ -16,6 +16,9 @@ const DIR = join(import.meta.dirname, "ios-sim");
 const REPO = join(import.meta.dirname, "..");
 const TMP = join(REPO, ".test-tmp-ios-sim-slots");
 const BIN = join(TMP, "bin");
+// The children's environment: this process's, minus the caller's own iOS sim settings. A gate run
+// with IOS_SIM_SHARDS=2 (or a slot count, a root) in its environment must test the same thing.
+const BASE_ENV = Object.fromEntries(Object.entries(process.env).filter(([k]) => !k.startsWith("IOS_SIM_")));
 
 // shlock as on macOS: takes <file> for <pid> when it is absent or its holder is dead, atomically.
 const SHLOCK = `#!/bin/bash
@@ -41,7 +44,7 @@ after(() => rmSync(TMP, { recursive: true, force: true }));
 function slots(script, env = {}) {
   const r = spawnSync("bash", ["-c", `. "${join(DIR, "mac", "slots.sh")}"; ${script}`], {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${BIN}:${process.env.PATH}`, SIM_POLL: "1", ...env },
+    env: { ...BASE_ENV, PATH: `${BIN}:${process.env.PATH}`, SIM_POLL: "1", ...env },
   });
   return { code: r.status, out: r.stdout.trim(), err: r.stderr };
 }
@@ -87,7 +90,7 @@ describe("sim slots", () => {
     let tried = 0;
     const runs = Array.from({ length: 5 }, () => new Promise((resolve) => {
       const c = spawn("bash", ["-c", `. "${join(DIR, "mac", "slots.sh")}"; if n=$(sim_try_slot "${root}" $$); then echo "got $n"; else echo no; fi; read -r _`], {
-        env: { ...process.env, PATH: `${BIN}:${process.env.PATH}` },
+        env: { ...BASE_ENV, PATH: `${BIN}:${process.env.PATH}` },
       });
       procs.push(c);
       let out = "";
@@ -106,7 +109,7 @@ describe("sim slots", () => {
     const root = join(TMP, "s4");
     assert.equal(slots(`sim_try_slot "${root}" ${LIVE}; sim_try_slot "${root}" ${LIVE}`).out, "1\n2");
     const waiter = spawn("bash", ["-c", `. "${join(DIR, "mac", "slots.sh")}"; echo trying; sim_take_slot "${root}" $$ 60`], {
-      env: { ...process.env, PATH: `${BIN}:${process.env.PATH}`, SIM_POLL: "1", IOS_SIM_MAX_PARALLEL: "2" },
+      env: { ...BASE_ENV, PATH: `${BIN}:${process.env.PATH}`, SIM_POLL: "1", IOS_SIM_MAX_PARALLEL: "2" },
     });
     let out = "";
     waiter.stdout.on("data", (d) => {
@@ -345,7 +348,7 @@ echo "$rc" > exit
     git("-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "fail");
     mkdirSync(join(TMP, "home"), { recursive: true });
     env = {
-      ...process.env,
+      ...BASE_ENV,
       PATH: `${BIN}:${process.env.PATH}`,
       HOME: join(TMP, "home"),
       IOS_SIM_ROOT: join(TMP, "macroot"),

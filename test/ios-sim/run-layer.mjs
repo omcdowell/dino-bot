@@ -6,15 +6,20 @@
 // failure.
 //
 // node test/ios-sim/run-layer.mjs --tree <paseo dir> --udid <sim> --app-id <bundle id> --scheme <scheme>
-//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat,usage-sheet-keyboard,home-sheets,chat-search-history,dictation-restart,group-dictation-restart]
-//   [--port 6797] [--driver-port <maestro hierarchy's iOS driver port>] [--maestro <maestro binary>] [--models <local speech models dir>]
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync } from "node:fs";
+//   --out <dir> --baselines <dir> [--ocr <ocr binary>] [--update-baselines] [--only J2,J3,J4,steer-order,phone-store,mermaid,group-chat,usage-sheet-keyboard,home-sheets,chat-search-history,chat-search-drop,dictation-restart,group-dictation-restart]
+//   [--port 6797] [--driver-port <the iOS XCTest driver's port>] [--maestro <maestro binary>] [--models <local speech models dir>]
+//   [--driver xcuitest|maestro] [--runner-cache <dir for the unpacked XCTest runner>]
+// --driver xcuitest (the default) runs the flows straight against Maestro's XCTest runner
+// (lib/xcuitest-client.mjs, one runner for the run); maestro runs `maestro test` per flow.
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, existsSync, copyFileSync, statSync } from "node:fs";
 import { join, dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { startDaemon, connectObserver } from "./lib/daemon.mjs";
+import { startDaemon, connectObserver, waitForAppSession } from "./lib/daemon.mjs";
+import { clockEnv, setClock } from "./lib/daemon-clock.mjs";
 import { startLinkProxy } from "./lib/link-proxy.mjs";
 import { createMaestro, createSimctl, run } from "./lib/maestro.mjs";
+import { createXcuitest } from "./lib/xcuitest-client.mjs";
 import { createSimulatorDriver, simClock, chatUrl } from "./lib/simulator-driver.mjs";
 import { compareScreens, DEFAULTS } from "./lib/compare.mjs";
 import { checkText } from "./lib/text-check.mjs";
@@ -42,10 +47,14 @@ const { values: a } = parseArgs({
     only: { type: "string" },
     port: { type: "string", default: "6797" },
     "driver-port": { type: "string" },
+    driver: { type: "string", default: "xcuitest" },
+    "runner-cache": { type: "string" },
     models: { type: "string" },
   },
 });
 for (const k of ["tree", "udid", "app-id", "out", "baselines"]) if (!a[k]) { console.error(`--${k} is required`); process.exit(2); }
+if (!["xcuitest", "maestro"].includes(a.driver)) { console.error(`--driver is xcuitest or maestro, not ${a.driver}`); process.exit(2); }
+if (a.driver === "xcuitest" && !a["driver-port"]) { console.error("--driver xcuitest needs --driver-port"); process.exit(2); }
 
 const out = resolve(a.out);
 const shots = join(out, "screens");
@@ -68,7 +77,7 @@ const screensCfg = JSON.parse(readFileSync(join(HERE, "screens.json"), "utf8"));
 const allow = JSON.parse(readFileSync(join(HERE, "text-allow.json"), "utf8"));
 
 const results = { startedAt: new Date().toISOString(), journeys: [], checks: [], screens: [], errors: [] };
-let daemon = null, proxy = null, observer = null, driver = null;
+let daemon = null, proxy = null, observer = null, driver = null, maestro = null;
 // The bots plugin's OptChat home (OPTCHAT_HOME), one per run, under a short /tmp folder: a chat's
 // profile lock is a Unix socket in it (profiles/<bot>/...), and macOS caps a socket path at 103
 // bytes. Under the run folder (results/<stamp>/work/...) the path was 123 bytes on the release gate
@@ -82,8 +91,8 @@ async function main() {
   // The bots plugin (group chat) runs from the source tree next to paseo/ once its pnpm install is done;
   // its bots, groups and rooms are the fixture's, under the run folder.
   const botsPlugin = resolve(a.tree, "..", "plugins", "bots");
-  // The chat-search-history check uses the same bots, an OptChat log and an archived chat under the run folder.
-  const withBots = (want("group-chat") || want("home-sheets") || want("codex-picker") || want("chat-search-history") || want("group-dictation-restart") || want("composer-overlap")) && existsSync(join(botsPlugin, "node_modules"));
+  // The chat-search checks use the same bots, an OptChat log and archived chats under the run folder.
+  const withBots = (want("group-chat") || want("home-sheets") || want("codex-picker") || want("chat-search-history") || want("chat-search-drop") || want("group-dictation-restart") || want("composer-overlap")) && existsSync(join(botsPlugin, "node_modules"));
   const daemonHome = join(workDir, "daemon-home");
   const botsEnv = withBots ? seedGroupChat(join(workDir, "group-chat")) : {};
   if (withBots) {
@@ -92,18 +101,21 @@ async function main() {
     mkdirSync(botsEnv.OPTCHAT_HOME, { recursive: true });
     log(`OPTCHAT_HOME ${botsEnv.OPTCHAT_HOME}`);
   }
-  if (withBots && want("chat-search-history")) {
+  if (withBots && (want("chat-search-history") || want("chat-search-drop"))) {
     Object.assign(botsEnv, seedChatSearch({ dir: join(workDir, "chat-search"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT, optchatHome: botsEnv.OPTCHAT_HOME }));
   }
   if (withBots && want("composer-overlap")) {
     Object.assign(botsEnv, seedBotChat({ dir: join(workDir, "bot-chat"), daemonHome, botsRoot: botsEnv.PASEO_BOTS_ROOT }));
   }
+  // The daemon runs on a test clock from the start, at the real time until a check sets it
+  // (useDaemonClock below), so no check restarts it for that.
+  const clockFile = join(workDir, "daemon-clock");
   const daemonOpts = {
     tree: resolve(a.tree),
     home: daemonHome,
     port: Number(a.port),
     plugins: { "ios-sim-steer-fixture": join(HERE, "fixtures", "steer-order-plugin"), ...(withBots ? { bots: botsPlugin } : {}) },
-    env: botsEnv,
+    env: { ...botsEnv, ...clockEnv(clockFile) },
     log: join(out, "daemon.log"),
   };
   daemon = await startDaemon(daemonOpts);
@@ -111,7 +123,9 @@ async function main() {
   proxy = await startLinkProxy({ targetPort: daemon.port });
   log(`link proxy on 127.0.0.1:${proxy.port}`);
   observer = await connectObserver({ tree: resolve(a.tree), url: daemon.url });
-  const maestro = createMaestro({ udid: a.udid, appId: a["app-id"], flowsDir: join(HERE, "flows"), workDir: join(out, "maestro"), maestro: a.maestro, driverPort: a["driver-port"], log });
+  const flowOpts = { udid: a.udid, appId: a["app-id"], flowsDir: join(HERE, "flows"), workDir: join(out, "maestro"), maestro: a.maestro, driverPort: a["driver-port"], log };
+  maestro = a.driver === "xcuitest" ? createXcuitest({ ...flowOpts, runnerCache: a["runner-cache"] }) : createMaestro(flowOpts);
+  log(`flows through ${a.driver === "xcuitest" ? `the XCTest driver on port ${a["driver-port"]}` : "the maestro CLI"}`);
   const simctl = createSimctl(a.udid);
   // A link opened from outside the app (simctl openurl, a cold start) raises iOS's "Open in ...?"
   // prompt; the open-link flow opens it and confirms the prompt when it shows.
@@ -125,7 +139,9 @@ async function main() {
   const link = {
     down() { proxy.down(); driver.linkChanged("down"); log("link down"); },
     up() { proxy.up(); driver.linkChanged("up"); log("link up"); },
-    cut() { proxy.cut(); },
+    /** Reset the app's open sockets (a hard drop; with down(), its reconnects are held). */
+    cut() { proxy.cut(); log("link cut"); },
+    get held() { return proxy.held; },
   };
   const clock = simClock();
   const waitFor = (c, t, w) => clock.waitFor(c, t, w, driver);
@@ -158,6 +174,8 @@ async function main() {
   let daemonEnv = null;
   async function restartDaemon(extra) {
     await daemon.stop();
+    // The new daemon's lines start here: the app's hello after this byte is its reconnect.
+    const logFrom = existsSync(daemonOpts.log) ? statSync(daemonOpts.log).size : 0;
     // Seen the drop first, so the wait below is for the reconnect, not the old socket.
     for (const t0 = Date.now(); observer.isConnected && Date.now() - t0 < 10_000; ) await new Promise((r) => setTimeout(r, 100));
     daemon = await startDaemon({ ...daemonOpts, env: { ...daemonOpts.env, ...(extra ?? {}) } });
@@ -167,8 +185,20 @@ async function main() {
       if (Date.now() - t0 > 60_000) throw new Error("the observer did not reconnect to the restarted daemon within 60 s");
       await new Promise((r) => setTimeout(r, 200));
     }
-    log(`daemon restarted${extra ? ` with ${Object.keys(extra).join(", ")}` : ""}`);
+    // The observer is back; the next check also needs the app back (its hello to the new daemon).
+    const app = await waitForAppSession(daemonOpts.log, logFrom);
+    log(`daemon restarted${extra ? ` with ${Object.keys(extra).join(", ")}` : ""}; app ${app} reconnected`);
   }
+
+  // A check whose screens show message times sets the daemon's wall time before each message
+  // (lib/daemon-clock.mjs); after the check the daemon is back on the real time.
+  let clockMoved = false;
+  async function setDaemonClock(ms) {
+    const r = await setClock(clockFile, ms ?? Date.now());
+    clockMoved = ms != null;
+    log(`daemon clock ${ms == null ? "back on the real time" : `at ${new Date(ms).toString()}`} (processes ${r.pids.join(", ")})`);
+  }
+  const useDaemonClock = async () => ({ set: (ms) => setDaemonClock(ms), reset: () => setDaemonClock(null) });
 
   const ctxBase = { driver, link, budgets: BUDGETS, waitFor, sleepUntil, now: clock.now, runId: "sim" };
   for (const [j, profile, screen] of [[j2, "lan", "j2-reply"], [j3, "bad3g", "j3-resumed"], [j4, "bad3g", "j4-drained"]]) {
@@ -203,6 +233,10 @@ async function main() {
         observer,
         shotsDir: shots,
         restartDaemon,
+        useDaemonClock,
+        // The bots plugin gives the app a mobile home, so a chat's header is the back-to-home arrow;
+        // without it, the menu icon.
+        pluginHome: withBots,
         modelsDir: a.models ? resolve(a.models) : null,
         appId: a["app-id"],
         daemonHome: daemon.home,
@@ -221,6 +255,9 @@ async function main() {
     if (!proxy.isUp) link.up();
     if (daemonEnv) {
       try { await restartDaemon(null); } catch (e) { r.failures.push(`daemon restart: ${e.message}`); }
+    }
+    if (clockMoved) {
+      try { await setDaemonClock(null); } catch (e) { r.failures.push(`daemon clock reset: ${e.message}`); }
     }
     results.checks.push({ id: c.id, ok: r.failures.length === 0, failures: r.failures, metrics: r.metrics, ms: Math.round(clock.now() - t0), screens: r.screens });
     log(`check ${c.id}: ${r.failures.length ? `FAIL ${r.failures.join("; ")}` : "ok"}`);
@@ -263,6 +300,7 @@ try {
   log(`ERROR ${e?.message ?? e}`);
 } finally {
   try { await driver?.close(); } catch {}
+  try { await maestro?.close?.(); } catch {}
   try { await observer?.close(); } catch {}
   try { await proxy?.close(); } catch {}
   try { await daemon?.stop(); } catch {}

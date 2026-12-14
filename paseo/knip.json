@@ -3,87 +3,101 @@
   "workspaces": {
     ".": {
       "entry": ["scripts/**/*.{js,mjs,cjs,ts}"],
-      "project": ["scripts/**/*.{js,mjs,cjs,ts}"]
+      "project": ["scripts/**/*.{js,mjs,cjs,ts}"],
+      "ignoreDependencies": ["get-port-cli", "lefthook"]
     },
     "packages/server": {
       "entry": [
-        "src/server/index.ts",
-        "src/server/exports.ts",
-        "src/utils/tool-call-parsers.ts",
-        "src/shared/**/*.ts",
-        "src/client/**/*.ts",
-        "src/server/agent/agent-sdk-types.ts",
-        "src/server/agent/provider-manifest.ts",
+        "src/server/plugins/compiler-worker.ts",
+        "src/server/plugins/plugin-process.ts",
+        "src/server/speech/providers/local/worker-process.ts",
+        "src/terminal/terminal-worker-process.ts",
+        "src/terminal/terminal-ts-loader.mjs",
+        "src/server/agent/chat-images/*.cjs",
+        "src/server/hub/test-utils/hub-cli-entry.ts",
+        "src/server/test-utils/outdated-daemon-process.ts",
+        "src/server/test-utils/versioned-daemon.ts",
+        "src/server/plugins/test-fixtures/**/index.server.ts",
         "scripts/**/*.{ts,mts,mjs,cjs,js}",
-        "src/**/*.test.ts",
-        "src/**/*.test.tsx",
-        "src/**/*.e2e.ts",
-        "src/**/*.e2e.tsx"
+        "src/**/*.test.{ts,tsx}"
       ],
-      "project": ["src/**/*.{ts,tsx}", "scripts/**/*.{ts,mts,mjs,cjs,js}"]
+      "project": ["src/**/*.{ts,tsx,mjs,cjs}", "scripts/**/*.{ts,mts,mjs,cjs,js}"],
+      "ignoreDependencies": ["@types/markdown-it", "sherpa-onnx-node"]
+    },
+    "packages/client": {
+      "entry": ["examples/**/*.ts", "src/**/*.test.ts"],
+      "project": ["src/**/*.ts", "examples/**/*.ts"]
+    },
+    "packages/protocol": {
+      "entry": ["src/**/*.ts"],
+      "project": ["src/**/*.ts"]
+    },
+    "packages/plugin": {
+      "entry": ["src/**/*.test.{ts,tsx}"],
+      "project": ["src/**/*.{ts,tsx}"]
     },
     "packages/app": {
+      "expo": false,
       "entry": [
-        "index.ts",
         "app.config.js",
         "babel.config.js",
-        "app/**/*.{ts,tsx}",
+        "targets/*/expo-target.config.js",
+        "metro.config.cjs",
+        "public/sw.js",
+        "src/app/**/*.{ts,tsx}",
+        "src/**/*.{native,web,electron,ios,android}.{ts,tsx}",
+        "src/fdroid/*.{ts,tsx}",
+        "src/components/markdown/fence/mermaid/runtime/entry.ts",
+        "plugins/**/*.js",
+        "modules/**/*.mjs",
+        "scripts/**/*.{js,mjs,cjs,ts}",
         "src/**/*.test.{ts,tsx}",
-        "src/**/*.e2e.{ts,tsx}",
-        "src/**/*.native.{ts,tsx}",
-        "e2e/**/*.{ts,tsx}",
-        "playwright.config.{ts,js}",
-        "vitest.config.{ts,js}",
+        "e2e/**/*.{ts,tsx,js,mjs}",
+        "perf/**/*.{ts,tsx}",
+        "*.test.ts",
+        "plugins/**/*.test.ts",
         "test-stubs/**/*.ts"
       ],
-      "project": ["**/*.{ts,tsx,js,jsx}"],
-      "paths": {
-        "@server/*": ["../server/src/*"]
-      },
-      "ignore": ["android/**", "ios/**", ".expo/**", "dist/**", "scripts/reset-project.js"]
+      "project": ["**/*.{ts,tsx,js,jsx,mjs,cjs}"],
+      "ignoreDependencies": [
+        "buffer",
+        "expo-build-properties",
+        "expo-dev-client",
+        "expo-gradle-jvmargs",
+        "expo-splash-screen",
+        "expo-system-ui",
+        "eas-cli",
+        "@vitest/browser"
+      ]
     },
     "packages/cli": {
-      "entry": ["src/index.ts", "bin/paseo", "src/**/*.test.{ts,tsx}", "tests/**/*.{ts,tsx}"],
+      "entry": ["src/index.ts", "src/**/*.test.{ts,tsx}", "tests/**/*.{ts,tsx}"],
       "project": ["src/**/*.{ts,tsx}", "tests/**/*.{ts,tsx}"]
     },
     "packages/relay": {
-      "entry": ["src/index.ts", "src/e2ee.ts", "src/**/*.test.ts"],
+      "entry": ["src/**/*.test.ts"],
       "project": ["src/**/*.ts"]
     },
     "packages/desktop": {
-      "entry": ["src/main.ts", "src/preload.ts", "src/**/*.test.ts"],
-      "project": ["src/**/*.ts"]
+      "entry": [
+        "src/preload.ts",
+        "src/features/browser-keyboard/guest-preload.ts",
+        "src/**/*.test.ts",
+        "scripts/**/*.{js,mjs,cjs,ts}",
+        "e2e/**/*.{ts,js,mjs}",
+        "capture-harness/**/*.{ts,mjs,js}",
+        "*.cjs"
+      ],
+      "project": ["src/**/*.ts", "scripts/**/*.{js,mjs,cjs,ts}"],
+      "ignoreDependencies": ["@getpaseo/cli", "wait-on"]
     },
     "packages/highlight": {
-      "entry": ["src/index.ts", "src/**/*.test.ts"],
+      "entry": ["src/**/*.test.ts"],
       "project": ["src/**/*.ts"]
     },
     "packages/expo-two-way-audio": {
-      "entry": ["src/index.ts"],
       "project": ["src/**/*.ts"]
     }
   },
-  "ignoreDependencies": [
-    "sherpa-onnx-node",
-    "@playwright/test",
-    "material-icon-theme",
-    "eas-cli",
-    "wait-on",
-    "concurrently",
-    "get-port-cli",
-    "cross-env",
-    "expo-module-scripts",
-    "buffer",
-    "metro-config"
-  ],
-  "ignoreBinaries": [
-    "expo-module",
-    "xed",
-    "eas",
-    "playwright",
-    "powershell",
-    "tsx",
-    "vitest",
-    "open"
-  ]
+  "ignoreBinaries": ["xed", "powershell", "open"]
 }

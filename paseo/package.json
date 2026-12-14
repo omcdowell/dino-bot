@@ -154,7 +154,6 @@
     "patchedDependencies": {
       "@mattermost/react-native-paste-input@2.0.1": "patches/@mattermost__react-native-paste-input@2.0.1.patch",
       "expo-file-system@19.0.21": "patches/expo-file-system@19.0.21.patch",
-      "react-native-draggable-flatlist@4.0.3": "patches/react-native-draggable-flatlist@4.0.3.patch",
       "react-native-gesture-handler@2.28.0": "patches/react-native-gesture-handler@2.28.0.patch",
       "react-native-markdown-display@7.0.2": "patches/react-native-markdown-display@7.0.2.patch",
       "react-native-svg@15.15.3": "patches/react-native-svg@15.15.3.patch",

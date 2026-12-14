@@ -22,7 +22,8 @@
 # IOS_SIM_MAX_PARALLEL, IOS_SIM_APP_CACHE, IOS_SIM_PREBUILD_CACHE, IOS_SIM_MAESTRO, IOS_SIM_DEVICE, IOS_SIM_PORT,
 # IOS_SIM_BASELINES, IOS_SIM_LOCK, IOS_SIM_REUSE_APP=1 (reuse the last built app),
 # IOS_SIM_FLAVOUR (default own), IOS_SIM_MODELS (local speech models for dictation-restart),
-# IOS_SIM_SIMSLIM=0 (do not slim the simulator with simslim), IOS_SIM_SIMSLIM_PROFILE.
+# IOS_SIM_SIMSLIM=0 (do not slim the simulator with simslim), IOS_SIM_SIMSLIM_PROFILE,
+# IOS_SIM_DRIVER (xcuitest, the default, or maestro: what runs the flows; README "The direct driver").
 # Used by release-next.sh before a release; the Mac's nightly agent runs mac/nightly.sh instead.
 set -uo pipefail
 
@@ -146,7 +147,7 @@ echo "ios-sim: tree sent ($sent) in $(( $(date +%s) - t )) s"
 
 # Mac-side settings set here go along (IOS_SIM_LOCK_WAIT, IOS_SIM_MAESTRO, IOS_SIM_DEVICE, ...).
 FWD=""
-for v in IOS_SIM_LOCK IOS_SIM_LOCK_WAIT IOS_SIM_MAX_PARALLEL IOS_SIM_APP_CACHE IOS_SIM_PREBUILD_CACHE IOS_SIM_MAESTRO IOS_SIM_DEVICE IOS_SIM_PORT IOS_SIM_BASELINES IOS_SIM_REUSE_APP IOS_SIM_FLAVOUR IOS_SIM_MODELS IOS_SIM_SIMSLIM IOS_SIM_SIMSLIM_PROFILE; do
+for v in IOS_SIM_LOCK IOS_SIM_LOCK_WAIT IOS_SIM_MAX_PARALLEL IOS_SIM_APP_CACHE IOS_SIM_PREBUILD_CACHE IOS_SIM_MAESTRO IOS_SIM_DEVICE IOS_SIM_PORT IOS_SIM_BASELINES IOS_SIM_REUSE_APP IOS_SIM_FLAVOUR IOS_SIM_MODELS IOS_SIM_SIMSLIM IOS_SIM_SIMSLIM_PROFILE IOS_SIM_DRIVER; do
   [ -n "${!v:-}" ] && FWD+="$v=$(printf '%q' "${!v}") "
 done
 # The run is detached on the Mac (a dropped ssh session must not kill a 30-minute build), then

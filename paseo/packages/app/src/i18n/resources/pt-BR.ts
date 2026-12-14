@@ -87,6 +87,8 @@ export const ptBR: TranslationResources = {
       placeholder: "Buscar comandos, conversas, arquivos, espaços de trabalho e agentes...",
       filePlaceholder: "Pesquisar arquivos...",
       searchingFiles: "Pesquisando arquivos...",
+      searchingChats: "Pesquisando conversas...",
+      chatSearchFailed: "Falha na pesquisa de conversas",
       noMatches: "Nenhuma correspondência",
       actions: "Ações",
       files: "Arquivos",

@@ -16,7 +16,7 @@ import {
   DICTATION_STOP_TAIL_MS,
   DURATION_TICK_MS,
   isDaemonLinkRecovering,
-  mayStartRecording,
+  resolveDictationStart,
   resolveInterruptedDictation,
   toError,
   type DictationStatus,
@@ -41,6 +41,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     onError,
     onPermanentFailure,
     canStart,
+    composerEnabled,
     canConfirm,
     enableDuration = false,
     stopTailMs = DICTATION_STOP_TAIL_MS,
@@ -386,7 +387,9 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     if (previous && !handOff) {
       return;
     }
-    if (!mayStartRecording({ canStart, handOff, client: clientRef.current })) {
+    const gate = resolveDictationStart({ canStart, composerEnabled, client: clientRef.current });
+    if (gate.kind === "blocked") {
+      if (gate.message) reportError(new Error(gate.message), "Dictation could not start");
       return;
     }
 
@@ -417,6 +420,8 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
       if (enableDuration) {
         startDurationTracking();
       }
+      // Pressed mid-reconnect: the audio goes into the vault, and the connection listener above
+      // starts the stream when the link is back (isRecordingRef is already set for it).
       if (client?.isConnected) {
         await startNewStream("start").catch((err: unknown) => {
           // The link dropped while the stream started (a held socket fails its waiters when the
@@ -443,6 +448,7 @@ export function useDictation(options: UseDictationOptions): UseDictationResult {
     canStart,
     clearStreamingState,
     client,
+    composerEnabled,
     enableDuration,
     reportError,
     serverId,

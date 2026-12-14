@@ -21,7 +21,13 @@ export interface UseDictationOptions {
   onPartialTranscript?: (text: string, meta: { requestId: string }) => void;
   onError?: (error: Error) => void;
   onPermanentFailure?: (error: Error, context: { requestId: string }) => void;
+  /** The host can take a recording now (connected, dictation ready). */
   canStart?: () => boolean;
+  /**
+   * The composer itself takes input (not disabled), whatever the host's state. Mid-reconnect,
+   * when canStart is false for want of the link, a press still records if this holds.
+   */
+  composerEnabled?: () => boolean;
   canConfirm?: () => boolean;
   enableDuration?: boolean;
   /** Keep the mic open this long after confirm (default DICTATION_STOP_TAIL_MS). */
@@ -104,16 +110,35 @@ export function resolveInterruptedDictation(input: {
 
 export const DICTATION_INTERRUPTED_MESSAGE = "Dictation was interrupted by another audio source.";
 
+export const DICTATION_HOST_OFFLINE_MESSAGE =
+  "Can't start dictation: the app is not connected to the host.";
+export const DICTATION_NOT_READY_MESSAGE =
+  "Dictation isn't ready on this host yet. Try again in a moment.";
+
+export type DictationStartGate = { kind: "start" } | { kind: "blocked"; message: string | null };
+
 /**
- * The host gate for a new recording. Mid-reconnect the mic still takes the next clip after Stop
- * (a handoff): it records into the vault and streams once the link is back, as the stopped clip
- * finishes then. A fresh recording with nothing waiting still needs the host.
+ * The gate for a press on the mic. Never a silent drop (DR4): a press while the link recovers
+ * (host restart, network change, liveness teardown) records at once into the vault, and the clip
+ * streams under its own id once the link is back (the DR3 path a held clip already takes). A
+ * press the host cannot take says why. Only a disabled composer, whose mic is greyed out, says
+ * nothing.
  */
-export function mayStartRecording(input: {
+export function resolveDictationStart(input: {
   canStart: (() => boolean) | undefined;
-  handOff: boolean;
-  client: Parameters<typeof isDaemonLinkRecovering>[0];
-}): boolean {
-  if (input.canStart ? input.canStart() : true) return true;
-  return input.handOff && isDaemonLinkRecovering(input.client);
+  composerEnabled: (() => boolean) | undefined;
+  client: Pick<
+    import("@getpaseo/client/internal/daemon-client").DaemonClient,
+    "getConnectionState" | "authFailureReason" | "isConnected"
+  > | null;
+}): DictationStartGate {
+  if (input.composerEnabled && !input.composerEnabled()) return { kind: "blocked", message: null };
+  if (input.canStart ? input.canStart() : true) return { kind: "start" };
+  if (isDaemonLinkRecovering(input.client)) return { kind: "start" };
+  return {
+    kind: "blocked",
+    message: input.client?.isConnected
+      ? DICTATION_NOT_READY_MESSAGE
+      : DICTATION_HOST_OFFLINE_MESSAGE,
+  };
 }

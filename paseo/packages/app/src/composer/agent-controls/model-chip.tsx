@@ -3,6 +3,11 @@ import { Text, View, type LayoutChangeEvent, type PressableStateCallbackType } f
 import { StyleSheet } from "react-native-unistyles";
 import { ComboboxTrigger } from "@/components/ui/combobox-trigger";
 import { ComposerToolbarGlyph } from "@/composer/agent-controls/glyph";
+import {
+  emptyThinkingFit,
+  nextThinkingFit,
+  type ThinkingFitState,
+} from "@/composer/agent-controls/model-chip-fit";
 
 interface ComposerModelChipViewProps {
   /** The provider's glyph; null draws none. */
@@ -22,8 +27,6 @@ interface ComposerModelChipViewProps {
   accessibilityLabel: string;
   testID: string;
 }
-
-const FIT_SLACK = 0.5;
 
 /**
  * The compact composer's model chip: provider glyph, model name and the muted thinking level, as one
@@ -112,51 +115,19 @@ export const ComposerModelChipView = forwardRef<View, ComposerModelChipViewProps
   },
 );
 
-interface FitState {
-  key: string | null;
-  labels: number;
-  model: number;
-  thinking: number;
-  /** The labels' width when they were found too narrow for both; null: both shown. */
-  roomWhenHidden: number | null;
-}
-
 /**
  * Whether the thinking label fits beside the model name. Both are measured at their natural width
  * off screen; the labels' own width is the room the row gives them while both are drawn (they
  * shrink to it). Once hidden, the room seen then decides; a new label pair measures again.
+ * The decision itself: model-chip-fit.ts.
  */
 function useThinkingFit(key: string | null) {
-  const [state, setState] = useState<FitState>({
-    key,
-    labels: 0,
-    model: 0,
-    thinking: 0,
-    roomWhenHidden: null,
-  });
-  const current =
-    state.key === key ? state : { key, labels: 0, model: 0, thinking: 0, roomWhenHidden: null };
+  const [state, setState] = useState<ThinkingFitState>(() => emptyThinkingFit(key));
+  const current = state.key === key ? state : emptyThinkingFit(key);
   if (current !== state) setState(current);
 
-  const update = useCallback((patch: Partial<FitState>) => {
-    setState((prev) => {
-      const next = { ...prev, ...patch };
-      const gap = 4;
-      const need = next.model + gap + next.thinking;
-      if (next.roomWhenHidden === null) {
-        if (
-          next.labels > 0 &&
-          next.model > 0 &&
-          next.thinking > 0 &&
-          next.labels + FIT_SLACK < need
-        ) {
-          next.roomWhenHidden = next.labels;
-        }
-      } else if (need <= next.roomWhenHidden + FIT_SLACK) {
-        next.roomWhenHidden = null;
-      }
-      return next;
-    });
+  const update = useCallback((patch: Partial<ThinkingFitState>) => {
+    setState((prev) => nextThinkingFit(prev, patch));
   }, []);
 
   const width = (event: LayoutChangeEvent) => event.nativeEvent.layout.width;

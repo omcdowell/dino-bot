@@ -223,7 +223,14 @@ function useBuiltInRows(
 /** Bot chats shown under Chats before anything is typed, like the other pinned sections. */
 const RECENT_CHAT_LIMIT = 5;
 
-function useBuiltInSections(open: boolean, query: string): CommandCenterResultSection[] {
+function useBuiltInSections(
+  open: boolean,
+  query: string,
+): {
+  sections: CommandCenterResultSection[];
+  chatSearchLoading: boolean;
+  chatSearchError: string | null;
+} {
   const { t } = useTranslation();
   const chatHosts = useChatSearchHosts();
   const chatSearchServerIds = useMemo(
@@ -253,7 +260,7 @@ function useBuiltInSections(open: boolean, query: string): CommandCenterResultSe
     [chatSearch.hits, query, rows.recentChats, showHost, t],
   );
 
-  return useMemo(() => {
+  const sections = useMemo<CommandCenterResultSection[]>(() => {
     if (!open) return [];
     return [
       {
@@ -281,6 +288,11 @@ function useBuiltInSections(open: boolean, query: string): CommandCenterResultSe
       },
     ];
   }, [chats, open, query, rows, t]);
+  return {
+    sections,
+    chatSearchLoading: chatSearch.loading,
+    chatSearchError: chatSearch.error,
+  };
 }
 
 interface CommandCenterState {
@@ -297,6 +309,9 @@ interface CommandCenterState {
   inputRef: React.RefObject<EditingTextInputHandle | null>;
   fileSearchLoading: boolean;
   fileSearchError: string | null;
+  /** The Chats section is still searching (the daemon pages through chat histories). */
+  chatSearchLoading: boolean;
+  chatSearchError: string | null;
   close(): void;
   select(result: CommandCenterResult): void;
   key(key: string): boolean;
@@ -314,7 +329,11 @@ function useCommandCenterState(): CommandCenterState {
   const previousOpenRef = useRef(open);
   const [query, setQueryState] = useState("");
   const [activeId, setActiveId] = useState<string | null>(null);
-  const builtInSections = useBuiltInSections(open, query);
+  const {
+    sections: builtInSections,
+    chatSearchLoading,
+    chatSearchError,
+  } = useBuiltInSections(open, query);
   const {
     entries: fileSearchEntries,
     loading: fileSearchLoading,
@@ -439,6 +458,9 @@ function useCommandCenterState(): CommandCenterState {
     inputRef,
     fileSearchLoading,
     fileSearchError,
+    // The Files scope shows no Chats section, so its search is not this list's business there.
+    chatSearchLoading: scope !== "files" && chatSearchLoading,
+    chatSearchError: scope !== "files" ? chatSearchError : null,
     close,
     select,
     key,
@@ -756,10 +778,47 @@ export function CommandCenter() {
   const keyExtractor = useCallback((row: CommandCenterListRow) => row.key, []);
   const empty = useMemo(
     () =>
-      state.fileSearchError || state.fileSearchLoading ? null : (
+      state.fileSearchError ||
+      state.fileSearchLoading ||
+      state.chatSearchError ||
+      state.chatSearchLoading ? null : (
         <Text style={styles.emptyText}>{t("shell.commandCenter.noMatches")}</Text>
       ),
-    [state.fileSearchError, state.fileSearchLoading, t],
+    [
+      state.chatSearchError,
+      state.chatSearchLoading,
+      state.fileSearchError,
+      state.fileSearchLoading,
+      t,
+    ],
+  );
+  const chatSearchError = useMemo(
+    () =>
+      state.chatSearchError ? (
+        <Text
+          accessibilityLiveRegion="polite"
+          style={styles.errorText}
+          testID="command-center-chat-search-error"
+        >
+          {t("shell.commandCenter.chatSearchFailed")}: {state.chatSearchError}
+        </Text>
+      ) : null,
+    [state.chatSearchError, t],
+  );
+  const searchStatus = (
+    <SearchLoadingIndicator
+      loading={state.fileSearchLoading || state.chatSearchLoading}
+      label={
+        state.fileSearchLoading
+          ? t("shell.commandCenter.searchingFiles")
+          : t("shell.commandCenter.searchingChats")
+      }
+      testID={
+        state.fileSearchLoading
+          ? "command-center-file-search-loading"
+          : "command-center-chat-search-loading"
+      }
+    />
   );
   const fileSearchError = useMemo(
     () =>
@@ -850,12 +909,10 @@ export function CommandCenter() {
             autoCorrect={false}
             autoFocus
           />
-          <FileSearchLoadingIndicator
-            loading={state.fileSearchLoading}
-            label={t("shell.commandCenter.searchingFiles")}
-          />
+          {searchStatus}
         </View>
         {fileSearchError}
+        {chatSearchError}
         <BottomSheetFlatList ref={bottomSheetListRef} {...commonListProps} />
       </IsolatedBottomSheetModal>
     );
@@ -886,12 +943,10 @@ export function CommandCenter() {
                 autoCorrect={false}
                 autoFocus
               />
-              <FileSearchLoadingIndicator
-                loading={state.fileSearchLoading}
-                label={t("shell.commandCenter.searchingFiles")}
-              />
+              {searchStatus}
             </View>
             {fileSearchError}
+            {chatSearchError}
             <FlatList ref={listRef} {...commonListProps} />
           </View>
         </View>
@@ -900,14 +955,22 @@ export function CommandCenter() {
   );
 }
 
-function FileSearchLoadingIndicator({ loading, label }: { loading: boolean; label: string }) {
+function SearchLoadingIndicator({
+  loading,
+  label,
+  testID,
+}: {
+  loading: boolean;
+  label: string;
+  testID: string;
+}) {
   return (
     <View style={styles.fileSearchStatus} testID="command-center-file-search-status">
       {loading ? (
         <View
           accessibilityLabel={label}
           accessibilityRole="progressbar"
-          testID="command-center-file-search-loading"
+          testID={testID}
         >
           <ThemedLoadingSpinner size={14} />
         </View>

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { searchChats, type ChatSearchCandidate, type SearchableMessage } from "./chats.js";
+import { chatHistoryKey, searchChats, type ChatSearchCandidate, type SearchableMessage } from "./chats.js";
 
 function chat(
   id: string,
@@ -228,4 +228,36 @@ it("reads a history that several chats share once, and shows its hit on the most
   });
   expect(result.hits.map((hit) => hit.agentId)).toEqual(["newer", "other-bot"]);
   expect(reads).toEqual(["newer", "other-bot"]);
+});
+
+it("finds a phrase that Markdown syntax splits in the raw text", async () => {
+  const chats = [
+    chat("split", {
+      messages: [
+        { role: "assistant", text: "a **lean** codebase" },
+        { role: "assistant", text: "lean on `the` codebase" },
+      ],
+    }),
+  ];
+  const { readMessages } = reader(chats);
+  const result = await searchChats({
+    candidates: chats,
+    query: "lean codebase",
+    nameLabel: "bot",
+    includeArchived: true,
+    readMessages,
+  });
+  expect(result.hits.map((hit) => hit.snippet)).toEqual(["a lean codebase"]);
+});
+
+it("keys a shared history by its session, whichever provider replays it", () => {
+  // A bot's Claude Code and Antigravity chats both replay the bot's one OptChat log.
+  const session = 'plugin:{"version":1,"data":{"bot":"kit"}}';
+  expect(chatHistoryKey({ provider: "optchat-cc", sessionId: session })).toBe(
+    chatHistoryKey({ provider: "optchat-agy", sessionId: session }),
+  );
+  expect(chatHistoryKey({ provider: "pi", sessionId: "/sessions/a.jsonl" })).not.toBe(
+    chatHistoryKey({ provider: "pi", sessionId: "/sessions/b.jsonl" }),
+  );
+  expect(chatHistoryKey(null)).toBeNull();
 });

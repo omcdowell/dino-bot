@@ -7,7 +7,11 @@ import { inboundEntry, type InboundHandlerGroup } from "./protocol-registry.js";
 import { existingHeadsLog, HeadsSync, headsLogFor } from "./session/sync/heads-sync.js";
 import type { SyncCursor } from "@getpaseo/protocol/sync-cursor";
 import { searchTimeline } from "./agent/chat-search/index.js";
-import { ChatSearchCancelledError, searchChats } from "./agent/chat-search/chats.js";
+import {
+  ChatSearchCancelledError,
+  chatHistoryKey,
+  searchChats,
+} from "./agent/chat-search/chats.js";
 import type { BrowserToolsBroker } from "./browser-tools/broker.js";
 import { BrowserAutomationHostCapabilitySchema } from "@getpaseo/protocol/browser-automation/capabilities";
 import type {
@@ -8638,9 +8642,7 @@ export class Session {
           archivedAt: record.archivedAt ?? null,
           workspaceId: record.workspaceId ?? null,
           lastActivityAt: record.lastActivityAt ?? record.updatedAt ?? null,
-          historyKey: record.persistence
-            ? `${record.persistence.provider}\0${record.persistence.sessionId}`
-            : null,
+          historyKey: chatHistoryKey(record.persistence),
         })),
         query: msg.query,
         nameLabel: msg.nameLabel,

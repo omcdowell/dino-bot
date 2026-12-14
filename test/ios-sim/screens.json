@@ -5,7 +5,14 @@
     "maxDiffRatio": 0.004
   },
   "masks": {
-    "*": [],
+    "*": [
+      {
+        "x": 0.335,
+        "y": 0.012,
+        "w": 0.33,
+        "h": 0.048
+      }
+    ],
     "home": [
       {
         "x": 0.06,
@@ -21,5 +28,6 @@
       }
     ]
   },
-  "$comment_home": "home: the plugin paths' second lines name the run's slot tree (sim1, sim2, ...; mac/slots.sh), so their text differs per slot. The first line (the work folder) is still compared."
+  "$comment_home": "home: the plugin paths' second lines name the run's slot tree (sim1, sim2, ...; mac/slots.sh), so their text differs per slot. The first line (the work folder) is still compared.",
+  "$comment_island": "'*': the Dynamic Island. SpringBoard, not the app, sometimes draws it as a black pill in simctl's screenshot (pixels x 415-790, y 40-152 of 1206x2622; 39k px on r10-drained in the 14 Dec train, also on home-sheet-new-bot), and sometimes not. The app draws nothing there; the clock (left) and the status icons (right) stay compared."
 }

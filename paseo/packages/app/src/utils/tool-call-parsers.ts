@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { HighlightToken } from "@getpaseo/highlight";
+import { ALIGN_MATCH, ALIGN_REMOVE, alignSequences } from "./lcs-align";
 
 export interface DiffSegment {
   text: string;
@@ -59,35 +60,18 @@ function computeWordLevelDiff(
   const oldWords = splitIntoWords(oldLine);
   const newWords = splitIntoWords(newLine);
 
-  const m = oldWords.length;
-  const n = newWords.length;
-
-  // LCS to find common words
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      if (oldWords[i] === newWords[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-
-  // Mark which words are in LCS (unchanged)
+  // Mark which words are in the LCS (unchanged)
   const oldInLCS = new Set<number>();
   const newInLCS = new Set<number>();
-
   let i = 0;
   let j = 0;
-  while (i < m && j < n) {
-    if (oldWords[i] === newWords[j]) {
+  for (const op of alignSequences(oldWords, newWords)) {
+    if (op === ALIGN_MATCH) {
       oldInLCS.add(i);
       newInLCS.add(j);
       i += 1;
       j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (op === ALIGN_REMOVE) {
       i += 1;
     } else {
       j += 1;
@@ -143,46 +127,21 @@ export function buildLineDiff(originalText: string, updatedText: string): DiffLi
     return [];
   }
 
-  const m = originalLines.length;
-  const n = updatedLines.length;
-  const dp: number[][] = Array.from({ length: m + 1 }, () => Array(n + 1).fill(0));
-
-  for (let i = m - 1; i >= 0; i -= 1) {
-    for (let j = n - 1; j >= 0; j -= 1) {
-      if (originalLines[i] === updatedLines[j]) {
-        dp[i][j] = dp[i + 1][j + 1] + 1;
-      } else {
-        dp[i][j] = Math.max(dp[i + 1][j], dp[i][j + 1]);
-      }
-    }
-  }
-
   const diff: DiffLine[] = [];
-
   let i = 0;
   let j = 0;
-  while (i < m && j < n) {
-    if (originalLines[i] === updatedLines[j]) {
+  for (const op of alignSequences(originalLines, updatedLines)) {
+    if (op === ALIGN_MATCH) {
       diff.push({ type: "context", content: ` ${originalLines[i]}` });
       i += 1;
       j += 1;
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+    } else if (op === ALIGN_REMOVE) {
       diff.push({ type: "remove", content: `-${originalLines[i]}` });
       i += 1;
     } else {
       diff.push({ type: "add", content: `+${updatedLines[j]}` });
       j += 1;
     }
-  }
-
-  while (i < m) {
-    diff.push({ type: "remove", content: `-${originalLines[i]}` });
-    i += 1;
-  }
-
-  while (j < n) {
-    diff.push({ type: "add", content: `+${updatedLines[j]}` });
-    j += 1;
   }
 
   // Post-process to add word-level segments for adjacent remove/add pairs

@@ -52,6 +52,11 @@ export default defineConfig({
             "plugins/*.test.ts",
           ],
           setupFiles: [path.resolve(__dirname, "vitest.setup.ts")],
+          // One module graph per worker instead of a fresh one per file: the suite spent most of
+          // its time re-importing the same modules (183.8 s isolated vs 65.9 s shared, 4 forks).
+          // vitest.setup.ts gives each file fresh source modules and the worker's starting globals.
+          isolate: false,
+          maxWorkers: 4,
           exclude: [...configDefaults.exclude, "e2e/**", "src/**/*.browser.{test,spec}.{ts,tsx}"],
         },
       },
@@ -104,10 +109,15 @@ export default defineConfig({
     // Bundle the CJS dependencies of the excluded gesture-handler package for the browser.
     include: [
       "react/jsx-runtime",
+      // tracks-panel.browser.test.tsx compiles to it; found late, the optimizer reloads mid-run.
+      "react/jsx-dev-runtime",
       "react-native-gesture-handler > hoist-non-react-statics",
       "react-native-gesture-handler > invariant",
     ],
     exclude: [
+      // Its package entry is the native requireNativeModule.ts; unbundled, the resolver below
+      // picks requireNativeModule.web.ts (the optimizer ignores resolve.extensions).
+      "expo-modules-core",
       "react-native-reanimated",
       "react-native-gesture-handler",
       "react-native-keyboard-controller",

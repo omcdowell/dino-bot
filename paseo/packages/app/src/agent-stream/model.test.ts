@@ -240,4 +240,63 @@ describe("buildAgentStreamRenderModel", () => {
 
     expect(model.turnTiming.byAssistantId.size).toBe(0);
   });
+  it("keeps history and timing identities while tokens stream into the head (history window open)", () => {
+    const tail = Array.from({ length: 40 }, (_, i) =>
+      i % 2 === 0 ? userMessage(`u${i}`, i % 60) : assistantMessage(`a${i}`, i % 60),
+    );
+    for (const platform of ["web", "native"] as const) {
+      const models = [1, 2, 3, 4].map((tokens) =>
+        buildAgentStreamRenderModel({
+          isTurnActive: true,
+          activeTurnStartedAt: createTimestamp(50),
+          tail,
+          // Each token yields a new head array, as the stream reducer does.
+          head: [assistantMessage("x".repeat(tokens), 59)],
+          platform,
+          isMobileBreakpoint: false,
+          historyStart: 10,
+        }),
+      );
+      const [first, ...rest] = models;
+      const fresh = buildAgentStreamRenderModel({
+        isTurnActive: true,
+        activeTurnStartedAt: createTimestamp(50),
+        tail: [...tail],
+        head: [assistantMessage("xxxx", 59)],
+        platform,
+        isMobileBreakpoint: false,
+        historyStart: 10,
+      });
+      // Output unchanged: same as a model built from scratch.
+      expect(rest[2]).toEqual(fresh);
+      expect(first.history.map((item) => item.id)).toEqual(fresh.history.map((item) => item.id));
+      for (const model of rest) {
+        // Cache hits: the tail-derived parts are the very same objects as for the first token.
+        expect(model.history).toBe(first.history);
+        expect(model.segments.historyMounted).toBe(first.segments.historyMounted);
+        expect(model.segments.historyVirtualized).toBe(first.segments.historyVirtualized);
+      }
+      // The live head still updates.
+      expect(rest[2].segments.liveHead).not.toBe(first.segments.liveHead);
+    }
+  });
+
+  it("re-windows when the history window moves", () => {
+    const tail = Array.from({ length: 6 }, (_, i) =>
+      i % 2 === 0 ? userMessage(`u${i}`, i) : assistantMessage(`a${i}`, i),
+    );
+    const build = (historyStart: number) =>
+      buildAgentStreamRenderModel({
+        isTurnActive: false,
+        activeTurnStartedAt: null,
+        tail,
+        head: [],
+        platform: "web",
+        isMobileBreakpoint: false,
+        historyStart,
+      });
+    expect(build(2).history.map((item) => item.id)).toEqual(["u2", "a3", "u4", "a5"]);
+    expect(build(4).history.map((item) => item.id)).toEqual(["u4", "a5"]);
+    expect(build(2).history).toBe(build(2).history);
+  });
 });

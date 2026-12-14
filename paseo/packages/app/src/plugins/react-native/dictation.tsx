@@ -81,8 +81,8 @@ export function usePluginDictation(options: PluginDictationOptions): PluginDicta
       toast.error(unavailableMessage);
       return;
     }
-    // useDictation applies canStart itself, and lets the mic take the next clip while the
-    // stopped one waits for a reconnect (DR3).
+    // useDictation applies canStart itself: mid-reconnect a press records and streams once the
+    // link is back (DR3, DR4); a press the host cannot take says why.
     await startDictation();
   }, [startDictation, toast, unavailableMessage]);
 

@@ -12,6 +12,8 @@ import {
 } from "./chat-search-model";
 
 const CHAT_SEARCH_DEBOUNCE_MS = 200;
+/** How long a search waits for a dropped host to reconnect before it reports the failure. */
+const CHAT_SEARCH_RECONNECT_MS = 60_000;
 
 interface ChatSearchHost {
   serverId: string;
@@ -23,9 +25,42 @@ interface ChatSearchState {
   requestKey: string | null;
   hits: readonly HostChatHit[];
   loading: boolean;
+  /** Why a host's search could not finish; its chats are missing from `hits`. */
+  error: string | null;
 }
 
-const EMPTY: ChatSearchState = { requestKey: null, hits: [], loading: false };
+const EMPTY: ChatSearchState = { requestKey: null, hits: [], loading: false, error: null };
+
+/**
+ * True once the client is connected (at once if it is), false if it is disposed, the wait times out
+ * or the search is dropped. The client reconnects by itself; this only waits for it.
+ */
+export function waitForConnection(
+  client: Pick<DaemonClient, "subscribeConnectionStatus">,
+  signal: AbortSignal,
+  timeoutMs: number = CHAT_SEARCH_RECONNECT_MS,
+): Promise<boolean> {
+  if (signal.aborted) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const cleanups: Array<() => void> = [];
+    // Each way out runs the cleanups once; the first answer is the promise's (later ones are no-ops).
+    const finish = (connected: boolean) => {
+      for (const cleanup of cleanups.splice(0)) cleanup();
+      resolve(connected);
+    };
+    const onAbort = () => finish(false);
+    const timer = setTimeout(onAbort, timeoutMs);
+    cleanups.push(() => clearTimeout(timer));
+    signal.addEventListener("abort", onAbort);
+    cleanups.push(() => signal.removeEventListener("abort", onAbort));
+    const unsubscribe = client.subscribeConnectionStatus((state) => {
+      if (state.status === "connected" || state.status === "disposed") {
+        queueMicrotask(() => finish(state.status === "connected"));
+      }
+    });
+    cleanups.push(unsubscribe);
+  });
+}
 
 /** Connected hosts whose daemon answers `agent.search` (`server_info.features.chatSearch`). */
 export function useChatSearchHosts(): readonly ChatSearchHost[] {
@@ -59,7 +94,7 @@ export function useChatSearch(input: {
   enabled: boolean;
   query: string;
   hosts: readonly ChatSearchHost[];
-}): { hits: readonly HostChatHit[]; loading: boolean } {
+}): { hits: readonly HostChatHit[]; loading: boolean; error: string | null } {
   const [state, setState] = useState<ChatSearchState>(EMPTY);
   const query = input.query.trim();
   const hosts = input.hosts;
@@ -74,7 +109,8 @@ export function useChatSearch(input: {
       return;
     }
     let stale = false;
-    setState((previous) => ({ requestKey, hits: previous.hits, loading: true }));
+    const dropped = new AbortController();
+    setState((previous) => ({ requestKey, hits: previous.hits, loading: true, error: null }));
     async function search(): Promise<void> {
       const perHost = await Promise.all(
         hosts.map(async (host) => {
@@ -88,24 +124,36 @@ export function useChatSearch(input: {
                   includeArchived: true,
                   cursor,
                 }),
+              // A dropped connection rejects the page in flight: ask again once it is back.
+              recover: () => waitForConnection(host.client, dropped.signal),
             });
             return hits && { serverId: host.serverId, serverLabel: host.serverLabel, hits };
-          } catch {
-            // One host failing (disconnected mid-search) leaves the others' chats.
-            return { serverId: host.serverId, serverLabel: host.serverLabel, hits: [] };
+          } catch (error) {
+            // One host failing leaves the others' chats, and says so rather than "No matches".
+            return {
+              serverId: host.serverId,
+              serverLabel: host.serverLabel,
+              hits: [],
+              error: `${host.serverLabel}: ${error instanceof Error ? error.message : String(error)}`,
+            };
           }
         }),
       );
       if (stale || perHost.some((entry) => entry === null)) return;
+      const entries = perHost.filter((entry) => entry !== null);
       setState({
         requestKey,
-        hits: mergeHostChatHits(perHost.filter((entry) => entry !== null)),
+        hits: mergeHostChatHits(entries),
         loading: false,
+        error:
+          entries.flatMap((entry) => ("error" in entry && entry.error ? [entry.error] : [])).join("; ") ||
+          null,
       });
     }
     const timer = setTimeout(() => void search(), CHAT_SEARCH_DEBOUNCE_MS);
     return () => {
       stale = true;
+      dropped.abort();
       clearTimeout(timer);
     };
   }, [hosts, query, requestKey]);
@@ -113,5 +161,6 @@ export function useChatSearch(input: {
   return {
     hits: requestKey ? state.hits : [],
     loading: Boolean(requestKey) && (state.requestKey !== requestKey || state.loading),
+    error: requestKey && state.requestKey === requestKey ? state.error : null,
   };
 }

@@ -58,6 +58,28 @@ const turnTimingCache = new WeakMap<
   WeakMap<StreamItem[], Map<string, StreamTurnTiming>>
 >();
 
+// The rendered window of a tail, one array per (tail, start): the caches below are keyed by
+// array identity, and a fresh slice on every streamed token would miss them all and hand the
+// list a new `history` each time.
+const windowedTailCache = new WeakMap<StreamItem[], Map<number, StreamItem[]>>();
+
+function getWindowedTail(tail: StreamItem[], start: number | undefined): StreamItem[] {
+  if (!start) {
+    return tail;
+  }
+  let byStart = windowedTailCache.get(tail);
+  if (!byStart) {
+    byStart = new Map();
+    windowedTailCache.set(tail, byStart);
+  }
+  let windowed = byStart.get(start);
+  if (!windowed) {
+    windowed = tail.slice(start);
+    byStart.set(start, windowed);
+  }
+  return windowed;
+}
+
 function getOrderedItems(params: {
   cache: WeakMap<StreamItem[], Map<string, StreamItem[]>>;
   source: StreamItem[];
@@ -163,7 +185,7 @@ export function buildAgentStreamRenderModel(
     isMobileBreakpoint: input.isMobileBreakpoint,
   });
   const orderingCacheKey = `${input.platform}:${input.isMobileBreakpoint}`;
-  const renderedTail = input.historyStart ? input.tail.slice(input.historyStart) : input.tail;
+  const renderedTail = getWindowedTail(input.tail, input.historyStart);
   const orderedTail = getOrderedItems({
     cache: orderedTailCache,
     source: renderedTail,

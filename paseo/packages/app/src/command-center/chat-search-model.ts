@@ -12,6 +12,8 @@ export const BOT_LABEL = "bot";
 export const CHAT_SEARCH_WANTED = 20;
 /** Pages per host per query at most: each page reads a bounded number of histories. */
 const CHAT_SEARCH_MAX_PAGES = 10;
+/** Tries per search at a page that fails (a dropped connection loses the reply in flight). */
+const CHAT_SEARCH_PAGE_ATTEMPTS = 3;
 
 export interface HostChatHit extends ChatSearchHit {
   serverId: string;
@@ -46,19 +48,38 @@ export function compareChatHits(left: ChatSearchHit, right: ChatSearchHit): numb
  * Page through one host's chats until `wanted` hits are in or the chats run out. Null when the
  * search was superseded (by a newer one on the same host, or by `isStale`): the caller keeps
  * what it showed before.
+ *
+ * A page that fails (the connection dropped, so its reply never came) is asked again from the same
+ * cursor once `recover` says the host is back, keeping the pages already in. A search that still
+ * cannot finish rejects, so the caller can say so instead of showing "No matches".
  */
 export async function collectChatHits(input: {
   search(page: { cursor?: number }): Promise<ChatSearchPayload>;
   isStale(): boolean;
+  /** After a failed page: true once asking again can work (the host is connected), false to give up. */
+  recover?(error: unknown): Promise<boolean>;
   wanted?: number;
 }): Promise<ChatSearchHit[] | null> {
   const wanted = input.wanted ?? CHAT_SEARCH_WANTED;
   const hits: ChatSearchHit[] = [];
   let cursor: number | undefined;
-  for (let page = 0; page < CHAT_SEARCH_MAX_PAGES; page += 1) {
-    const payload = await input.search({ cursor });
+  let failures = 0;
+  for (let page = 0; page < CHAT_SEARCH_MAX_PAGES; ) {
+    let payload: ChatSearchPayload;
+    try {
+      payload = await input.search({ cursor });
+    } catch (error) {
+      if (input.isStale()) return null;
+      failures += 1;
+      if (failures >= CHAT_SEARCH_PAGE_ATTEMPTS || !input.recover) throw error;
+      const again = await input.recover(error);
+      if (input.isStale()) return null;
+      if (!again) throw error;
+      continue;
+    }
     if (payload.cancelled || input.isStale()) return null;
     hits.push(...payload.hits);
+    page += 1;
     if (payload.nextCursor === null || hits.length >= wanted) break;
     cursor = payload.nextCursor;
   }

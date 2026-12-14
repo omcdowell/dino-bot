@@ -87,6 +87,8 @@ export const ru: TranslationResources = {
       placeholder: "Поиск команд, чатов, файлов, рабочих пространств и агентов...",
       filePlaceholder: "Поиск файлов...",
       searchingFiles: "Поиск файлов...",
+      searchingChats: "Поиск в чатах...",
+      chatSearchFailed: "Не удалось выполнить поиск в чатах",
       noMatches: "Нет совпадений",
       actions: "Действия",
       files: "Файлы",
