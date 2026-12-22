@@ -58,7 +58,7 @@ async function getAvailablePort(): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = net.createServer();
     server.once("error", reject);
-    server.listen(0, () => {
+    server.listen(0, "127.0.0.1", () => {
       const address = server.address();
       if (!address || typeof address === "string") {
         server.close(() => reject(new Error("Failed to acquire port")));
@@ -82,7 +82,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
     const { logger } = createCapturingLogger();
 
     const daemon = await createTestPaseoDaemon({
-      listen: "0.0.0.0",
+      listen: "127.0.0.1",
       logger,
       relayEnabled: true,
     });
@@ -126,7 +126,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
 
     const { logger: logger1 } = createCapturingLogger();
     const daemon1 = await createTestPaseoDaemon({
-      listen: "0.0.0.0",
+      listen: "127.0.0.1",
       logger: logger1,
       relayEnabled: true,
       paseoHomeRoot: tempHomeRoot,
@@ -154,7 +154,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
 
       const { logger: logger2 } = createCapturingLogger();
       const daemon2 = await createTestPaseoDaemon({
-        listen: "0.0.0.0",
+        listen: "127.0.0.1",
         logger: logger2,
         relayEnabled: true,
         paseoHomeRoot: tempHomeRoot,
@@ -208,7 +208,10 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
     const env = {
       ...process.env,
       PASEO_HOME: tempHome,
-      PASEO_LISTEN: `0.0.0.0:${port}`,
+      // Loopback: the offer is relay-only, so nothing here needs every interface (DT5: this
+      // spawned daemon once outlived its test for 17 days, listening on 0.0.0.0).
+      PASEO_LISTEN: `127.0.0.1:${port}`,
+      PASEO_OWNER_PID: String(process.pid),
       OPENAI_API_KEY: "",
       PASEO_DICTATION_ENABLED: "0",
       PASEO_VOICE_MODE_ENABLED: "0",
@@ -235,7 +238,7 @@ describe("ConnectionOfferV2 (daemon E2E)", () => {
             if (!line.trim()) continue;
             try {
               const parsed = JSON.parse(line) as { msg?: string };
-              if (parsed.msg !== `Server listening on http://0.0.0.0:${port}`) continue;
+              if (parsed.msg !== `Server listening on http://127.0.0.1:${port}`) continue;
               clearTimeout(timeout);
               resolve(true);
               return;

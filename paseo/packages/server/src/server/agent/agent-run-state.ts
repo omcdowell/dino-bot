@@ -43,6 +43,9 @@ export interface ForegroundRunAgentState {
 export class AgentRunState {
   private readonly runs = new Map<string, TrackedAgentRun>();
 
+  /** `onRunEnded` hears of every run's end, however it ended, before its waiters do. */
+  constructor(private readonly onRunEnded: (agentId: string) => void = () => {}) {}
+
   createPendingRun(agentId: string): PendingForegroundRun {
     const pendingRun = createPendingForegroundRun();
     this.runs.set(agentId, pendingRun);
@@ -213,6 +216,7 @@ export class AgentRunState {
 
   private clearRun(agentId: string, run: TrackedAgentRun): void {
     this.runs.delete(agentId);
+    this.onRunEnded(agentId);
     settleTrackedRun(run);
   }
 }

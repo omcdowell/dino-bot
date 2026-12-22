@@ -1,6 +1,5 @@
 import { describe, expect, test } from "vitest";
 import { composeSystemPromptParts } from "./system-prompt.js";
-import { buildVoiceModeSystemPrompt } from "../voice-config.js";
 
 // What older daemons saved into an agent record when voice mode was turned off.
 const RETIRED_OFF_NOTE = [
@@ -24,7 +23,9 @@ describe("composeSystemPromptParts", () => {
   });
 
   test("keeps an active voice-on block and the rest of the prompt byte for byte", () => {
-    const on = buildVoiceModeSystemPrompt("Base\n\n\n\nprompt", true);
+    // The block older daemons wrote while voice mode was on.
+    const on =
+      "Base\n\n\n\nprompt\n\n<paseo_voice_mode>\nPaseo voice mode is now on.\n</paseo_voice_mode>";
     expect(composeSystemPromptParts(on)).toBe(on);
     expect(on).toContain("Paseo voice mode is now on.");
   });

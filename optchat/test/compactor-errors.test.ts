@@ -181,3 +181,62 @@ test("the compactor keeps a failed Anthropic response's status and Retry-After, 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("every other provider's failed response keeps its status and Retry-After too", async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'optchat-429-'));
+  const realFetch = globalThis.fetch;
+  try {
+    const runtime = await ModelRuntime.create({
+      authPath: join(dir, 'auth.json'),
+      modelsPath: null,
+      modelsStorePath: join(dir, 'models.json'),
+      refreshOnCreate: false,
+    });
+    // google-generative-ai refuses a custom fetch before pi 1.11.0 and takes it from there on: either way the call is made.
+    for (const api of ['openai-completions', 'openai-responses', 'mistral-conversations', 'google-generative-ai'] as const) {
+      runtime.registerProvider(`quota-${api}`, {
+        baseUrl: 'http://127.0.0.1:9',
+        apiKey: 'synthetic',
+        api,
+        models: [
+          {
+            id: 'compactor',
+            name: 'Synthetic compactor',
+            reasoning: false,
+            input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 200000,
+            maxTokens: 1000,
+          },
+        ],
+      });
+      let calls = 0;
+      globalThis.fetch = async () => {
+        calls++;
+        return new Response(JSON.stringify({ error: { message: 'slow down' } }), {
+          status: 429,
+          headers: { 'content-type': 'application/json', 'retry-after': '1800' },
+        });
+      };
+      const compress = createCompressor(new ModelRegistry(runtime), () => ({
+        provider: `quota-${api}`,
+        model: 'compactor',
+        thinking: 'off',
+      }));
+      const error = await compress(
+        { context: '<chat>\n</chat>', source: 'user: ' + 'x'.repeat(600), merge: false },
+        new AbortController().signal,
+      ).then(
+        () => assert.fail('expected a 429'),
+        (e: unknown) => e as CompactorError,
+      );
+      assert.equal(calls, 1, `${api}: asked once`);
+      assert.doesNotMatch(error.message, /custom fetch/i, api);
+      if (api === 'google-generative-ai' && error.status === undefined) continue; // an older pi: no way to read them
+      assert.deepEqual([error.status, error.retryAfterMs], [429, 1_800_000], api);
+    }
+  } finally {
+    globalThis.fetch = realFetch;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

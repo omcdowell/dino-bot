@@ -22,7 +22,11 @@ import {
   type ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 import type { PluginLogEntry } from "@getpaseo/protocol/messages";
-import { createIsolatedPluginCompiler, type PluginCompiler } from "./isolated-compiler.js";
+import {
+  createIsolatedPluginCompiler,
+  type PluginBundles,
+  type PluginCompiler,
+} from "./isolated-compiler.js";
 import { readPluginManifest } from "./manifest.js";
 import type { PluginRequirements } from "@getpaseo/protocol/messages";
 import { assertPluginCompatibility } from "@getpaseo/protocol/plugin-requirements";
@@ -331,6 +335,12 @@ export class PluginRuntime {
   private readonly hostMode: PluginHostMode;
   private sessionHost: PluginPaseoSessionHost | null;
   private notifier: Notifier | null = null;
+  /**
+   * The bundles validatePlugin last compiled. Install, update and reload validate a directory and
+   * then load that same directory, so the load takes these instead of compiling it a second time.
+   * One slot, taken by the next directory load whatever its path, so it cannot go stale.
+   */
+  private validated: { directory: string; bundles: PluginBundles } | null = null;
   private readonly listeners = new Set<(pluginId: string, error?: string) => void>();
 
   constructor(
@@ -478,11 +488,18 @@ export class PluginRuntime {
 
   async validatePlugin(configuredPath: string): Promise<void> {
     const directory = path.resolve(configuredPath);
+    this.validated = null;
     const manifest = await readPluginManifest(directory);
     assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
     if (await this.prebuiltBundles(manifest.id, directory)) return;
     const entryPaths = await resolveEntryPaths(directory);
-    await this.compile(entryPaths);
+    this.validated = { directory, bundles: await this.compile(entryPaths) };
+  }
+
+  private takeValidated(directory: string): PluginBundles | null {
+    const validated = this.validated;
+    this.validated = null;
+    return validated?.directory === directory ? validated.bundles : null;
   }
 
   async stopPluginById(pluginId: string): Promise<boolean> {
@@ -746,8 +763,10 @@ export class PluginRuntime {
     const directory = path.resolve(configuredPath);
     const manifest = await readPluginManifest(directory);
     assertPluginCompatibility({ ...manifest, version: this.daemonVersion, runtime: "daemon" });
+    const validated = this.takeValidated(directory);
     const prebuilt = await this.prebuiltBundles(pluginId, directory);
-    const bundles = prebuilt ?? (await this.compile(await resolveEntryPaths(directory)));
+    const bundles =
+      prebuilt ?? validated ?? (await this.compile(await resolveEntryPaths(directory)));
     const serverBundle = bundles.serverBundle;
     if (!serverBundle) {
       return {

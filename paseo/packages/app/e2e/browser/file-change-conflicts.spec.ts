@@ -1,4 +1,14 @@
-import { mkdir, readFile, rename, rm, unlink, writeFile } from "node:fs/promises";
+import {
+  copyFile,
+  mkdtemp,
+  readFile,
+  rename,
+  rm,
+  symlink,
+  unlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { expect, test, type Page } from "../support/fixtures";
 import {
@@ -111,6 +121,20 @@ async function expectDirtyConflictCanReload(page: Page): Promise<void> {
   await fileCallout(page).getByRole("button", { name: "Reload" }).click();
   await expect(visibleEditor(page)).toContainText("const external = true;");
   await expect(fileCallout(page)).toHaveCount(0);
+}
+
+/**
+ * Swaps the file for a link that leads out of the workspace, which the daemon refuses to read.
+ * The rename is atomic, so no moment exists in which the file looks deleted. Returns the path the
+ * original file was kept at; renaming it back is atomic too.
+ */
+async function makeFileUnreadable(filePath: string): Promise<string> {
+  const keptPath = `${filePath}.kept`;
+  const linkPath = `${filePath}.link`;
+  await copyFile(filePath, keptPath);
+  await symlink(tmpdir(), linkPath);
+  await rename(linkPath, filePath);
+  return keptPath;
 }
 
 async function restoreFileAfterWatcherObservedTemporaryAbsence(input: {
@@ -241,7 +265,10 @@ test.describe("Workspace file change conflicts", () => {
     await expectFileCalloutWasRendered(page, "File deleted on disk");
   });
 
-  test("a file check error offers a working retry", async ({ page, withWorkspace }) => {
+  test("a file check error offers a retry that shows the new text", async ({
+    page,
+    withWorkspace,
+  }) => {
     const gate = await installDaemonWebSocketGate(page);
     const relativePath = "retry.md";
     const filePath = await openTrackedFile(page, withWorkspace, {
@@ -252,23 +279,24 @@ test.describe("Workspace file change conflicts", () => {
     await gate.waitForFileSubscription(relativePath);
     await expect(filePane(page).getByText("Before", { exact: true })).toBeVisible();
 
-    await unlink(filePath);
-    await mkdir(filePath);
+    const keptPath = await makeFileUnreadable(filePath);
     await expectOnlyFileCallout(page, "Couldn't check file on disk");
     await expect(fileCallout(page).getByRole("button", { name: "Retry" })).toBeEnabled();
     await expect(fileCallout(page).getByRole("button", { name: "Reload" })).toHaveCount(0);
     await expect(fileCallout(page).getByRole("button", { name: "Overwrite" })).toHaveCount(0);
 
     gate.holdNextReadyFileUpdate(relativePath);
-    await rm(filePath, { recursive: true });
-    await writeFile(filePath, "# After\n", "utf8");
+    await writeFile(keptPath, "# After\n", "utf8");
+    await rename(keptPath, filePath);
     await gate.waitForHeldReadyFileUpdate();
     gate.holdFileReads(relativePath);
     await fileCallout(page).getByRole("button", { name: "Retry" }).click();
     await gate.waitForHeldFileRead();
     await expect(fileCallout(page).getByRole("button", { name: "Retry" })).toBeDisabled();
     gate.releaseHeldFileRead();
-    await expectCleanReplacementCanReload(page);
+    // Nothing is unsaved, so the text of the first good read is shown without asking.
+    await expect(filePane(page).getByText("After", { exact: true })).toBeVisible();
+    await expect(fileCallout(page)).toHaveCount(0);
     gate.releaseHeldReadyFileUpdate();
   });
 
@@ -283,17 +311,14 @@ test.describe("Workspace file change conflicts", () => {
       relativePath,
       content: "# Unchanged\n",
     });
-    const parkedPath = `${filePath}.parked`;
     await gate.waitForFileSubscription(relativePath);
     await expect(filePane(page).getByText("Unchanged", { exact: true })).toBeVisible();
 
-    await rename(filePath, parkedPath);
-    await mkdir(filePath);
+    const keptPath = await makeFileUnreadable(filePath);
     await expectOnlyFileCallout(page, "Couldn't check file on disk");
 
     gate.holdNextReadyFileUpdate(relativePath);
-    await rm(filePath, { recursive: true });
-    await rename(parkedPath, filePath);
+    await rename(keptPath, filePath);
     await gate.waitForHeldReadyFileUpdate();
     await fileCallout(page).getByRole("button", { name: "Retry" }).click();
 
@@ -319,32 +344,36 @@ test.describe("Workspace file change conflicts", () => {
       filePane(page).getByText("Binary preview unavailable", { exact: true }),
     ).toBeVisible();
 
-    await unlink(filePath);
-    await mkdir(filePath);
-    await expect(
-      filePane(page).getByText("Requested path is not a file", { exact: true }),
-    ).toBeVisible();
-    await expect(filePane(page).getByRole("button", { name: "Retry" })).toBeEnabled();
+    // A path that turned into a folder now shows the folder (1c521023cc), so the read error
+    // here is a symlink that leads out of the workspace.
+    const outside = await mkdtemp(path.join(tmpdir(), "paseo-file-read-error-"));
+    const readError = "Access outside of workspace is not allowed";
+    try {
+      const outsideFile = path.join(outside, relativePath);
+      await writeFile(outsideFile, binaryContent);
+      await unlink(filePath);
+      await symlink(outsideFile, filePath);
+      await expect(filePane(page).getByText(readError, { exact: true })).toBeVisible();
+      await expect(filePane(page).getByRole("button", { name: "Retry" })).toBeEnabled();
 
-    gate.holdNextReadyFileUpdate(relativePath);
-    await rm(filePath, { recursive: true });
-    await writeFile(filePath, binaryContent);
-    await gate.waitForHeldReadyFileUpdate();
-    gate.holdFileReads(relativePath);
-    await filePane(page).getByRole("button", { name: "Retry" }).click();
-    await gate.waitForHeldFileRead();
-    await expect(
-      filePane(page).getByText("Requested path is not a file", { exact: true }),
-    ).toHaveCount(0);
-    gate.releaseHeldFileRead();
+      gate.holdNextReadyFileUpdate(relativePath);
+      await unlink(filePath);
+      await writeFile(filePath, binaryContent);
+      await gate.waitForHeldReadyFileUpdate();
+      gate.holdFileReads(relativePath);
+      await filePane(page).getByRole("button", { name: "Retry" }).click();
+      await gate.waitForHeldFileRead();
+      await expect(filePane(page).getByText(readError, { exact: true })).toHaveCount(0);
+      gate.releaseHeldFileRead();
 
-    await expect(
-      filePane(page).getByText("Binary preview unavailable", { exact: true }),
-    ).toBeVisible();
-    await expect(
-      filePane(page).getByText("Requested path is not a file", { exact: true }),
-    ).toHaveCount(0);
-    gate.releaseHeldReadyFileUpdate();
+      await expect(
+        filePane(page).getByText("Binary preview unavailable", { exact: true }),
+      ).toBeVisible();
+      await expect(filePane(page).getByText(readError, { exact: true })).toHaveCount(0);
+      gate.releaseHeldReadyFileUpdate();
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 
   test("a changed file with local edits offers overwrite and a working reload", async ({
@@ -360,4 +389,70 @@ test.describe("Workspace file change conflicts", () => {
     await writeFile(filePath, "const external = true;\n", "utf8");
     await expectDirtyConflictCanReload(page);
   });
+
+  for (const { name, disk, view } of [
+    { name: "binary", disk: Buffer.from([0, 1, 2, 3, 255]), view: "binary" },
+    { name: "larger than 1 MiB", disk: Buffer.alloc(1024 * 1024 + 1, "x\n"), view: "readonly" },
+  ] as const) {
+    test(`unsaved text stays open when the file becomes ${name}`, async ({
+      page,
+      withWorkspace,
+    }) => {
+      test.setTimeout(120_000);
+      const gate = await installDaemonWebSocketGate(page);
+      const filePath = await openTrackedFile(page, withWorkspace, {
+        prefix: "file-becomes-uneditable-",
+        relativePath: "source.ts",
+        content: "const before = true;\n",
+      });
+      const diskView =
+        view === "binary"
+          ? filePane(page).getByText("Binary preview unavailable", { exact: true })
+          : filePane(page).locator('.cm-content[contenteditable="false"]');
+      const editUnderDiskChange = async (local: string, change: string | Buffer) => {
+        gate.holdNextClientRequest("fs.file.write.request");
+        await visibleEditor(page).fill(local);
+        await gate.waitForHeldClientRequest();
+        await writeFile(filePath, change);
+        gate.releaseHeldClientRequest();
+        await expectOnlyFileCallout(page, "Changed on disk");
+      };
+
+      await editUnderDiskChange("const local = 1;\n", "const external = true;\n");
+      await writeFile(filePath, disk);
+      // The bar shows the size on disk, so the pane has seen the new file.
+      const diskSize = view === "binary" ? "File size 5 B" : "File size 1.0 MB";
+      await expect(filePane(page).getByLabel(diskSize)).toBeVisible();
+      await expect(visibleEditor(page)).toContainText("const local = 1;");
+      await expectOnlyFileCallout(page, "Changed on disk");
+      await expect(diskView).toHaveCount(0);
+
+      // The daemon refuses to write over such a file, so only Reload is offered.
+      await expect(fileCallout(page).getByRole("button", { name: "Overwrite" })).toHaveCount(0);
+
+      await writeFile(filePath, "const textAgain = true;\n", "utf8");
+      await fileCallout(page).getByRole("button", { name: "Overwrite" }).click();
+      await expect.poll(() => readFile(filePath, "utf8")).toBe("const local = 1;\n");
+      await expect(fileCallout(page)).toHaveCount(0);
+      await expect(visibleEditor(page)).toContainText("const local = 1;");
+
+      await editUnderDiskChange("const local = 2;\n", "const external = true;\n");
+      await writeFile(filePath, disk);
+      await expect(filePane(page).getByLabel(diskSize)).toBeVisible();
+      await expect(visibleEditor(page)).toContainText("const local = 2;");
+      page.once("dialog", (dialog) => dialog.accept());
+      await fileCallout(page).getByRole("button", { name: "Reload" }).click();
+      await expect(diskView).toBeVisible();
+      await expect(filePane(page).locator('.cm-content[contenteditable="true"]')).toHaveCount(0);
+      await expect(fileCallout(page)).toHaveCount(0);
+      expect((await readFile(filePath)).equals(disk)).toBe(true);
+
+      // Nothing is unsaved now: the pane follows the disk both ways without asking.
+      await writeFile(filePath, "const again = true;\n", "utf8");
+      await expect(visibleEditor(page)).toContainText("const again = true;");
+      await writeFile(filePath, disk);
+      await expect(diskView).toBeVisible();
+      await expect(fileCallout(page)).toHaveCount(0);
+    });
+  }
 });

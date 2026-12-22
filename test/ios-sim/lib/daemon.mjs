@@ -44,6 +44,8 @@ export async function startDaemon(o) {
     PASEO_VOICE_MODE_ENABLED: "0",
     PASEO_SERVER_ID: o.serverId ?? "srv_iossim",
     ...(o.env ?? {}),
+    // Stops by itself when this run dies, however it dies (paseo/.../owner-watch.ts).
+    PASEO_OWNER_PID: String(process.pid),
   };
   const out = o.log ? openSync(o.log, "a") : "ignore";
   const child = spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], {

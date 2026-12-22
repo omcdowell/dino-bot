@@ -4,7 +4,12 @@
 # it from its own daemon (src/ota/ota-sync.ts) and runs it at its next cold start.
 #
 #   scripts/ota-preview.sh --key <private-key.pem> --paseo-home <daemon's paseoHome> \
-#     --daemon-url http://<daemon host>:<port> [--runtime-version <rv>] [--keep-dist <dir>]
+#     --daemon-url http://<daemon host>:<port> [--runtime-version <rv>] [--keep-dist <dir>] \
+#     [--app-dir <another checkout's packages/app>] [--rollback]
+#
+# --app-dir: export the JS of that checkout (e.g. a clean worktree of origin/next) with this
+# checkout's publisher and build records. --rollback: no export; phones go back to the JS built
+# into the app (ota-publish.mjs --rollback-to-embedded explains how).
 #
 # Run it in a checkout with node_modules, from paseo/packages/app or anywhere (it cds there).
 # Environment: the phone's build env, because expo config goes into the signed manifest and
@@ -15,14 +20,18 @@
 # flavour plus DINOBOT_IOS_BUILD (ota-config.js). A native change (new module, new build number)
 # needs a TestFlight build; JS-only fixes do not. Only builds made with PASEO_OTA_CERT take updates.
 #
-# Undo: publish an older checkout the same way, or delete <paseoHome>/ota/ios/<rv> (the phone
-# then keeps the update it has until a newer one or a reinstall; the embedded JS is the fallback).
+# Refuses (ota-publish.mjs): a commit whose native side differs from the build's (ota-builds.json),
+# uncommitted native changes, and for public-* runtimes any commit not on $OTA_PUBLISH_BASE
+# (default origin/next): unmerged branches never reach TestFlight phones.
+#
+# Undo: --rollback (phones go back to the embedded JS at their next cold start after a check).
+# Deleting <paseoHome>/ota/ios/<rv> only stops new downloads: phones keep the update they have.
 #
 # The key stays where it is: it is read by ota-publish.mjs and never copied or printed. It must be
 # mode 600 and outside the repo.
 set -euo pipefail
 die() { echo "ota-preview: $*" >&2; exit 2; }
-KEY= HOME_DIR= URL= RV= KEEP= PLATFORM=ios
+KEY= HOME_DIR= URL= RV= KEEP= PLATFORM=ios APP_DIR= ROLLBACK=
 while [ $# -gt 0 ]; do
   case $1 in
     --key) KEY=${2:-}; shift 2 ;;
@@ -30,13 +39,16 @@ while [ $# -gt 0 ]; do
     --daemon-url) URL=${2:-}; shift 2 ;;
     --runtime-version) RV=${2:-}; shift 2 ;;
     --keep-dist) KEEP=${2:-}; shift 2 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --app-dir) APP_DIR=${2:-}; shift 2 ;;
+    --rollback) ROLLBACK=1; shift ;;
+    -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
 done
 [ -n "$KEY" ] && [ -n "$HOME_DIR" ] && [ -n "$URL" ] || die "--key, --paseo-home and --daemon-url are required (see --help)"
 [ -f "$KEY" ] || die "no key file at $KEY"
-APP=$(cd "$(dirname "$0")/.." && pwd)
+TOOLS=$(cd "$(dirname "$0")" && pwd)
+APP=$(cd "${APP_DIR:-$TOOLS/..}" && pwd)
 REPO=$(git -C "$APP" rev-parse --show-toplevel)
 KEY=$(cd "$(dirname "$KEY")" && pwd)/$(basename "$KEY")
 case $KEY in "$REPO"/*) die "the private key is inside the repo: keep it outside" ;; esac
@@ -45,9 +57,22 @@ perm=$(stat -c %a "$KEY" 2>/dev/null || stat -f %Lp "$KEY")
 case $URL in http://*|https://*) ;; *) die "--daemon-url must start with http:// or https://" ;; esac
 URL=${URL%/}
 [ -d "$HOME_DIR" ] || die "no paseoHome at $HOME_DIR"
+HOME_DIR=$(cd "$HOME_DIR" && pwd)   # absolute: the script cds into the app below
+[ -z "$KEEP" ] || { mkdir -p "$KEEP" && KEEP=$(cd "$KEEP" && pwd); }
 cd "$APP"
 [ -n "$RV" ] || RV=$(node -e 'const {resolveFlavour}=require("./release-flavour.js"); const {otaRuntimeVersion}=require("./ota-config.js"); console.log(otaRuntimeVersion(resolveFlavour().id))')
+ASSETS="$URL/api/ota/assets/$PLATFORM/$RV"
+if [ -n "$ROLLBACK" ]; then
+  node "$TOOLS/ota-publish.mjs" --rollback-to-embedded --platform "$PLATFORM" --runtime-version "$RV" \
+    --key "$KEY" --asset-base-url "$ASSETS" --out "$HOME_DIR/ota"
+  exit 0
+fi
 SHA=$(git rev-parse --short=10 HEAD); dirty=$(git status --porcelain -- . | head -1)
+case $RV in public-*)
+  BASE=${OTA_PUBLISH_BASE:-origin/next}
+  git merge-base --is-ancestor HEAD "$BASE" 2>/dev/null || die "$SHA is not on $BASE: only merged JS goes to a public build (git fetch first?)"
+  [ -z "$dirty" ] || die "uncommitted changes in $APP: a public build gets committed JS only" ;;
+esac
 echo "ota-preview: $SHA${dirty:+ (with uncommitted changes)} -> runtime $RV"
 DIST=${KEEP:-$(mktemp -d "${TMPDIR:-/tmp}/ota-preview.XXXXXX")}
 [ -n "$KEEP" ] || trap 'rm -rf "$DIST"' EXIT
@@ -58,7 +83,7 @@ t0=$(date +%s)
 npx expo export --platform "$PLATFORM" --output-dir "$DIST" >>"$DIST.export.log" 2>&1 || { tail -30 "$DIST.export.log" >&2; die "expo export failed (log: $DIST.export.log)"; }
 npx expo config --json --type public >"$DIST/expo-config.json" 2>>"$DIST.export.log" || die "expo config failed (log: $DIST.export.log)"
 t1=$(date +%s)
-node scripts/ota-publish.mjs --dist "$DIST" --platform "$PLATFORM" --runtime-version "$RV" --key "$KEY" \
-  --asset-base-url "$URL/api/ota/assets/$PLATFORM/$RV" --out "$HOME_DIR/ota"
+node "$TOOLS/ota-publish.mjs" --dist "$DIST" --platform "$PLATFORM" --runtime-version "$RV" --key "$KEY" \
+  --asset-base-url "$ASSETS" --out "$HOME_DIR/ota" --app-dir "$APP" --source-commit "$(git rev-parse HEAD)"
 rm -f "$DIST.export.log"
 echo "ota-preview: export $((t1 - t0)) s; published to $HOME_DIR/ota/$PLATFORM/$RV in $(( $(date +%s) - t0 )) s. The phone takes it on its next sync and runs it at the next cold start."

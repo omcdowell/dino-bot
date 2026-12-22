@@ -221,6 +221,7 @@ function CompactorRunnerField({
   compactor,
   hostRunner,
   engine,
+  chosen = false,
   onChange,
 }: {
   c: Colors;
@@ -228,9 +229,11 @@ function CompactorRunnerField({
   compactor: Compactor;
   hostRunner: CompactorRunner | null;
   engine: SummariesInfo;
+  /** The bot's profile names its own compactor (bots.compactor `compactorChosen`). */
+  chosen?: boolean;
   onChange(next: CompactorRunnerSetting): void;
 }) {
-  const effective = runnerPreview(value, compactor, hostRunner, engine);
+  const effective = runnerPreview(value, compactor, hostRunner, engine, chosen);
   const own = ownEngine(engine);
   return (
     <View testID="bots-sheet-compactor-runner" style={{ marginTop: own ? 14 : 12 }}>
@@ -260,7 +263,7 @@ function CompactorRunnerField({
         })}
       </View>
       <Text testID="bots-sheet-compactor-runner-note" style={{ marginTop: 8, fontSize: 13, color: c.foregroundMuted }}>
-        {runnerNote(value, compactor, effective, engine)}
+        {runnerNote(value, compactor, effective, engine, chosen)}
       </Text>
     </View>
   );
@@ -289,7 +292,7 @@ function SummariesFields({
   compactorDirty: boolean;
   onCompactor(next: Compactor): void;
   runner: CompactorRunnerSetting | null;
-  loadedRunner: { runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo } | null;
+  loadedRunner: { runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo; chosen?: boolean } | null;
   onRunner(next: CompactorRunnerSetting): void;
   /** The engine picked in the sheet (null: not known yet). */
   pickedEngine: EngineMenuEntry | null;
@@ -322,7 +325,7 @@ function SummariesFields({
   // A host from before AS1 (no `summaries`) with a bot on an engine that summarises itself: what it does, no choice.
   if (!saved && pickedEngine?.summaries.runner === "engine") return line(summariesLine(pickedEngine));
   if (!saved || !runner || !compactor) return field;
-  const chips = <CompactorRunnerField c={c} value={runner} compactor={compactor} hostRunner={loadedRunner!.hostRunner} engine={saved} onChange={onRunner} />;
+  const chips = <CompactorRunnerField c={c} value={runner} compactor={compactor} hostRunner={loadedRunner!.hostRunner} engine={saved} chosen={loadedRunner!.chosen === true} onChange={onRunner} />;
   if (!ownEngine(saved)) return (
     <>
       {field}
@@ -330,7 +333,7 @@ function SummariesFields({
     </>
   );
   // Own engine: the choice first; the compaction model only matters when pi writes the summaries.
-  const effective = runnerPreview(runner, compactor, loadedRunner!.hostRunner, saved);
+  const effective = runnerPreview(runner, compactor, loadedRunner!.hostRunner, saved, loadedRunner!.chosen === true);
   return (
     <>
       {chips}
@@ -457,7 +460,7 @@ export function BotSheet({
   const [loadedCompactor, setLoadedCompactor] = useState<Compactor | null>(null);
   // Where summaries run (FF1, AS1): bots whose engine offers a choice (Claude Code, Antigravity); null on pi bots.
   const [runner, setRunner] = useState<CompactorRunnerSetting | null>(null);
-  const [loadedRunner, setLoadedRunner] = useState<{ runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo } | null>(
+  const [loadedRunner, setLoadedRunner] = useState<{ runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo; chosen?: boolean } | null>(
     null,
   );
   const create = useRpc(botsCreateRpc);
@@ -529,7 +532,7 @@ export function BotSheet({
       })
       .catch(() => {});
     loadCompactor({ botId: bot.id })
-      .then(({ isDefault: _isDefault, runner: savedRunner, effectiveRunner: _effective, ccBot, hostRunner, summaries, ...result }) => {
+      .then(({ isDefault: _isDefault, runner: savedRunner, effectiveRunner: _effective, ccBot, hostRunner, compactorChosen, summaries, ...result }) => {
         if (!live) return;
         setLoadedCompactor(result);
         setCompactor(result);
@@ -537,7 +540,7 @@ export function BotSheet({
         const claude = ccBot ? menuEngine("claude-code") : null;
         const engine = summaries ?? (claude ? summariesInfo(claude, null) : null);
         if (engine && savedRunner && engine.choices.includes(savedRunner)) {
-          setLoadedRunner({ runner: savedRunner, hostRunner: hostRunner ?? null, engine });
+          setLoadedRunner({ runner: savedRunner, hostRunner: hostRunner ?? null, engine, chosen: compactorChosen === true });
           setRunner(savedRunner);
         }
       })

@@ -1,7 +1,8 @@
 import type { ServerCapabilityState } from "@getpaseo/protocol/messages";
 import type { DaemonServerInfo } from "@/stores/session-store";
 
-export type VoiceReadinessMode = "dictation" | "voice";
+/** Voice mode is gone; dictation is the one speech capability the app reads. */
+export type VoiceReadinessMode = "dictation";
 
 export function getServerCapabilities(params: {
   serverInfo: DaemonServerInfo | null | undefined;
@@ -22,10 +23,7 @@ export function getVoiceReadinessState(params: {
   if (!voice) {
     return null;
   }
-  if (params.mode === "dictation") {
-    return voice.dictation;
-  }
-  return voice.voice;
+  return voice.dictation;
 }
 
 export function resolveVoiceUnavailableMessage(params: {

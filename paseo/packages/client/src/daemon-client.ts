@@ -817,10 +817,6 @@ interface ListCommandsOptions {
   draftConfig?: ListCommandsDraftConfig;
 }
 type LegacyListCommandsOptions = Omit<ListCommandsOptions, "agentId">;
-type SetVoiceModePayload = Extract<
-  SessionOutboundMessage,
-  { type: "set_voice_mode_response" }
->["payload"];
 type DictationFinishAcceptedPayload = Extract<
   SessionOutboundMessage,
   { type: "dictation_stream_finish_accepted" }
@@ -1321,6 +1317,13 @@ function toTimeoutError(error: unknown, label: string, timeoutMs: number): Error
 }
 
 const DEFAULT_RECONNECT_BASE_DELAY_MS = 1000;
+/**
+ * The first attempt after a drop goes at once: most drops are a closed socket on a working link
+ * (daemon restart, NAT timeout, app back to the front), and the 1 s wait is pure dead time. A
+ * daemon that accepts and then drops the socket straight away would make that a tight loop, so an
+ * immediate attempt is allowed at most once in this long; otherwise the backoff starts as before.
+ */
+const IMMEDIATE_RETRY_MIN_GAP_MS = 10_000;
 /** The daemon closes a hello it cannot parse with this code (e.g. an unknown auth kind). */
 const WS_CLOSE_INVALID_HELLO = 4002;
 /**
@@ -1684,6 +1687,8 @@ export class DaemonClient {
   private immediateReconnect = false;
   /** Until then (perfNow ms), reconnect fast: see FAST_RETRY_WINDOW_MS. */
   private fastRetryUntil = 0;
+  /** perfNow() of the last immediate first attempt (see IMMEDIATE_RETRY_MIN_GAP_MS). */
+  private lastImmediateRetryAt = Number.NEGATIVE_INFINITY;
   private fastRetryOpenTimeout: ReturnType<typeof setTimeout> | null = null;
   private pathProbeTransport: DaemonTransport | null = null;
   /** The second socket of a connection race, not yet adopted (see startConnectionRace). */
@@ -2149,6 +2154,7 @@ export class DaemonClient {
     this.rejectPendingSendQueue(new Error("Daemon client closed"));
     this.rejectPingProbe(new Error("Daemon client closed"));
     this.terminalStreams.clearSlots();
+    this.clearBinaryFileReads();
     this.lastServerInfoMessage = null;
     if (this.runtimeMetricsInterval) {
       clearInterval(this.runtimeMetricsInterval);
@@ -4874,43 +4880,8 @@ export class DaemonClient {
   }
 
   // ============================================================================
-  // Audio / Voice
+  // Dictation
   // ============================================================================
-
-  async setVoiceMode(enabled: boolean, agentId?: string): Promise<SetVoiceModePayload> {
-    const requestId = this.createRequestId();
-    const message = SessionInboundMessageSchema.parse({
-      type: "set_voice_mode",
-      enabled,
-      ...(agentId ? { agentId } : {}),
-      requestId,
-    });
-    const response = await this.sendRequest({
-      requestId,
-      message,
-      select: (msg) => {
-        if (msg.type !== "set_voice_mode_response") {
-          return null;
-        }
-        if (msg.payload.requestId !== requestId) {
-          return null;
-        }
-        return msg.payload;
-      },
-    });
-    if (!response.accepted) {
-      const codeSuffix =
-        typeof response.reasonCode === "string" && response.reasonCode.trim().length > 0
-          ? ` (${response.reasonCode})`
-          : "";
-      throw new Error((response.error ?? "Failed to set voice mode") + codeSuffix);
-    }
-    return response;
-  }
-
-  async sendVoiceAudioChunk(audio: string, format: string, isLast = false): Promise<void> {
-    this.sendSessionMessage({ type: "voice_audio_chunk", audio, format, isLast });
-  }
 
   /** COMPAT(dictationOpus): the daemon decodes DICTATION_OPUS_FORMAT chunks. */
   supportsDictationOpus(): boolean {
@@ -5151,14 +5122,6 @@ export class DaemonClient {
 
   cancelDictationStream(dictationId: string): void {
     this.sendSessionMessageStrict({ type: "dictation_stream_cancel", dictationId });
-  }
-
-  async abortRequest(): Promise<void> {
-    this.sendSessionMessage({ type: "abort_request" });
-  }
-
-  async audioPlayed(id: string): Promise<void> {
-    this.sendSessionMessage({ type: "audio_played", id });
   }
 
   // ============================================================================
@@ -5906,8 +5869,10 @@ export class DaemonClient {
       }
       return legacyExplorerFileToBytes(payload.file);
     } finally {
+      // A timeout, a dropped socket or an error reply ends the read: forget every trace of it.
       this.pendingBinaryFileReads.delete(resolvedRequestId);
       this.activeBinaryFileTransfers.delete(resolvedRequestId);
+      this.completedBinaryFileReads.delete(resolvedRequestId);
     }
   }
 
@@ -8386,6 +8351,16 @@ export class DaemonClient {
     return true;
   }
 
+  /**
+   * The socket is gone: its half-received files will never finish, and every read waiting on them
+   * has just been rejected (clearWaiters), so nothing will collect them.
+   */
+  private clearBinaryFileReads(): void {
+    this.pendingBinaryFileReads.clear();
+    this.activeBinaryFileTransfers.clear();
+    this.completedBinaryFileReads.clear();
+  }
+
   private handleFileTransferFrame(frame: FileTransferFrame): void {
     if (frame.opcode === FileTransferOpcode.FileBegin) {
       const pending = this.pendingBinaryFileReads.get(frame.requestId);
@@ -8557,6 +8532,7 @@ export class DaemonClient {
     this.rejectPendingSendQueue(new DaemonConnectionError(reason ?? "Connection lost"));
     this.rejectPingProbe(new DaemonConnectionError(reason ?? "Connection lost"));
     this.terminalStreams.clearSlots();
+    this.clearBinaryFileReads();
     this.lastServerInfoMessage = null;
 
     if (this.authFailureReasonValue) this.setReconnectEnabled(false);
@@ -8612,19 +8588,32 @@ export class DaemonClient {
     }, delay);
   }
 
-  /** Backoff 1 → 2 → 4 → 8 → 15 s; fast (~0.75 s) after a liveness teardown; 0 when asked. */
+  /**
+   * 0 for the first attempt after a drop (at most once per IMMEDIATE_RETRY_MIN_GAP_MS), then
+   * backoff 1 → 2 → 4 → 8 → 15 s; fast (~0.75 s) after a liveness teardown; 0 when asked.
+   */
   private nextReconnectDelayMs(): number {
     if (this.immediateReconnect) {
       this.immediateReconnect = false;
       return 0;
     }
-    const attempt = this.reconnectAttempt;
+    const now = perfNow();
+    if (
+      this.reconnectAttempt === 0 &&
+      now - this.lastImmediateRetryAt >= IMMEDIATE_RETRY_MIN_GAP_MS
+    ) {
+      this.lastImmediateRetryAt = now;
+      this.reconnectAttempt = 1;
+      return 0;
+    }
+    // Backoff steps count from the first delayed attempt, whether or not an immediate one went.
+    const step = Math.max(0, this.reconnectAttempt - 1);
     const spread = 1 + (Math.random() * 2 - 1) * RECONNECT_JITTER;
-    this.reconnectAttempt = attempt + 1;
+    this.reconnectAttempt = step + 2;
     if (this.inFastRetryWindow()) return Math.round(FAST_RETRY_DELAY_MS * spread);
     const baseDelay = this.config.reconnect?.baseDelayMs ?? DEFAULT_RECONNECT_BASE_DELAY_MS;
     const maxDelay = this.config.reconnect?.maxDelayMs ?? DEFAULT_RECONNECT_MAX_DELAY_MS;
-    return Math.round(Math.min(baseDelay * 2 ** attempt, maxDelay) * spread);
+    return Math.round(Math.min(baseDelay * 2 ** step, maxDelay) * spread);
   }
 
   private resolvePingProbe(): void {

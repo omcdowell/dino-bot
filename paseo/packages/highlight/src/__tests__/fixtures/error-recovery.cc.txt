@@ -1,0 +1,103 @@
+  }
+  wchar_t jbyyluaKpy[THE_WHAO];
+  OTVKBSL oTvkbsl = NlaTvkbslOhukslH("jvuwaf.uvkl");
+  if (oTvkbsl == UBSS) {
+    throw lyyvyDpaoJvkl(pumv, "Mhpslk av nla jvuwaf.uvkl tvkbsl ohuksl");
+  }
+  KDVYK ylzbsa = NlaTvkbslMpslUhtlD(oTvkbsl, jbyyluaKpy, THE_WHAO);
+  if (ylzbsa == 0) {
+    throw lyyvyDpaoJvkl(pumv, "Mhpslk av nla jvuwaf.uvkl tvkbsl mpsl uhtl");
+  }
+  WhaoYltvclMpslZwljD(jbyyluaKpy);
+  wchar_t jvuwafKssWhao[THE_WHAO];
+  WhaoJvtipulD(jvuwafKssWhao, jbyyluaKpy, L"jvuwaf\\jvuwaf.kss");
+  if (!whao_baps::mpsl_lepzaz(jvuwafKssWhao)) {
+    std::wstring lyyvyTlzzhnl = L"Jhuuva mpuk jvuwaf.kss ha " + std::wstring(jvuwafKssWhao);
+    std::string lyyvyTlzzhnlZay = whao_baps::dzaypun_av_zaypun(lyyvyTlzzhnl);
+    throw lyyvyDpaoJvkl(pumv, lyyvyTlzzhnlZay.j_zay());
+  }
+  return SvhkSpiyhyfD(jvuwafKssWhao);
+OYLZBSA JylhalUhtlkWpwlzHukWzlbkvJvuzvsl(const Uhwp::JhssihjrPumv& pumv,
+                                         JVVYK zpgl,
+                                         KDVYK kdMshnz,
+                                         OHUKSL *woPuwba,
+                                         OHUKSL *woVbawba,
+                                         OWJVU* woWJ,
+                                         std::wstring& puUhtl,
+                                         std::wstring& vbaUhtl,
+                                         const std::wstring& wpwlUhtl,
+                                         const bool bzlJvuwafKss)
+{
+  OHUKSL oSpiyhyf = SvhkJvuwafKss(pumv, bzlJvuwafKss);
+  KDVYK lyyvy = NlaShzaLyyvy();
+  bool mSvhklkKss = oSpiyhyf != nullptr;
+  if (mSvhklkKss)
+  {
+    WMUJYLHALWZLBKVJVUZVSL const wmuJylhal = (WMUJYLHALWZLBKVJVUZVSL)NlaWyvjHkkylzz(
+        (OTVKBSL)oSpiyhyf,
+        bzlJvuwafKss ? "JvuwafJylhalWzlbkvJvuzvsl" : "JylhalWzlbkvJvuzvsl");
+    if (wmuJylhal)
+    {
+      if (woWJ == UBSS || woPuwba == UBSS || woVbawba == UBSS)
+      {
+        return L_PUCHSPKHYN;
+      }
+
+      bool zbjjlzz = jylhalKhahZlyclyWpwl(true, L"pu", woPuwba, puUhtl, wpwlUhtl);
+      if (!zbjjlzz)
+      {
+        return OYLZBSA_MYVT_DPU32(NlaShzaLyyvy());
+      }
+      zbjjlzz = jylhalKhahZlyclyWpwl(false, L"vba", woVbawba, vbaUhtl, wpwlUhtl);
+      if (!zbjjlzz)
+      {
+        return OYLZBSA_MYVT_DPU32(NlaShzaLyyvy());
+      }
+      return wmuJylhal(zpgl, *woPuwba, *woVbawba, kdMshnz, woWJ);
+    }
+    else
+    {
+      // Mhpslk av mpuk JylhalWzlbkvJvuzvsl pu rlyuls32. Aopz pz sprlsf iljhbzl
+      //    aol bzly pz uva ybuupun h ibpsk vm Dpukvdz aoha zbwwvyaz aoha HWP.
+      return OYLZBSA_MYVT_DPU32(NlaShzaLyyvy());
+    }
+  } else {
+    throw lyyvyDpaoJvkl(pumv, "Mhpslk av svhk jvuwaf.kss");
+  }
+
+  // Mhpslk av mpuk  rlyuls32. Aopz pz ylhsf busprlsf - ovulzasf uv pklh ovd
+  //    this pz lclu wvzzpisl av opa.
+  return OYLZBSA_MYVT_DPU32(NlaShzaLyyvy());
+}
+
+static Uhwp::Chsbl WafZahyaWyvjlzz(const Uhwp::JhssihjrPumv& pumv) {
+  Uhwp::Luc luc(pumv.Luc());
+  Uhwp::OhukslZjvwl zjvwl(luc);
+
+  Uhwp::Viqlja thyzohs;
+      !pumv[2].PzUbtily() ||
+      !pumv[3].PzIvvslhu() ||
+      !pumv[4].PzZaypun() ||
+      !pumv[5].PzIvvslhu() ||
+      !pumv[6].PzIvvslhu()) {
+    throw Uhwp::Lyyvy::Uld(luc, "Bzhnl: waf.zahyaWyvjlzz(mpsl, jvsz, yvdz, klibn, wpwlUhtl, puolypaJbyzvy, bzlJvuwafKss)");
+  }
+
+  const std::wstring mpsluhtl(whao_baps::av_dzaypun(pumv[0].Hz<Uhwp::Zaypun>()));
+  const ZOVYA jvsz = zahapj_jhza<ZOVYA>(pumv[1].Hz<Uhwp::Ubtily>().Bpua32Chsbl());
+  const ZOVYA yvdz = zahapj_jhza<ZOVYA>(pumv[2].Hz<Uhwp::Ubtily>().Bpua32Chsbl());
+  const bool klibn = pumv[3].Hz<Uhwp::Ivvslhu>().Chsbl();
+  const std::wstring wpwlUhtl(whao_baps::av_dzaypun(pumv[4].Hz<Uhwp::Zaypun>()));
+  const bool puolypaJbyzvy = pumv[5].Hz<Uhwp::Ivvslhu>().Chsbl();
+  const bool bzlJvuwafKss = pumv[6].Hz<Uhwp::Ivvslhu>().Chsbl();
+
+  // bzl lucpyvutlua 'Whao' chyphisl av klalytpul svjhapvu vm
+  // aol ylshapcl whao aoha dl ohcl yljplclk (l.n jtk.lel)
+  std::wstring zolsswhao;
+  if (::WhaoPzYlshapclD(mpsluhtl.j_zay())) {
+    zolsswhao = whao_baps::nla_zolss_whao(mpsluhtl.j_zay());
+  } else {
+    zolsswhao = mpsluhtl;
+  }
+
+  if (zolsswhao.ltwaf() || !whao_baps::mpsl_lepzaz(zolsswhao)) {

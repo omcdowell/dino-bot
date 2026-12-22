@@ -114,6 +114,17 @@ describe("Claude login: EXTRA USAGE", () => {
 });
 
 describe("pi dir contents", () => {
+  it("warms the prompt cache only while a reply streams, unless the user chose", () => {
+    const L = layout({ HOME: tmp() });
+    const read = () => JSON.parse(readFileSync(join(L.piAgentDir, "settings.json"), "utf8")).cacheWarming;
+    writePiSetup(L);
+    assert.equal(read(), "streaming");
+    for (const own of ["idle", "off"]) {
+      writeFileSync(join(L.piAgentDir, "settings.json"), JSON.stringify({ cacheWarming: own }));
+      writePiSetup(L);
+      assert.equal(read(), own);
+    }
+  });
   it("keeps the user's ~/.agents/skills out by default (one constant)", () => {
     const L = layout({ HOME: tmp() });
     const r = writePiSetup(L);

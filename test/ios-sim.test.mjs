@@ -16,7 +16,7 @@ import { startLinkProxy } from "./ios-sim/lib/link-proxy.mjs";
 import { screenTexts } from "./ios-sim/lib/maestro.mjs";
 import { chatUrl, encodeWorkspaceSegment, createSimulatorDriver } from "./ios-sim/lib/simulator-driver.mjs";
 import { DRIVER_METHODS } from "./lab/driver/interface.mjs";
-import { CHECKS, HOME_SHEETS, botChipProblems, composerHeight, composerRowOverlaps, countArchivedSheets, countDictationResumes, dictationEnv, dictationFailuresInDeviceLog, judgeDictationOutcome, lastMessageClearsComposer, showsTitle } from "./ios-sim/checks.mjs";
+import { CHECKS, HOME_SHEETS, LONG_HOST_NAME, botChipProblems, composerHeight, composerRowOverlaps, countArchivedSheets, countDictationResumes, dictationEnv, dictationFailuresInDeviceLog, judgeDictationOutcome, lastMessageClearsComposer, outageIndicatorProblems, showsTitle } from "./ios-sim/checks.mjs";
 import { seedBotChat, BOT_CHAT_ID, BOT_CHAT_LABEL } from "./ios-sim/fixtures/bot-chat.mjs";
 import { seedGroupChat, groupUrl, homeUrl, GROUP, ARCHIVED_BOT } from "./ios-sim/fixtures/group-chat.mjs";
 import { seedChatSearch, AGY_CHAT_ID, CHAT_ID, DEEP_TEXT, DROP_QUERY, DROP_TEXT, QUERY } from "./ios-sim/fixtures/chat-search.mjs";
@@ -151,6 +151,37 @@ describe("text check", () => {
     const r = checkText({ hierarchy, ocr });
     assert.deepEqual(r.issues.map((i) => `${i.kind}:${i.id}`).sort(), ["wider:dot", "wider:over"]);
   });
+  describe("a chevron read into a one-line banner (offline-banner-long-host, after-3)", () => {
+    // The real screen: the banner's text node ends in "…" at its frame, and Vision read the
+    // banner's chevron into the line ("... f... >").
+    const TEXT = "Reconnecting to Build host with a rather long name for the offline banner check…";
+    const a11y = (accessibilityText, bounds, children = [], id = "") => ({ attributes: { accessibilityText, text: "", bounds, "resource-id": id }, children });
+    const hierarchy = node("", "[0,0][402,874]", [
+      a11y(`${TEXT}. Open network status`, "[0,116][402,148]", [
+        a11y(TEXT, "[34,124][361,139]", [a11y(TEXT, "[34,124][361,139]")], "connection-banner-text-one-line"),
+      ], "connection-banner"),
+    ]);
+    const box = { w: 0.9305993834538248, y: 0.14530892455005695, h: 0.016028284935620363, x: 0.03154573398232673 };
+    const line = (text) => ({ lines: [{ text, box, confidence: 1 }] });
+    it("an ellipsis before the chevron is truncated, and waived for the one-line banner", () => {
+      const r = checkText({ hierarchy, ocr: line("Reconnecting to Build host with a rather long name f... >") });
+      assert.deepEqual(r.issues, []);
+      assert.deepEqual(r.waived.map((i) => i.kind), ["truncated"]);
+    });
+    it("the same line cut with no ellipsis, chevron after it, is clipped", () => {
+      const r = checkText({ hierarchy, ocr: line("Reconnecting to Build host with a rather long name f >") });
+      assert.ok(r.issues.some((i) => i.kind === "clipped"), JSON.stringify(r.issues));
+      assert.deepEqual(r.waived, []);
+    });
+    it("own text that ends in \">\" keeps it", () => {
+      const own = node("", "[0,0][402,874]", [node("Open the next step >", "[34,124][250,139]", [], "step")]);
+      const ocr = { lines: [{ text: "Open the next step >", confidence: 1, box: { x: 0.0846, y: 0.1453, w: 0.53, h: 0.016 } }] };
+      assert.deepEqual(checkText({ hierarchy: own, ocr }).issues, []);
+      const cut = node("", "[0,0][402,874]", [node("Open the next step > and more", "[34,124][250,139]", [], "step")]);
+      const r = checkText({ hierarchy: cut, ocr: { lines: [{ ...ocr.lines[0], text: "Open the next step >" }] } });
+      assert.deepEqual(r.issues.map((i) => i.kind), ["clipped"]);
+    });
+  });
   it("a line box that runs on over the next element on the row (a tick icon) is not wider", () => {
     // r10-drained: Vision read "04:09" alone, but its box covered the tick 8 pt to its right.
     const row = (y) => `[261,${y}][382,${y + 24}]`;
@@ -271,7 +302,7 @@ describe("simulator driver", () => {
     for (const m of DRIVER_METHODS) assert.equal(typeof d[m], "function", m);
   });
   it("the release checks are the ones the release needs", () => {
-    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "codex-picker", "reconnect-timing", "chat-search-history", "chat-search-drop", "dictation-restart", "group-dictation-restart", "composer-overlap"]);
+    assert.deepEqual(CHECKS.map((c) => c.id), ["steer-order", "phone-store", "mermaid", "group-chat", "usage-sheet-keyboard", "home-sheets", "codex-picker", "reconnect-timing", "chat-search-history", "chat-search-drop", "dictation-restart", "group-dictation-restart", "composer-overlap", "offline-banner"]);
   });
   // A Maestro tree node: bounds "[x1,y1][x2,y2]" in points.
   const el = (id, [x1, y1, x2, y2], children = [], text = "") => ({ attributes: { "resource-id": id, bounds: `[${x1},${y1}][${x2},${y2}]`, ...(text ? { accessibilityText: text } : {}) }, children });
@@ -287,6 +318,21 @@ describe("simulator driver", () => {
         el("message-input-submit", [346, 780, 374, 808]),
       ]),
     ]);
+  /** The agent chat during an outage (OB1): the banner above the timeline, the panel's toast slot below. */
+  const outage = (bannerText, { toast = false } = {}) =>
+    el("", [0, 0, 402, 874], [
+      el("connection-banner", [0, 120, 402, 150], [el("connection-banner-text-one-line", [12, 126, 330, 144], [], bannerText)]),
+      ...(toast ? [el("agent-reconnecting-toast", [100, 640, 302, 676], [], "Reconnecting to host")] : []),
+    ]);
+  it("offline-banner: one plain banner passes; the toast with it, a raw OS error or no banner fails (OB1)", () => {
+    assert.deepEqual(outageIndicatorProblems(outage(`Reconnecting to ${LONG_HOST_NAME}…`)), []);
+    // The v0.1.28 train's screen: the raw error in the banner and the pill drawn over it.
+    const before = outageIndicatorProblems(outage("Someone's MacBook Pro: Offline: The operation couldn’t be completed. Socket is not connected", { toast: true }));
+    assert.equal(before.length, 2);
+    assert.match(before.join("\n"), /toast is drawn with/);
+    assert.match(before.join("\n"), /raw error/);
+    assert.deepEqual(outageIndicatorProblems(el("", [0, 0, 402, 874])), ["no connection banner on screen"]);
+  });
   it("composer-overlap: a model menu running under the ring and the mic is named, with each control it is under", () => {
     // Before the fix: the menu keeps the label's full width (to x 360) and runs under three buttons.
     const r = composerRowOverlaps(composer(360), { menuId: "bots-chat-menu" });

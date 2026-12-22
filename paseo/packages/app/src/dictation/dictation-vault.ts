@@ -364,6 +364,25 @@ export class DictationVault {
     return Promise.all(saves).then(() => undefined);
   }
 
+  /**
+   * Something a restart of the JS would lose (ota/ota-auto-apply.ts): a recording (the mic is
+   * open), a transcription in flight, or a failed dictation whose audio is not on disk yet. What
+   * hydrate() brings back is not counted: transcribed text, and failed audio already saved.
+   */
+  hasWorkAReloadWouldLose(): boolean {
+    for (const job of this.jobs.values()) {
+      const { state, audioSaved } = job.record;
+      if (state === "recording" || state === "transcribing" || job.finishing) return true;
+      if (state === "failed" && !audioSaved && job.sender.hasSegments()) return true;
+    }
+    return false;
+  }
+
+  /** Resolves once the records saved so far are on disk. */
+  flush(): Promise<void> {
+    return this.writeChain;
+  }
+
   /** Load what an earlier run of the app left: text to deliver, audio to retry. */
   hydrate(): Promise<void> {
     if (this.hydration) return this.hydration;

@@ -1181,7 +1181,10 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   // On a phone the chat scrolls under the floating header. The connection banner cannot: it is
   // pushed below the controls, and the chat under it then needs no header inset of its own.
   const floatingHeaderInset = useFloatingHeaderInset();
-  const hasConnectionFault = useConnectionFault(serverId) !== null;
+  // The panel's one connection state: the banner, the spacer and the sync toast all read this
+  // value, so the banner and the "Reconnecting to host" toast are never drawn together.
+  const connectionFault = useConnectionFault(serverId);
+  const hasConnectionFault = connectionFault !== null;
   const bannerBelowFloatingHeader = floatingHeaderInset > 0 && hasConnectionFault;
   const floatingHeaderSpacerStyle = useMemo(
     () => ({ height: floatingHeaderInset }),
@@ -1226,7 +1229,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
   const streamContent = (
     <View style={animatedStaticStyles.content}>
       {bannerBelowFloatingHeader ? <View style={floatingHeaderSpacerStyle} /> : null}
-      <ConnectionBanner serverId={serverId} workspaceId={workspaceId} cwd={cwd} />
+      <ConnectionBanner
+        serverId={serverId}
+        fault={connectionFault}
+        workspaceId={workspaceId}
+        cwd={cwd}
+      />
       {agentStreamSection}
       <ProvisionalReplyPreview serverId={serverId} agentId={agentId} />
       {hasActiveComposer ? (
@@ -1263,7 +1271,12 @@ const ChatAgentReadyContent = memo(function ChatAgentReadyContent({
         </View>
       ) : null}
 
-      <TimelineSyncStatus sync={timelineSync} toast={toast} onDismiss={dismiss} />
+      <TimelineSyncStatus
+        sync={timelineSync}
+        toast={toast}
+        onDismiss={dismiss}
+        connectionBannerShown={hasConnectionFault}
+      />
     </>
   );
 

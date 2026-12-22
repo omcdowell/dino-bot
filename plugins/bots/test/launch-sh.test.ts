@@ -375,9 +375,126 @@ test("launch.sh --engine cc: herdr's prompt stall is kept off the console when t
   const ok = launchCc({ status: "idle", promptStall: "arrived" });
   assert.equal(ok.run.status, 0, ok.run.stderr);
   assert.doesNotMatch(ok.run.stderr, /agent_prompt_stalled/);
-  const lost = launchCc({ status: "idle", promptStall: "lost" });
+  const lost = launchCc({ status: "idle", promptStall: "lost" }, { LAUNCH_CONFIRM_WAIT_S: "1", LAUNCH_CONFIRM_POLL_S: "0.1" });
   assert.equal(lost.run.status, 1);
-  assert.match(lost.run.stderr, /launch: first prompt not confirmed \(herdr: .*agent_prompt_stalled.*\); check with: herdr agent read test-worker/s);
-  assert.ok(lost.calls.includes("agent send-keys test-worker enter"), lost.calls.join("\n"));
+  assert.match(lost.run.stderr, /launch: first prompt not confirmed after \d+ s \(window 1 s; Enter pressed: 0; herdr: .*agent_prompt_stalled.*\); check with: herdr agent read test-worker/s);
+  // No input box on the screen: no blind Enter.
+  assert.ok(!lost.calls.includes("agent send-keys test-worker enter"), lost.calls.join("\n"));
   assert.ok(!lost.calls.some((c) => c.startsWith("bot-worker ")), lost.calls.join("\n"));
+});
+
+// herdr's `agent prompt --wait` gives up after its own fixed 5 s check (agent_prompt_stalled), which a slow start on a
+// loaded host fails although the prompt arrives later; the old one-shot check pressed Enter blind and gave up after
+// about 30 s. launch.sh now polls for the prompt over a bounded window and presses Enter at most once, only when the
+// prompt text visibly sits unsent in the agent's input box (between the screen's last two horizontal rules).
+// Fake herdr (pi engine), state in <root>/st: `screen` is none | box | named (Claude Code's top rule titled with
+// the worker name, as drawn under --name) | paste | echo (one plain rule among shell lines and prose); the prompt reaches the session
+// file after `arriveAfter` pane reads (-1: never), or on Enter when `enterSubmits`.
+function launchConfirm(
+  scenario: { stall: boolean; screen?: "none" | "box" | "named" | "paste" | "echo"; arriveAfter?: number; enterSubmits?: boolean },
+  extraEnv: Record<string, string> = {},
+) {
+  const root = mkdtempSync(join(tmpdir(), "launch-sh-confirm-"));
+  const [bin, bots, work, home, st] = ["bin", "bots", "work", "home", "st"].map((d) => join(root, d));
+  const botDir = join(bots, "test-bot");
+  for (const d of [bin, botDir, work, home, st]) mkdirSync(d, { recursive: true });
+  const log = join(root, "calls.log");
+  const session = join(root, "session.jsonl");
+  writeFileSync(join(st, "reads"), "0");
+  fakeBin(
+    bin,
+    "herdr",
+    `printf '%s\\n' "$*" >> "${log}"
+st="${st}"
+rule="────────────────────────────────────────"
+case "$1 $2" in
+  "agent get") exit 1 ;;
+  "workspace list") echo '{"result":{"workspaces":[]}}' ;;
+  "workspace create") echo '{"result":{"workspace":{"workspace_id":"w1"},"tab":{"tab_id":"w1:t1"},"root_pane":{"pane_id":"w1:p1"}}}' ;;
+  "agent start") echo '{"result":{"agent":{"agent_session":{"value":"${session}"}}}}' ;;
+  "agent prompt")
+    printf '%s' "$4" > "$st/prompt"
+    if [ "${scenario.stall ? 1 : 0}" = 1 ]; then echo '{"error":{"code":"agent_prompt_stalled","message":"no working state within 5000 ms"}}' >&2; exit 1; fi
+    cp "$st/prompt" "${session}"; echo '{}' ;;
+  "pane read")
+    n=$(($(cat "$st/reads") + 1)); echo $n > "$st/reads"
+    [ ${scenario.arriveAfter ?? -1} -lt 0 ] || [ $n -lt ${scenario.arriveAfter ?? -1} ] || cp "$st/prompt" "${session}"
+    if [ -f "$st/submitted" ]; then printf '%s\\n' "$rule" "❯ " "$rule"; exit 0; fi
+    case "${scenario.screen ?? "none"}" in
+      box) printf '%s\\n' " pi v1" "" "$rule" "❯ $(cat "$st/prompt")" "$rule" "  ? for shortcuts" ;;
+      named) printf '%s\\n' " Claude Code" "" "$rule$rule test-worker ─" "❯ $(cat "$st/prompt")" "$rule$rule" "  ? for shortcuts" ;;
+      paste) printf '%s\\n' "$rule" "> [Pasted text #1 +3 lines]" "$rule" ;;
+      echo) printf '%s\\n' "$ echo $rule" "$rule" "$ pi --no-skills" "$(cat "$st/prompt")" "note: $rule see above ─" ;;
+      *) printf '%s\\n' " pi v1 starting..." ;;
+    esac ;;
+  "agent send-keys")
+    if [ "${scenario.enterSubmits ? 1 : 0}" = 1 ]; then touch "$st/submitted"; cp "$st/prompt" "${session}"; fi ;;
+  *) echo '{}' ;;
+esac`,
+  );
+  fakeBin(bin, "bot-worker", `printf '%s\\n' "bot-worker $*" >> "${log}"`);
+  const brief = join(botDir, "task.md");
+  writeFileSync(brief, "# task\n");
+  const t0 = Date.now();
+  const run = spawnSync("sh", [LAUNCH, "--engine", "pi", "test-worker", brief, "30", work], {
+    cwd: botDir,
+    encoding: "utf8",
+    env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, PASEO_BOTS_ROOT: bots, BOT: "test-bot", WORKER_MODEL: "", LAUNCH_CONFIRM_POLL_S: "0.1", LAUNCH_CONFIRM_WAIT_S: "2", ...extraEnv },
+  });
+  const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  const enters = calls.filter((c) => c === "agent send-keys test-worker enter").length;
+  const reads = Number(readFileSync(join(st, "reads"), "utf8"));
+  return { run, calls, enters, reads, ms: Date.now() - t0 };
+}
+
+test("launch.sh confirm: herdr sees the prompt taken: no polling, no Enter", () => {
+  const { run, calls, enters, reads } = launchConfirm({ stall: false });
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(enters, 0, calls.join("\n"));
+  assert.equal(reads, 0, calls.join("\n"));
+  assert.ok(calls.some((c) => c.startsWith("bot-worker add test-worker ")), calls.join("\n"));
+});
+
+test("launch.sh confirm: a prompt stall, then the prompt reaches the session file after several polls: launched, no Enter", () => {
+  const { run, calls, enters, reads } = launchConfirm({ stall: true, screen: "none", arriveAfter: 5 });
+  assert.equal(run.status, 0, run.stderr);
+  assert.doesNotMatch(run.stderr, /agent_prompt_stalled/);
+  assert.ok(reads >= 5, `reads ${reads}`);
+  assert.equal(enters, 0, calls.join("\n"));
+  assert.ok(calls.some((c) => c.startsWith("bot-worker add test-worker ")), calls.join("\n"));
+});
+
+for (const screen of ["box", "named", "paste"] as const) {
+  test(`launch.sh confirm: the prompt sits unsent in the input box (${screen}): one Enter submits it, launched`, () => {
+    const { run, calls, enters } = launchConfirm({ stall: true, screen, enterSubmits: true });
+    assert.equal(run.status, 0, run.stderr);
+    assert.equal(enters, 1, calls.join("\n"));
+    assert.ok(calls.some((c) => c.startsWith("bot-worker add test-worker ")), calls.join("\n"));
+  });
+}
+
+test("launch.sh confirm: the prompt stays in the box after Enter: still one Enter only, fails when the window ends", () => {
+  const { run, calls, enters, ms } = launchConfirm({ stall: true, screen: "box", enterSubmits: false });
+  assert.equal(run.status, 1);
+  assert.equal(enters, 1, calls.join("\n"));
+  assert.ok(ms >= 1000, `gave up after ${ms} ms, well before the 2 s window`);
+  assert.match(run.stderr, /first prompt not confirmed after \d+ s \(window 2 s; Enter pressed: 1; herdr: .*agent_prompt_stalled/s);
+  assert.ok(!calls.some((c) => c.startsWith("bot-worker ")), calls.join("\n"));
+});
+
+test("launch.sh confirm: the prompt never arrives and there is no input box: no Enter, fails when the window ends", () => {
+  const { run, calls, enters, ms } = launchConfirm({ stall: true, screen: "none" });
+  assert.equal(run.status, 1);
+  assert.equal(enters, 0, calls.join("\n"));
+  assert.ok(ms >= 1000, `gave up after ${ms} ms, well before the 2 s window`);
+  assert.match(run.stderr, /Enter pressed: 0/);
+});
+
+test("launch.sh confirm: the prompt echoed by the shell outside any horizontal rules never triggers Enter", () => {
+  const late = launchConfirm({ stall: true, screen: "echo", arriveAfter: 5 });
+  assert.equal(late.run.status, 0, late.run.stderr);
+  assert.equal(late.enters, 0, late.calls.join("\n"));
+  const never = launchConfirm({ stall: true, screen: "echo" });
+  assert.equal(never.run.status, 1);
+  assert.equal(never.enters, 0, never.calls.join("\n"));
 });

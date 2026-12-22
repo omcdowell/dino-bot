@@ -46,6 +46,8 @@ export interface CodexRpcOptions {
   transport?: () => RpcTransport;
   /** Default request timeout in milliseconds. */
   timeoutMs?: number;
+  /** Ends the app-server, also one still starting (connectCodexRpc rejects then, once it is gone). */
+  signal?: AbortSignal;
 }
 
 export interface CodexRpcClient {
@@ -62,6 +64,8 @@ export interface CodexRpcClient {
 }
 
 const MAX_STDERR_LINES = 40;
+/** A close kills an app-server still there after this: under the time the daemon waits for a stopping plugin (2 s). */
+const CLOSE_KILL_MS = 1_200;
 
 function spawnTransport(command: string, args: string[], cwd: string | undefined, env: Env): RpcTransport {
   const child: ChildProcess = spawn(command, args, {
@@ -105,8 +109,9 @@ function spawnTransport(command: string, args: string[], cwd: string | undefined
         }, 500);
         const killTimer = setTimeout(() => {
           if (!exited) child.kill("SIGKILL");
-          done();
-        }, 3000);
+          // Gone at its exit; not waited for longer when a command it left holds its output open.
+          setTimeout(done, 250);
+        }, CLOSE_KILL_MS);
       });
     },
   };
@@ -124,6 +129,7 @@ export async function connectCodexRpc(options: CodexRpcOptions = {}): Promise<Co
 
   let nextId = 1;
   let closed = false;
+  let ending: Promise<void> | null = null;
   const defaultTimeoutMs = options.timeoutMs ?? 60_000;
   const pending = new Map<
     string,
@@ -254,15 +260,21 @@ export async function connectCodexRpc(options: CodexRpcOptions = {}): Promise<Co
       return () => void exitListeners.delete(listener);
     },
     stderrTail,
-    async close() {
-      if (closed) return;
-      closed = true;
-      rl.close();
-      rejectAll("codex app-server closed");
-      await transport.close();
+    close() {
+      // Asked twice, both wait for the process's end.
+      return (ending ??= (async () => {
+        if (closed) return;
+        closed = true;
+        rl.close();
+        rejectAll("codex app-server closed");
+        await transport.close();
+      })());
     },
   };
 
+  const abort = () => void client.close();
+  if (options.signal?.aborted) abort();
+  else options.signal?.addEventListener("abort", abort, { once: true });
   try {
     await client.request(
       "initialize",
@@ -276,6 +288,8 @@ export async function connectCodexRpc(options: CodexRpcOptions = {}): Promise<Co
   } catch (err) {
     await client.close();
     throw err;
+  } finally {
+    options.signal?.removeEventListener("abort", abort);
   }
 
   return client;

@@ -1,13 +1,11 @@
 import { expect, test, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { openSettingsSection } from "../support/helpers/settings";
-import { openWhatsNew, release, serveChangelog } from "../support/helpers/changelog";
 
-const DISCORD_DESTINATION =
-  /^https:\/\/(?:discord\.gg\/jz8T2uahpH|discord\.com\/invite\/jz8T2uahpH)(?:[/?#]|$)/;
-const GITHUB_ISSUE_DESTINATION =
-  /^https:\/\/github\.com\/(?:getpaseo\/paseo\/issues\/new(?:\/choose)?(?:[/?#]|$)|login\?return_to=https%3A%2F%2Fgithub\.com%2Fgetpaseo%2Fpaseo%2Fissues%2Fnew$)/;
-const CHANGELOG_DESTINATION = /^https:\/\/paseo\.sh\/changelog(?:[/?#]|$)/;
+// The help menu's destinations (sidebar-help-menu.tsx). The test serves local stand-ins for them,
+// so each popup must land on exactly the URL the app opened.
+const DISCORD_DESTINATION = "https://discord.gg/jz8T2uahpH";
+const GITHUB_ISSUE_DESTINATION = "https://github.com/getpaseo/paseo/issues/new";
 // The name and the version are separate cells of a key/value row, so they meet with no space
 // between them in the row's text content.
 const APP_VERSION = /^Paseo\s*v\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -33,16 +31,19 @@ async function closeSheet(page: Page, testID: string): Promise<void> {
 async function expectExternalPage(
   page: Page,
   actionTestID: string,
-  expectedUrl: RegExp,
+  expectedUrl: string,
 ): Promise<void> {
   const popupPromise = page.waitForEvent("popup");
   await page.getByTestId(actionTestID).click();
   const popup = await popupPromise;
-  expect(popup.url()).toMatch(expectedUrl);
+  // A popup opened with noopener starts with an empty URL until its first navigation commits.
+  await expect.poll(() => popup.url()).toBe(expectedUrl);
   await popup.close();
 }
 
-test("opens troubleshooting and support destinations", async ({ page }) => {
+test("opens troubleshooting and support destinations", async ({ page, externalPages }) => {
+  externalPages.serve(DISCORD_DESTINATION);
+  externalPages.serve(GITHUB_ISSUE_DESTINATION);
   await gotoAppShell(page);
   await expect(page.getByTestId("sidebar-help")).toBeVisible();
 
@@ -50,7 +51,8 @@ test("opens troubleshooting and support destinations", async ({ page }) => {
     await openHelpMenu(page);
     await expect(page.getByText("Help", { exact: true })).toBeVisible();
     await expect(page.getByText("Report an issue", { exact: true })).toBeVisible();
-    await expect(page.getByText("What's new", { exact: true })).toBeVisible();
+    // What's New was removed in 1bbbca1a74.
+    await expect(page.getByText("What's new", { exact: true })).toHaveCount(0);
     await expect(page.getByTestId("sidebar-help-version")).toHaveText(APP_VERSION);
 
     await page.getByTestId("sidebar-help-diagnostics").click();
@@ -83,19 +85,20 @@ test("searches keyboard shortcuts from the sidebar help menu", async ({ page }) 
   const dialog = page.getByTestId("keyboard-shortcuts-dialog");
   const search = page.getByPlaceholder("Search shortcuts");
 
-  await search.fill("command+n");
-  await expect(dialog.getByText("New workspace", { exact: true })).toBeVisible();
+  // Cmd+N "New workspace" went with the new-workspace flow in 1bbbca1a74; Cmd+K is a kept chord.
+  await search.fill("command+k");
+  await expect(dialog.getByText("Toggle command center", { exact: true })).toBeVisible();
 
   await search.fill("interrupt");
 
   await expect(dialog.getByText("Interrupt agent", { exact: true })).toBeVisible();
-  await expect(dialog.getByText("New workspace", { exact: true })).toHaveCount(0);
+  await expect(dialog.getByText("Toggle command center", { exact: true })).toHaveCount(0);
 
   await search.fill("no matching shortcut");
   await expect(dialog.getByText("No results found", { exact: true })).toBeVisible();
 
   await search.fill("");
-  await expect(dialog.getByText("New workspace", { exact: true })).toBeVisible();
+  await expect(dialog.getByText("Toggle command center", { exact: true })).toBeVisible();
 });
 
 test("keeps diagnostics available from Settings after globalizing the sheet", async ({ page }) => {
@@ -142,7 +145,8 @@ const MIN_TARGET_SIZE = 44;
 
 async function expectFingerSizedFooterTargets(page: Page): Promise<void> {
   const buttons = page.getByTestId("sidebar-footer-bottom-line").getByRole("button");
-  await expect(buttons).toHaveCount(5);
+  // Usage, Hosts, Help, Settings: 1bbbca1a74 removed the Add project button.
+  await expect(buttons).toHaveCount(4);
   for (const button of await buttons.all()) {
     const bounds = await button.boundingBox();
     // Layout can report a 44pt box as 43.99999, so compare at a hundredth of a point.

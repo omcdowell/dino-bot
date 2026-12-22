@@ -1,7 +1,7 @@
 import { expect, type Page } from "@playwright/test";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { connectDaemonClient } from "./daemon-client-loader";
-import { openSettings } from "./app";
+import { gotoAppShell, openSettings } from "./app";
 import { openHostSection, openSettingsHost, seedSavedSettingsHosts } from "./settings";
 import type { IsolatedHostDaemon } from "./isolated-host-daemon";
 
@@ -9,7 +9,8 @@ export async function openDaemonOverview(page: Page, daemon: IsolatedHostDaemon)
   await seedSavedSettingsHosts(page, [
     { serverId: daemon.serverId, label: "Lifecycle host", endpoint: `127.0.0.1:${daemon.port}` },
   ]);
-  await page.reload();
+  // "/" with no workspace opens Host › Plugins (1bbbca1a74), which has no app sidebar.
+  await gotoAppShell(page);
   await openSettings(page);
   await openSettingsHost(page, daemon.serverId);
   await openHostSection(page, daemon.serverId, "host");

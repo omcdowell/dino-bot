@@ -36,6 +36,11 @@ import { getAgentProviderDefinition } from "@getpaseo/protocol/provider-manifest
 export const MOCK_LOAD_TEST_PROVIDER_ID = "mock";
 export const MOCK_LOAD_TEST_DEFAULT_MODEL_ID = "five-minute-stream";
 export const MOCK_LOAD_TEST_HANDLED_COMMAND = "/mock handled-command";
+/**
+ * Feature id that releases a user-message echo held by "Hold synthetic user message until
+ * released." (any value; set through set_agent_feature, e.g. DaemonClient.setAgentFeature).
+ */
+export const MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE = "mockReleaseUserMessage";
 const MOCK_LOAD_TEST_MODE_ID = "load-test";
 const MOCK_LOAD_TEST_DURATION_MS = 5 * 60 * 1000;
 const MOCK_LOAD_TEST_INTERVAL_MS = 40;
@@ -221,6 +226,8 @@ interface ActiveTurn {
   burst: BurstProfile | null;
   toolOutputBytes: number;
   burstIndex: number;
+  /** Emits the held user-message echo and starts the stream ("hold ... until released"). */
+  releaseUserMessage: (() => void) | null;
 }
 
 type CycleEvent =
@@ -381,6 +388,24 @@ function parseUserMessageDelayMs(prompt: AgentPromptInput): number {
   const match = /delay synthetic user message by (\d+)ms/i.exec(promptToText(prompt));
   const delayMs = Number(match?.[1] ?? 0);
   return Number.isSafeInteger(delayMs) ? Math.min(delayMs, 2_000) : 0;
+}
+
+/**
+ * The provider has the turn but has not acknowledged the prompt (no user-message echo) until the
+ * test releases it: a gate, where "delay synthetic user message by Nms" is a time window a slow
+ * test can miss.
+ */
+function shouldHoldUserMessageUntilReleased(prompt: AgentPromptInput): boolean {
+  return /hold synthetic user message until released/i.test(promptToText(prompt));
+}
+
+/**
+ * The turn streams with no end until it is interrupted: a gate for tests that cancel a running
+ * turn, where the model's duration (ten seconds for "ten-second-stream") is a time window a slow
+ * page can miss.
+ */
+function shouldStreamUntilInterrupted(prompt: AgentPromptInput): boolean {
+  return /stream synthetic reply until interrupted/i.test(promptToText(prompt));
 }
 
 function shouldWithholdUserMessageUntilInterrupt(prompt: AgentPromptInput): boolean {
@@ -891,7 +916,9 @@ export class MockLoadTestAgentSession implements AgentSession {
       prompt,
       startedAt: Date.now(),
       cycle: 0,
-      durationMs: profile.durationMs,
+      durationMs: shouldStreamUntilInterrupted(prompt)
+        ? Number.POSITIVE_INFINITY
+        : profile.durationMs,
       intervalMs: profile.intervalMs,
       timer: null,
       resolve,
@@ -902,6 +929,7 @@ export class MockLoadTestAgentSession implements AgentSession {
       burst: profile.burst,
       toolOutputBytes: profile.toolOutputBytes,
       burstIndex: 0,
+      releaseUserMessage: null,
     };
     this.activeTurn = turn;
     const largePayload = parseLargeAgentStreamPayloadPrompt(prompt);
@@ -961,6 +989,13 @@ export class MockLoadTestAgentSession implements AgentSession {
       return { turnId };
     }
     if (shouldWithholdUserMessageUntilInterrupt(prompt)) {
+      return { turnId };
+    }
+    if (shouldHoldUserMessageUntilReleased(prompt)) {
+      turn.releaseUserMessage = () => {
+        emitUserMessage();
+        scheduleTurn();
+      };
       return { turnId };
     }
     const assistantMessagesBeforeUserMessage = parseAssistantMessagesBeforeUserMessage(prompt);
@@ -1149,6 +1184,19 @@ export class MockLoadTestAgentSession implements AgentSession {
 
   async setModel(modelId: string | null): Promise<void> {
     this.modelId = modelId ?? MOCK_LOAD_TEST_DEFAULT_MODEL_ID;
+  }
+
+  async setFeature(featureId: string, _value: unknown): Promise<void> {
+    if (featureId !== MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE) {
+      throw new Error(`Mock load-test provider has no feature ${featureId}`);
+    }
+    // The manager keeps the value in the agent's featureValues and replays them on a config
+    // apply; with no echo held there is nothing to release.
+    const turn = this.activeTurn;
+    const release = turn?.releaseUserMessage;
+    if (!turn || !release) return;
+    turn.releaseUserMessage = null;
+    release();
   }
 
   private schedule(turn: ActiveTurn, delayMs: number): void {

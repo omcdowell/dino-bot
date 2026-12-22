@@ -34,6 +34,8 @@ export function resolveWorkspaceRouteState(input: {
   lastError: string | null;
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
+  /** The device's own copy of this workspace is still being read. */
+  isReadingCache?: boolean;
   recovery: WorkspaceRecoveryModel;
 }): WorkspaceRouteState {
   if (input.workspace) {
@@ -53,6 +55,8 @@ export function resolveWorkspaceRouteState(input: {
   }
 
   if (input.connectionStatus !== "online") {
+    // Offline, the cached workspace may still arrive: it is not unreachable until the read ends.
+    if (input.isReadingCache) return { kind: "loading", hostName: input.hostName };
     return {
       kind: "unreachable",
       hostName: input.hostName,

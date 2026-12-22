@@ -103,13 +103,15 @@ export function warning(e: Estimate, row: Pick<Defaults, 'label' | 'billing' | '
     lines.push(
       `That is roughly ${Math.round(e.weeklyShare * 100)}% of a weekly ${row.label} limit (${dollars(e.usd.mid)} at API prices). It pauses when you hit a limit and carries on later.`,
     );
-  else if (e.usd && row.billing === 'requests')
-    lines.push(`It uses a model included in your plan; at API prices it would be about ${dollars(e.usd.mid)}.`);
+  else if (e.usd && row.billing === 'credits')
+    lines.push(
+      `That is about ${dollars(e.usd.mid)} of your ${row.label} credits. It pauses if they run out and carries on after you add more.`,
+    );
   else if (e.usd)
     lines.push(`That is about ${dollars(e.usd.mid)} on your API bill (could be ${dollars(e.usd.low)}–${dollars(e.usd.high)}).`);
   else lines.push('The price of this model is unknown, so no cost is shown.');
   lines.push(
-    `It runs in the background for about ${duration(e.hours)}; your bot works meanwhile and gets the old chats when it finishes. You can pause it or untick projects.`,
+    `It runs in the background for about ${duration(e.hours)}; your bot works meanwhile and gets the old chats when it finishes. You can pause it (/optchat import pause) or untick projects.`,
   );
   return lines.join('\n');
 }

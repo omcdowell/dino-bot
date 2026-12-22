@@ -1,5 +1,96 @@
 # Changelog
 
+## v0.1.28
+
+App-screen changes (the App section) reach an iPhone or the desktop app only with the next app build (TestFlight or an
+over-the-air update for iPhone; the desktop download for the desktop app), not with the server update.
+
+### App
+
+- Offline: the app opens from its device caches (workspace, plugins, chats) while the first connection is made, and
+  shows the cached workspace instead of "Connecting"; unsent text, chats on screen and query caches are saved when the
+  app is hidden or the web page unloads (fix/offline-open, fix/offline-save).
+- Over-the-air updates: Settings → About shows a downloaded update and "Restart to apply"; a READY update is applied on
+  return after 15+ minutes in the background, held off while unsent or in-flight work would be lost; a failed check
+  keeps an earlier READY download; publishes whose native side differs from the build are refused, with a signed
+  rollback to the embedded bundle; the daemon logs each manifest answer (feat/ota-live, fix/ota-apply, feat/ota-auto-apply).
+- Sent messages: the delivery tick sits in the trailing row pending and settled, so the bubble keeps one height.
+- Resume: one heads snapshot stream at a time, the sync receiver mounts before connecting, and a chat leaving the
+  list keeps its draft (fix/resume-race).
+- Render speed: streaming code fences highlight incrementally, diff padding between hunks is capped, markdown
+  splitting skips needless parses, the licences list is a text asset read on open (perf/highlight-diff,
+  perf/app-render-paths); a streamed reply resolves link references as the whole reply does.
+- Fixes: a backdrop tap during a sheet's mount closes it once presented; a second cached preparation keeps the finished
+  reply; compact layout keeps the open route across a resize; chat search keys a chat's history by its file; a host
+  without the bots plugin shows Paseo's providers again; mobile panels keep one screen-wide gesture.
+- Client: the first reconnect after a drop goes at once; a dead file read leaves nothing behind (perf/client-hygiene).
+- In-app voice mode removed (dictation and the OpenAI speech-to-text fallback stay; the OpenAI SDK loads only when
+  configured; expo-keep-awake dropped) (perf/speech-lazy-voice-cut).
+- Chats: a wheel-up stops following a streaming chat even on slow frames (web); a running tool-call group can be
+  scrolled up while it grows (fix/stream-scroll-away, fix/overview-follow).
+- Retry: a tap on Retry joins the retry already under way instead of starting a second one (fix/retry-tap).
+- Sheets: a sheet's last rows stay on screen at its opening size; opening a compact web sheet no longer scrolls its
+  container out of place (fix/sheet-bottom-rows).
+- Host outage: one indicator per host in the agent panel, in plain words ("Reconnecting to <host>…", named reasons)
+  instead of the raw socket error, which was clipped on narrow screens (fix/offline-banner).
+- File editor: a failed file read is no longer shown as a change on disk; a deleted file's open copy stays until the
+  reader reloads it (fix/file-false-conflict).
+- File editor: unsaved text stays open when the file on disk stops being editable; Overwrite is not offered where the
+  daemon refuses it (a binary file, or one over 1 MiB) (fix/editor-keeps-unsaved).
+- Chats with images: a chat whose image loads while it opens stays at its end (fix/copy-across-image); the licences
+  list on the web jumps to its end at once (fix/licences-list-end).
+- Servers added by typed address: a chat opened by link no longer hangs on "Loading workspace" after the server
+  restarts or the link drops; the probed client learns its host id, so sync resumes (fix/first-chat-stuck).
+
+### Daemon and bots
+
+- Models: Claude Opus 5.6 and Sonnet 5.6 are the defaults; compactors default to Sonnet 5.6 and run the exact version the
+  profile names; Claude Agent SDK 0.3.354; the bundled pi is 1.11.0, and pi warms its prompt cache only while a run is
+  going (`cacheWarming: "streaming"`, kept if you chose otherwise), so no paid requests after a run ends
+  (feat/claude-5-6-defaults). Summaries keep each provider's status and Retry-After; the GitHub Copilot import warning
+  states a cost in AI credits and that the import pauses when they run out.
+- Missing summary model: if the model that writes a bot's summaries is withdrawn, renamed or not available to the
+  account, the summaries are held (not counted against each message), the bot says so and asks for another, and it
+  catches up by itself (fix/summary-model-missing).
+- Chat import: the daemon carries a background import on after a restart, and once a rate limit or an out-of-credits
+  wait is over; it runs on the user's own provider sign-ins, waits behind a limit a chat is waiting for, and switches
+  the bot to the built memory while the bot is idle (the old memory is kept). `/optchat import status|pause|resume|discard`
+  (and `finish` to switch now); a paused or failed import is left alone. An account out of credits holds the summaries
+  instead of failing messages (fix/import-resume).
+- Cut-off turns: what a bot had written when its turn was cut off (crash, restart, plugin reload) goes into its memory
+  once, marked; the turn's text is saved every half second; no tool call stays running once its turn is over
+  (fix/cut-off-turn, fix/plugin-reload-leak). A plugin reload ends the old instance's Claude Code, agy and codex processes.
+- Summaries: a Claude compactor never runs on pi; it goes through each engine's own Claude route (Claude Code bots
+  through the Claude Agent SDK); agy runs an unlisted Claude version on its newest of the same family; a summary waits
+  for the account's model list instead of guessing a model; `agy -p` drops NUL bytes instead of crashing
+  (fix/compactor-anthropic-route, fix/agy-summary-model-list).
+- pi: new setting `engines.pi.useMyModels` (default off): the bots' pi follows your own pi (`engines.pi.myDir`, default
+  ~/.pi/agent) for sign-ins, models.json, provider packages and the Scoped list (fix/pi-model-sync).
+- Schedules: one scheduler per data dir (owner lock, atomic slot claim), so a job never fires twice (fix/sched-single-owner).
+- Workers: the stall watcher finds a worker's background job however far back it started (fix/stall-tail).
+- Group chats: a room post's echo keeps its client id, so a lost rooms.post answer no longer shows two bubbles.
+- Antigravity bots: tools always see the current chat id; memory and instructions go as embedded resources; a
+  profile's own compactor summarises; summary and steered-prompt usage reach the ledger; a chat never sends to an
+  engine another host closed (fix/agy-prompt-env-summaries).
+- Herdr: GC ages workers from the launch registry and never closes working panes or shared workspaces; install,
+  start, uninstall and doctor use the bots' GC session and disable old GC timers; a herdr server the plugin starts
+  stops with its daemon; a daemon without a service manager never uses the live session.
+- Workers: launch.sh confirms the first prompt by polling, with one guarded Enter.
+- Start-up: index.sqlite is reindexed in the background; the CLI is built once and imports only the command it runs.
+- Server: the dead managed-process registry is gone and mock providers load only in dev; a log line after close no
+  longer cuts daemon.log; the bundle finds its own paseo CLI.
+
+### Build
+
+- Release workflow: draft first. CI builds on a candidate tag vX-rc.N and leaves a DRAFT Release vX; publishing it
+  creates tag vX, so a version tag never exists without its Release (fix/release-draft-first).
+- iOS TestFlight upload signs in with the App Store Connect API key.
+- Tests: browser suite runs against a production web export with no public internet; flaky unit, browser and lab
+  tests now wait for events instead of the clock.
+- Tests and lab: test and lab daemons stop when the process that started them dies (`PASEO_OWNER_PID`)
+  (fix/daemon-teardown).
+- Tests: e2e temp homes follow daemon.env, data/bots and the on-demand pi pack; a rewind e2e drift fixed.
+
 ## v0.1.27
 
 The first release since v0.1.25: it carries everything listed under v0.1.26 (tagged, never released) plus the below.

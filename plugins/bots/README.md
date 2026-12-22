@@ -52,7 +52,7 @@ containing a `.optchat-profile` file. Optional `.bot.json`:
 ## Chats
 
 - New chats use the `bot` agent profile (Settings → Agent profiles) for provider, model and
-  thinking; fallback `optchat/anthropic/claude-opus-5-5`, medium.
+  thinking; fallback `optchat/anthropic/claude-opus-5-6`, medium.
 - Chats are labelled `bot=<id>`. An unlabelled OptChat chat started by hand in a bot's folder is
   adopted.
 - **New chat** on the bot page archives the bot's open chats and starts one. Memory lives in the
@@ -115,7 +115,11 @@ nudge line ("not a message from the owner"), when a worker that has not reported
 prompt for 60 s (last 15 pane lines), idle past the grace period ("stopped without reporting; last
 message: …"), stalled (the error; 401: sign in again; 429: the reset time when known) or gone (the
 resume command). Each is claimed in `~/.local/state/bot-dm/worker-notices.jsonl` before sending and
-retried with the same DM id (at most 3 tries, 5 min apart); stalls already sent by the old
+retried with the same DM id (at most 3 tries, 5 min apart). One is told again: a Claude Code worker
+waiting on its own background job past the cap (the launch's minutes, else 30). The first DM comes at
+the cap, the next after the cap or 30 min, whichever is longer, the one after that after twice that
+gap; 3 DMs per job at most, and a new job starts anew (`server/worker-bg-task.ts` finds the job
+however far back in the transcript it started). Stalls already sent by the old
 fleet-overlay stall-watch add-on (`stalls.jsonl`) are not sent again, and launches from more than
 30 min before the notifier's first run are left alone. It watches herdr `events.subscribe`
 (`pane.agent_status_changed` on the workers' panes, `pane.exited`, `pane.closed`,

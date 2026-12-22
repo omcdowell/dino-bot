@@ -412,3 +412,15 @@ test("resolveWorker: first-turn race: an error 200 ms before the launch record, 
   const reported = await resolveWorker(launch("first-turn", recordAt, { since: iso(start) }), { ...ctx, reportAt: recordAt - 100, readError: async () => null });
   assert.equal(reported.reason, "reported");
 });
+
+test("readSessionError: the last error is found behind a line longer than the window", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "worker-errors-long-"));
+  const path = join(dir, "s.jsonl");
+  const long = JSON.stringify({ type: "api-request-blob", blob: "é".repeat(1024 * 1024) });
+  writeFileSync(path, `${user(T0, "go")}\n${timedOut(T0 + 1000)}\n${long}\n`);
+  assert.equal((await asStop(readSessionError(path)))?.message, "Request timed out.");
+  // no line end yet, and a first line without anything before it
+  writeFileSync(path, `${timedOut(T0 + 1000)}\n${long}`);
+  assert.equal((await asStop(readSessionError(path)))?.message, "Request timed out.");
+  rmSync(dir, { recursive: true, force: true });
+});

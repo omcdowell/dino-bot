@@ -32,6 +32,8 @@ export interface BotsPaseo {
           entries: Array<{ timestamp: string; turnId?: string; item: { type: string; text?: string; message?: string } }>;
           hasOlder: boolean;
         }>;
+        /** A row of this plugin's own; throws while the daemon has not loaded the chat. */
+        append?(item: { type: "plugin"; id: string; kind: string; version: number; data: { text: string } }): Promise<unknown>;
       };
     };
   };

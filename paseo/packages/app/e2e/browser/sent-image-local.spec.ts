@@ -78,6 +78,29 @@ function emptyCounts(): WireCounts {
   };
 }
 
+/**
+ * Since 25ed63f21c (UF1) photos go up one by one on file.upload ahead of the message, and the
+ * message carries imageUploads refs; old hosts still get them inline in images.
+ */
+function countImageUpload(
+  counts: WireCounts,
+  type: string,
+  frame: Record<string, unknown> | null,
+): void {
+  if (type === "file.upload.request" && String(frame?.mimeType ?? "").startsWith("image/")) {
+    counts.imageUploadBytes += typeof frame?.size === "number" ? frame.size : 0;
+    return;
+  }
+  if (type !== "send_agent_message_request") return;
+  const images = Array.isArray(frame?.images) ? (frame.images as Array<{ data?: string }>) : [];
+  const uploads = Array.isArray(frame?.imageUploads) ? frame.imageUploads : [];
+  if (uploads.length > 0) counts.imageUploads += 1;
+  if (images.length > 0) {
+    counts.imageUploads += 1;
+    counts.imageUploadBytes += images.reduce((sum, image) => sum + (image.data?.length ?? 0), 0);
+  }
+}
+
 function sendAfter(delayMs: number, send: () => void): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(() => {
@@ -126,16 +149,7 @@ async function installWireMeter(page: Page) {
     const frame = parseFrame(message);
     const type = typeof frame?.type === "string" ? frame.type : "binary";
     bump(type, "up", bytes);
-    if (type === "send_agent_message_request") {
-      const images = Array.isArray(frame?.images) ? (frame.images as Array<{ data?: string }>) : [];
-      if (images.length > 0) {
-        counts.imageUploads += 1;
-        counts.imageUploadBytes += images.reduce(
-          (sum, image) => sum + (image.data?.length ?? 0),
-          0,
-        );
-      }
-    }
+    countImageUpload(counts, type, frame);
     if (type === "agent.image.thumbnail.request") {
       const variant = typeof frame?.variant === "string" ? frame.variant : "thumbnail";
       counts.imageVariantRequests[variant] = (counts.imageVariantRequests[variant] ?? 0) + 1;

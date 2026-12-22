@@ -4,3 +4,7 @@ scratch/
 .env.*
 *.log
 dist/
+.test-tmp-*/
+# Written by Claude Code into each plugin folder it loads.
+claude-code/*/tsconfig.json
+claude-code/*/.claude-plugin/types/

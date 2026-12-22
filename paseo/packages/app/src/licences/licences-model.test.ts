@@ -1,11 +1,15 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import data from "./licences.generated.json";
 import {
   APP_COPYRIGHT,
   electronRuntimeFromUserAgent,
   licenceRows,
   type LicenceData,
 } from "./licences-model";
+
+// The app reads this file as a text asset when the Licences screen opens (licences-row.tsx).
+const data: unknown = JSON.parse(readFileSync(join(__dirname, "licences.generated.txt"), "utf8"));
 
 describe("licenceRows", () => {
   const rows = licenceRows(data as LicenceData);

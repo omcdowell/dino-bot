@@ -43,9 +43,8 @@ test("sidebar shortcuts exit focus mode and execute their action", async ({
   await pressRightSidebarShortcut(page);
 
   await expect(exitFocusModeButton(page)).toHaveCount(0);
-  await expect(
-    page.getByText("Changes", { exact: true }).filter({ visible: true }).first(),
-  ).toBeVisible();
+  // The explorer sidebar holds only Files since 1bbbca1a74 removed the Changes view.
+  await expect(page.getByTestId("workspace-explorer-sidebar")).toBeVisible();
 });
 
 test("sidebar shortcuts outside a workspace preserve its focus mode", async ({

@@ -137,14 +137,14 @@ describe("cc engine", () => {
     assert.match(readFileSync(join(dir, "compactor-errors.jsonl"), "utf8"), /429/);
   });
 
-  it("compactor model: the family of the profile's Anthropic one, else haiku", () => {
+  it("compactor model: the profile's Anthropic one as named, else haiku", () => {
     const d = join(TMP, "m");
     mkdirSync(d, { recursive: true });
-    assert.deepEqual(compactorModel(d), { model: "sonnet", effort: "medium" });
+    assert.deepEqual(compactorModel(d), { model: "claude-sonnet-5-6", effort: "medium" });
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: { provider: "openai-codex", model: "gpt-6", thinking: "low" } }));
     assert.deepEqual(compactorModel(d), { model: "haiku" });
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: { provider: "anthropic", model: "claude-haiku-5-5", thinking: "off" } }));
-    assert.deepEqual(compactorModel(d), { model: "haiku" });
+    assert.deepEqual(compactorModel(d), { model: "claude-haiku-5-5" });
   });
 });
 

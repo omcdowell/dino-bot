@@ -7,6 +7,7 @@ import { createTestLogger } from "../../test-utils/test-logger.js";
 
 import { validateProviderOptions } from "./provider-options.js";
 import { buildProviderRegistry } from "./provider-registry.js";
+import { MOCK_PROVIDER_FACTORIES } from "./providers/mock-providers.js";
 
 const hubPolicy = {
   preapproved: [{ kind: "mcp" as const, server: "hub", tool: "finish_execution" }],
@@ -98,7 +99,7 @@ describe("configured provider options", () => {
   test("a provider without option handling ignores the record", async () => {
     const logger = createTestLogger();
     const registry = buildProviderRegistry(logger, {
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       providerOverrides: { mock: { options: { arbitrary: { base: true } } } },
     });
     const session = await registry.mock

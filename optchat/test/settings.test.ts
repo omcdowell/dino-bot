@@ -207,7 +207,7 @@ test('the settings page saves a valid number and explains an invalid one', () =>
       {
         profile: 'demo',
         config,
-        models: [{ name: 'anthropic/claude-sonnet-5-5', thinking: ['low', 'medium'] }],
+        models: [{ name: 'anthropic/claude-sonnet-5-6', thinking: ['low', 'medium'] }],
         save: next => saveConfig(dir, next),
       },
       () => {},
@@ -218,7 +218,7 @@ test('the settings page saves a valid number and explains an invalid one', () =>
     assert.match(page.render(100).join('\n'), /Previous exchange limit\s+16 KB  default\n/);
     assert.match(
       page.render(100).join('\n'),
-      /claude-haiku-4-5 · low  default claude-sonnet-5-5 · medium/,
+      /claude-haiku-4-5 · low  default claude-sonnet-5-6 · medium/,
       'a changed model shows its default too',
     );
     assert.doesNotMatch(page.render(100).join('\n'), /Subagent/);
@@ -236,7 +236,7 @@ test('the settings page saves a valid number and explains an invalid one', () =>
   }
 });
 
-test('the thinking step offers only levels the model takes, so Sonnet 5.5 has no "off" that would run at high effort', () => {
+test('the thinking step offers only levels the model takes, so Sonnet has no "off" that would run at high effort', () => {
   const dir = mkdtempSync(join(tmpdir(), 'optchat-page-'));
   try {
     const config: ProfileConfig = { ...defaults };
@@ -246,7 +246,7 @@ test('the thinking step offers only levels the model takes, so Sonnet 5.5 has no
         profile: 'demo',
         config,
         save: next => saveConfig(dir, next),
-        models: [{ name: 'anthropic/claude-sonnet-5-5', thinking: ['low', 'medium', 'high'] }],
+        models: [{ name: 'anthropic/claude-sonnet-5-6', thinking: ['low', 'medium', 'high'] }],
       },
       () => {},
     );
@@ -257,7 +257,7 @@ test('the thinking step offers only levels the model takes, so Sonnet 5.5 has no
     assert.doesNotMatch(step, /^\W*(off|minimal)\s*$/m);
     page.handleInput('\x1b[A');
     page.handleInput('\r'); // up from the current "medium" to "low"
-    assert.deepEqual(config.compactor, { provider: 'anthropic', model: 'claude-sonnet-5-5', thinking: 'low' });
+    assert.deepEqual(config.compactor, { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'low' });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

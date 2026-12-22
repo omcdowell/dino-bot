@@ -141,16 +141,9 @@ export const fr: TranslationResources = {
       interrupt: "Interrompre",
     },
     voice: {
-      enableVoiceMode: "Activer le mode vocal",
-      voiceMode: "Mode vocal",
-      unmuteVoiceMode: "Réactiver le micro du mode vocal",
-      muteVoiceMode: "Couper le micro du mode vocal",
       stopDictation: "Arrêter la dictée",
       startDictation: "Démarrer la dictée",
-      unmuteVoice: "Réactiver le micro",
-      muteVoice: "Couper le micro",
       dictation: "Dictée",
-      interruptBeforeVoice: "Interrompez l’agent avant de démarrer le mode vocal",
     },
     attachments: {
       addImage: "Ajouter une photo ou une vidéo",
@@ -1678,13 +1671,6 @@ export const fr: TranslationResources = {
       copied: "Copié",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "Couper la voix en temps réel",
-      unmute: "Réactiver la voix en temps réel",
-      stop: "Arrêter la voix en temps réel et interrompre le tour",
-    },
-  },
   rewind: {
     tooltip: "Revenir à ce message",
     warning: "Cette action est irréversible",
@@ -1977,6 +1963,11 @@ export const fr: TranslationResources = {
       connectedHosts: "Hôtes connectés",
       offline: "Hors ligne",
       versionDiffers: "Version différente de celle de cet appareil",
+      otaUpdate: {
+        ready: "Mise à jour {{id}} prête",
+        restart: "Redémarrer pour appliquer",
+        restartFailed: "Redémarrage impossible",
+      },
       releaseChannel: {
         label: "Canal de publication",
         description:
@@ -2118,12 +2109,10 @@ export const fr: TranslationResources = {
         cycleTheme: "Parcourir les thèmes",
         focusMessageInput: "Aller à la zone de saisie",
         cycleAgentMode: "Parcourir les modes de l’agent",
-        toggleVoiceMode: "Activer/désactiver le mode vocal",
         startStopDictation: "Démarrer/arrêter la dictée",
         interruptAgent: "Interrompre l’agent",
         sendMessage: "Envoyer le message",
         queueMessage: "Mettre le message en file d’attente",
-        muteUnmuteVoiceMode: "Couper/réactiver le micro en mode vocal",
         switchProject: "Changer de projet",
       },
       helpNotes: {
@@ -2451,5 +2440,15 @@ export const fr: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "Reconnexion à {{host}}…",
+      reasons: {
+        magicDnsFailing: "MagicDNS ne résout pas les noms",
+        providerUnreachable: "Le fournisseur est injoignable depuis l’hôte",
+      },
+    },
+  },
 };

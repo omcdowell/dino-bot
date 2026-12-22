@@ -17,7 +17,9 @@
 //                                a client id and is delivered when the host is reachable, retried
 //                                with the same id until the daemon acknowledges it. Returns the id.
 //   outbox()                     [{ id, state: "outbox" | "sent" }]
-//   onEvent(ref, fn)             fn({ kind: "user" | "delta" | "done", text?, at }); returns off()
+//   onEvent(ref, fn)             fn({ kind: "user" | "delta" | "done", text?, at, sentAt? }); returns off().
+//                                sentAt (deltas): when the daemon emitted the row (its agent_stream
+//                                timestamp) on the driver's clock; J11 and J15 measure delay from it
 //   onStatus(fn)                 fn("up" | "down"); returns off()
 //   chatStatus(ref)              "running" | "idle" | ... as the sidebar shows it (the agent's status,
 //                                not a stream event: a turn_completed sent while the socket is being

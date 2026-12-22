@@ -12,7 +12,7 @@ process.on("SIGTERM", () => {
   if (!wedged) process.exit(0);
 });
 const sock = connect(port, "127.0.0.1");
-sock.on("connect", () => sock.write(`${JSON.stringify({ $: "hello", pid: process.pid, key })}\n`));
+sock.on("connect", () => sock.write(`${JSON.stringify({ $: "hello", pid: process.pid, key, agentId: process.env.PASEO_AGENT_ID ?? null })}\n`));
 sock.on("error", () => process.exit(3));
 sock.on("close", () => {
   if (!wedged) process.exit(0);

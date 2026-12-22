@@ -14,6 +14,8 @@ import {
 } from "./visibility-tracker";
 import { BottomSheetScope } from "@/components/ui/bottom-sheet-scope";
 import { SheetBackdrop } from "./sheet-backdrop";
+import { SheetBody } from "./sheet-body";
+import { SheetHost } from "./sheet-host";
 
 type GorhomBottomSheetModalMethods = ElementRef<typeof GorhomBottomSheetModal>;
 
@@ -39,7 +41,7 @@ export type ContextBridge = (children: ReactNode) => ReactNode;
 
 type IsolatedBottomSheetModalProps = Omit<
   BottomSheetModalProps,
-  "enableDismissOnClose" | "stackBehavior" | "children" | "backdropComponent"
+  "enableDismissOnClose" | "stackBehavior" | "children" | "backdropComponent" | "containerComponent"
 > & {
   /**
    * Nodes only. Gorhom also accepts a render function, but nothing here uses it and a bridge
@@ -100,15 +102,21 @@ export const IsolatedBottomSheetModal = forwardRef<
     ),
     [backdropOpacity],
   );
+  const content = (
+    <BottomSheetScope>{contextBridge ? contextBridge(children) : children}</BottomSheetScope>
+  );
+  // A dynamically sized sheet is as tall as its content, so none of it is cut off.
+  const hasFixedSizes = bottomSheetProps.enableDynamicSizing === false;
   const modal = (
     <GorhomBottomSheetModal
       {...bottomSheetProps}
       ref={modalRef}
       enableDismissOnClose
       stackBehavior={presentation}
+      containerComponent={SheetHost}
       backdropComponent={backdropOpacity === undefined ? undefined : renderBackdrop}
     >
-      <BottomSheetScope>{contextBridge ? contextBridge(children) : children}</BottomSheetScope>
+      {hasFixedSizes ? <SheetBody>{content}</SheetBody> : content}
     </GorhomBottomSheetModal>
   );
 

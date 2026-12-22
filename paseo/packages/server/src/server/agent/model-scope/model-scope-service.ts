@@ -44,13 +44,23 @@ interface CatalogModel extends PiScopeModel {
   paseoId: string;
 }
 
-/** Same rule as the Pi provider: `PI_CODING_AGENT_DIR` (config env first), else `~/.pi/agent`. */
+/**
+ * The pi dir whose settings.json holds the scope. `PASEO_PI_MODELS_DIR` first: the user's own pi
+ * that the host's pi dir follows for its models (DinoBot's "use my pi's models", which links
+ * sign-ins and models.json and loads the user's provider packages but keeps its own settings.json),
+ * so Scoped is the user's list, read and written in the user's file. Else the Pi provider's rule:
+ * `PI_CODING_AGENT_DIR` (config env first), else `~/.pi/agent`.
+ */
 export function resolvePiSettingsPath(
   configEnv: Record<string, string> | undefined,
   env: NodeJS.ProcessEnv = process.env,
   home: string = homedir(),
 ): string {
-  const configured = configEnv?.PI_CODING_AGENT_DIR?.trim() || env.PI_CODING_AGENT_DIR?.trim();
+  const configured =
+    configEnv?.PASEO_PI_MODELS_DIR?.trim() ||
+    env.PASEO_PI_MODELS_DIR?.trim() ||
+    configEnv?.PI_CODING_AGENT_DIR?.trim() ||
+    env.PI_CODING_AGENT_DIR?.trim();
   let dir: string;
   if (!configured) dir = join(home, ".pi", "agent");
   else if (configured === "~") dir = home;

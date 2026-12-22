@@ -4,6 +4,7 @@ import {
   buildSettingsHostSectionRoute,
   buildSettingsRoute,
   buildSettingsSectionRoute,
+  buildSchedulesRoute,
 } from "@/utils/host-routes";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { getE2EDaemonPort } from "../support/helpers/daemon-port";
@@ -22,7 +23,6 @@ import {
   goBackInSettings,
   expectSettingsBackButton,
   clickSettingsBackToWorkspace,
-  verifyLegacyHostSettingsRedirect,
   openCompactSettingsHost,
   expectAddHostMethodOptions,
   fillDirectHostUri,
@@ -52,8 +52,14 @@ async function openWorkspace(
 }
 
 test.describe("Settings sidebar navigation", () => {
-  test("clicking a sidebar section updates the URL and renders the section", async ({ page }) => {
-    await gotoAppShell(page);
+  test("clicking a sidebar section updates the URL and renders the section", async ({
+    page,
+    withWorkspace,
+  }) => {
+    // Back to workspace returns to the last workspace; with none it lands on Host › Plugins
+    // (1bbbca1a74), which is still Settings. So this starts in a workspace.
+    const workspace = await withWorkspace({ prefix: "settings-sections-back-" });
+    await openWorkspace(page, workspace);
     await openSettings(page);
 
     await openSettingsSection(page, "diagnostics");
@@ -73,12 +79,7 @@ test.describe("Settings sidebar navigation", () => {
     await expectAppearanceContent(page);
 
     await clickSettingsBackToWorkspace(page);
-    await expect(page).not.toHaveURL(/\/settings(\/|$)/);
-  });
-
-  test("/h/[serverId]/settings redirects to the host connections section", async ({ page }) => {
-    await gotoAppShell(page);
-    await verifyLegacyHostSettingsRedirect(page);
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
   });
 
   test("direct connection advanced URI round-trips SSL and password into the form", async ({
@@ -113,8 +114,10 @@ test.describe("Settings sidebar navigation", () => {
 
   test("Escape lets settings dropdowns and modals close before leaving settings", async ({
     page,
+    withWorkspace,
   }) => {
-    await gotoAppShell(page);
+    const workspace = await withWorkspace({ prefix: "settings-escape-back-" });
+    await openWorkspace(page, workspace);
     await openSettings(page);
 
     await test.step("a dropdown owns Escape", async () => {
@@ -139,7 +142,7 @@ test.describe("Settings sidebar navigation", () => {
     });
 
     await page.keyboard.press("Escape");
-    await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+    await expectAppRoute(page, buildHostWorkspaceRoute(getServerId(), workspace.workspaceId));
   });
 });
 
@@ -148,9 +151,12 @@ test.describe("Settings — compact master-detail", () => {
 
   test("opens compact app and host details and returns through the settings list", async ({
     page,
+    withWorkspace,
   }) => {
-    await gotoAppShell(page);
-    await openCompactSettings(page, "/");
+    const workspace = await withWorkspace({ prefix: "compact-settings-back-" });
+    const workspaceRoute = buildHostWorkspaceRoute(getServerId(), workspace.workspaceId);
+    await openWorkspace(page, workspace);
+    await openCompactSettings(page, workspaceRoute);
 
     await expectSettingsSidebarSections(page, ["general", "diagnostics", "about"]);
     await expectCompactSettingsList(page);
@@ -174,7 +180,7 @@ test.describe("Settings — compact master-detail", () => {
       await expectSettingsSidebarVisible(page);
       await expectSettingsBackButton(page);
       await goBackInSettings(page);
-      await expect(page).not.toHaveURL(/\/settings(\/|$)/);
+      await expectAppRoute(page, workspaceRoute);
     });
   });
 
@@ -212,8 +218,9 @@ test.describe("Settings — compact master-detail", () => {
       { serverId: primaryServerId, label: "First horse", endpoint },
       { serverId: secondaryServerId, label: secondaryHostLabel, endpoint },
     ]);
+    // The app shell is /schedules since eae19afb45 ("/" now opens Host › Plugins, 1bbbca1a74).
     await gotoAppShell(page);
-    await openCompactSettings(page, "/");
+    await openCompactSettings(page, buildSchedulesRoute());
 
     await selectSettingsHost(page, secondaryServerId);
 

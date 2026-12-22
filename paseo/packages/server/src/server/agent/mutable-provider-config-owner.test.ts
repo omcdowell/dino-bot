@@ -18,6 +18,7 @@ import {
   type ProviderSnapshotTransition,
   ProviderSnapshotManager,
 } from "./provider-snapshot-manager.js";
+import { MOCK_PROVIDER_FACTORIES } from "./providers/mock-providers.js";
 
 const tempDirs: string[] = [];
 const CONTROLLED_PROVIDERS = {
@@ -101,7 +102,7 @@ describe("mutable provider config owner", () => {
     tempDirs.push(paseoHome);
     const store = new DaemonConfigStore(paseoHome, mutableConfig({ version: 1 }));
     const manager = new ProviderSnapshotManager({
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       logger: createTestLogger(),
       providerOverrides: { mock: { enabled: true } },
     });
@@ -171,7 +172,7 @@ describe("mutable provider config owner", () => {
       },
     });
     const manager = new ProviderSnapshotManager({
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       logger: createTestLogger(),
       providerOverrides: { mock: { enabled: true } },
     });
@@ -222,7 +223,7 @@ describe("mutable provider config owner", () => {
     const store = new DaemonConfigStore(paseoHome, mutableConfig({ version: 1 }));
     const catalogResolvers: Array<(value: Catalog) => void> = [];
     const manager = new ProviderSnapshotManager({
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       logger: createTestLogger(),
       providerOverrides: CONTROLLED_PROVIDERS,
       extraClients: {
@@ -271,7 +272,7 @@ describe("mutable provider config owner", () => {
     const store = new DaemonConfigStore(paseoHome, mutableConfig({ version: 1 }));
     const catalogResolvers: Array<(value: Catalog) => void> = [];
     const manager = new ProviderSnapshotManager({
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       logger: createTestLogger(),
       providerOverrides: CONTROLLED_PROVIDERS,
       extraClients: {

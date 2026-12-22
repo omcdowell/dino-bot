@@ -1371,7 +1371,7 @@ export function GroupScreen({
     if (arrived) setPending(null);
   }, [arrived]);
   // Outbox messages the thread shows are settled; the rest keep a bubble until then.
-  const bubbles = useMemo(() => outboxBubbles(outbox?.messages ?? [], thread.messages), [outbox?.messages, thread.messages]);
+  const bubbles = useMemo(() => outboxBubbles(outbox?.messages ?? [], thread.messages, groupId), [outbox?.messages, thread.messages, groupId]);
   const settleKey = bubbles.settle.join(",");
   useEffect(() => {
     for (const id of bubbles.settle) void outbox?.settle(id);

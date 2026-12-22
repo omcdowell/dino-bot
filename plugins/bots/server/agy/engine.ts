@@ -21,21 +21,27 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { sendWith, Turns } from "pi-optchat/api";
-import { MemoryHost, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
-import { EngineError, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
+import { MemoryHost, compactionUsage, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
+import { EngineError, ledgerTokens, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
 import { ANTIGRAVITY_RULES } from "../engine/acp/antigravity";
 import { startMemoryMcp, type MemoryMcp } from "../engine/acp/memory-mcp";
 import { acpSession, type AcpEngineSession } from "../engine/acp/session";
 import type { TurnContextSource } from "../engine/turn-context";
 import { AGY_CAPS, AGY_SUMMARY_MODEL } from "../../shared/engines";
+import { modelListWait } from "../engine/model-list";
 import { AgyError, agyEnv, agyPrint, agySlug, findAgy, type AgyModel } from "./cli";
 import type { IdleStop } from "../engine/idle";
+import { marked } from "../cc/turn-text";
 
 export interface AgyEngineOptions extends CcEngineOptions {
   /** The bot's folder: agy's working folder for its turns. */
   botDir?: string;
-  /** The model catalogue (agy models), for the summaries' model slug. */
+  /** The model catalogue (agy models) as far as it is loaded, for the summaries' model slug. */
   catalogue?: () => AgyModel[] | null;
+  /** Reads that catalogue (the provider's shared cache; [] when it cannot): a summary waits for it when none is loaded yet. */
+  models?: (env: NodeJS.ProcessEnv) => Promise<AgyModel[]>;
+  /** Test seam: how long a summary waits for the list. */
+  modelsWaitMs?: number;
   /** Ask the owner (permission cards) before agy's tools run, instead of the default auto-approve. Default: env DINOBOT_AGY_ASK_PERMISSIONS=1. */
   askPermissions?: boolean;
   /** Test seam: the ACP session (default: `agy acp`). */
@@ -101,9 +107,11 @@ export class AgyEngine extends MemoryHost {
     const print = agyOpts.print ?? agyPrint;
     // The engine exists only after super(); the summary callbacks below reach it through this holder.
     const late: { engine?: AgyEngine } = {};
+    const read = agyOpts.models;
+    const listed = modelListWait(() => agyOpts.catalogue?.() ?? null, read && (() => read(late.engine!.opts.env ?? process.env)), agyOpts.modelsWaitMs);
     // The summaries' completion: `agy -p` in an empty folder of the profile, on the summary model (summaryModel).
     const complete: NonNullable<EngineSession["complete"]> = async (req) => {
-      const model = req.model ?? late.engine!.summaryModel();
+      const model = req.model ?? late.engine!.summaryModel(await listed(req.signal));
       const env = { ...(late.engine!.opts.env ?? process.env) };
       const prompt = `<instructions>\n${req.system}\n\n${TEXT_ONLY}\n</instructions>\n\n${req.prompt}`;
       try {
@@ -118,7 +126,25 @@ export class AgyEngine extends MemoryHost {
     };
     super(bot, dir, turns, {
       ...agyOpts,
-      ownCompactor: ownCompactorOf("Antigravity", () => late.engine?.summaryModel(), complete),
+      // A Claude compactor (CR1: never pi): agy's own Claude model at the profile's level (`agy models` lists
+      // claude-sonnet-5-5-<level> on the owner's plan), when this account's list has it.
+      ownCompactor: ownCompactorOf("Antigravity", () => late.engine?.summaryModel(), complete, {
+        // Until the list is loaded: the name the profile gives, not one agy may not have.
+        label: (c) => (agyOpts.catalogue?.() ? late.engine?.claudeModel(c, agyOpts.catalogue()!) : c.model),
+        run: async (c, system, prompt, signal) => {
+          const list = await listed(signal);
+          if (!list) return { error: `agy's model list could not be read (agy models: not installed, signed out or no answer), so no agy name for ${c.model} is known` };
+          const model = late.engine!.claudeModel(c, list);
+          if (!model) return { error: `agy lists no ${c.model} for this account` };
+          try {
+            const r = await complete({ system, prompt, signal, model });
+            return { text: r.text, ...(r.usage ? { tokens: ledgerTokens(r.usage) } : {}), model, engine: "Antigravity" };
+          } catch (error) {
+            if (signal.aborted) throw error;
+            return { error: (error as Error).message };
+          }
+        },
+      }),
     });
     late.engine = this;
     const make = agyOpts.acp ?? acpSession;
@@ -128,7 +154,8 @@ export class AgyEngine extends MemoryHost {
       command: bin,
       args: agyAcpArgs(ask),
       cwd: agyOpts.botDir ?? dir,
-      env: agyEnv(agyOpts.env ?? process.env) as NodeJS.ProcessEnv,
+      // Read at each start of agy: the env the host last gave (setEnv: the bot's current chat, its PASEO_AGENT_ID).
+      env: () => agyEnv(this.opts.env ?? process.env) as NodeJS.ProcessEnv,
       rules: ANTIGRAVITY_RULES,
       // The turn context every engine gets (engine/turn-context.ts), built by the memory host.
       context: () => this.turnContextNow(),
@@ -144,6 +171,10 @@ export class AgyEngine extends MemoryHost {
       complete,
     });
     this.acp.on((e) => this.onAcp(e));
+    // A summary's usage (on this engine, pi or elsewhere) goes to the provider: the chat's ledger (usage.json).
+    this.onEvent((e) => {
+      if (e.type === "extra-usage") this.emitOut({ type: "usage", turn: this.current?.turn ?? null, usage: compactionUsage(e) });
+    });
     this.session = this.makeSession();
   }
 
@@ -176,12 +207,34 @@ export class AgyEngine extends MemoryHost {
   }
 
   /**
+   * agy's slug for a Claude compactor (`claude-sonnet-5-5` + medium -> `claude-sonnet-5-5-medium`); a version agy does not
+   * list: its newest of the same family; undefined when agy lists none of that family.
+   */
+  claudeModel(c: { model: string; thinking: string }, catalogue: AgyModel[]): string | undefined {
+    const level = c.thinking === "minimal" || c.thinking === "off" ? "low" : c.thinking === "xhigh" || c.thinking === "max" ? "high" : c.thinking;
+    if (catalogue.some((m) => m.id === c.model)) return agySlug(c.model, level, catalogue);
+    // A version agy does not list (profiles name Sonnet 5.6, agy lists 5.5; STEER-2, 22 Dec): agy's newest model of the
+    // same family, preferring one with this level, as Claude Code's `sonnet` alias does. Never another family.
+    const family = /^claude-([a-z]+)-\d/.exec(c.model)?.[1];
+    if (!family) return undefined;
+    const version = (id: string) => (new RegExp(`^claude-${family}-(\\d+(?:-\\d+)*)$`).exec(id)?.[1] ?? "").split("-").filter(Boolean).map(Number);
+    const newer = (a: number[], b: number[]) => {
+      for (let i = 0; i < Math.max(a.length, b.length); i++) if ((a[i] ?? 0) !== (b[i] ?? 0)) return (a[i] ?? 0) > (b[i] ?? 0);
+      return false;
+    };
+    const same = catalogue.filter((m) => version(m.id).length > 0);
+    const pool = same.some((m) => m.levels.some((l) => l.id === level)) ? same.filter((m) => m.levels.some((l) => l.id === level)) : same;
+    const best = pool.reduce<(typeof pool)[number] | undefined>((b, m) => (!b || newer(version(m.id), version(b.id)) ? m : b), undefined);
+    return best ? agySlug(best.id, level, catalogue) : undefined;
+  }
+
+  /**
    * The model the summaries run on, as agy's own slug: AGY_SUMMARY_MODEL (Hydrogen, low) whatever the chat's, when the
    * account's model list has it; else the chat's model at its lowest thinking level. A summary is one short line; on
-   * the chat's medium level thinking was 93% of summary output (4 Dec). No list yet: the chat's model as it is.
+   * the chat's medium level thinking was 93% of summary output (4 Dec). No list (a summary
+   * waits for it first, so it could not be read): the chat's model as it is.
    */
-  summaryModel(): string | undefined {
-    const catalogue = this.agyOpts.catalogue?.() ?? null;
+  summaryModel(catalogue: AgyModel[] | null = this.agyOpts.catalogue?.() ?? null): string | undefined {
     const own = catalogue?.find((c) => c.id === AGY_SUMMARY_MODEL.id);
     if (own) return agySlug(own.id, own.levels.some((l) => l.id === AGY_SUMMARY_MODEL.level) ? AGY_SUMMARY_MODEL.level : own.levels[0]?.id, catalogue);
     const lowest = catalogue?.find((c) => c.id === this.run.model)?.levels[0]?.id;
@@ -221,7 +274,7 @@ export class AgyEngine extends MemoryHost {
   }
 
   protected override stopping() {
-    void this.session.close();
+    return this.session.close();
   }
 
   /**
@@ -313,6 +366,7 @@ export class AgyEngine extends MemoryHost {
         break;
       }
       case "text":
+        if (this.current?.turn === e.turn) this.written.add(e.text, !e.final);
         if (e.final && this.current?.turn === e.turn && e.text.trim()) {
           this.entries.push({ kind: "talk", text: e.text });
           this.current.talked = true;
@@ -342,6 +396,9 @@ export class AgyEngine extends MemoryHost {
     Object.assign(this.turn, { running: false, endedAt: Date.now(), prompt: "", stopped: talked ? "" : (last?.text ?? "") });
     const entries = this.entries.filter((x) => x.text.trim());
     this.entries = [];
+    // Cut off (its process died, the plugin stops) or failed while it wrote: the log says so, as the bot reads it.
+    const said = e.reason === "error" ? entries.findLast((x) => x.kind === "talk") : undefined;
+    if (said) said.text = marked(said.text);
     try {
       this.append(entries, () => {});
     } catch (error) {
@@ -420,6 +477,8 @@ export class AgyEngine extends MemoryHost {
 export class AgyHost {
   readonly engines = new Map<string, AgyEngine>();
   private opening = new Map<string, Promise<AgyEngine>>();
+  /** The plugin stops: no engine opens any more. */
+  private shut = false;
 
   constructor(
     readonly stateDir: string,
@@ -434,16 +493,22 @@ export class AgyHost {
 
   async engine(bot: string, profileDir: string, opts: AgyEngineOptions = {}): Promise<AgyEngine> {
     const had = this.engines.get(bot);
-    if (had) {
+    // A closing engine is never handed out (close drops it first; this is the guard).
+    if (had && !had.closed) {
       if (opts.env) had.setEnv(opts.env);
       return had;
     }
     const pending = this.opening.get(bot);
     if (pending) return pending;
+    if (this.shut) throw new Error("the bots plugin is stopping");
     const p = (async () => {
       await this.release(bot);
       const engine = await AgyEngine.open(bot, profileDir, opts);
       // What died with the last daemon's agy is logged unanswered (its turn cannot go on).
+      if (this.shut) {
+        await engine.close();
+        throw new Error("the bots plugin is stopping");
+      }
       engine.recoverInbox();
       this.engines.set(bot, engine);
       this.idle?.follow(bot, engine.session);
@@ -461,13 +526,22 @@ export class AgyHost {
     await this.close(bot);
   }
 
+  /** The plugin stops: closes every engine, and none opens any more. */
+  async stop() {
+    this.shut = true;
+    await this.close();
+  }
+
   async close(bot?: string) {
-    const bots = bot ? [bot] : [...this.engines.keys()];
-    for (const b of bots) {
+    const close = async (b: string) => {
       this.idle?.forget(b);
-      await this.engines.get(b)?.close();
+      // Out of the map before it closes: an open asked meanwhile gets a new engine, never the closing one.
+      const engine = this.engines.get(b);
       this.engines.delete(b);
-    }
+      await engine?.close();
+    };
+    // All at once: the daemon waits for a stopping plugin only so long.
+    await Promise.all(bot ? [close(bot)] : [...[...this.engines.keys()].map(close), ...[...this.opening.values()].map((p) => p.catch(() => {}))]);
   }
 }
 

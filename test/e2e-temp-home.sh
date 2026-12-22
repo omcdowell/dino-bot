@@ -38,21 +38,26 @@ mkdir -p "$E2E/www"; ln -sf "$TAR" "$TAR.sha256" "$E2E/www/"
 # serves only the .tar.gz, the route of a computer without zstd).
 ZTAR=${TAR%.gz}.zst
 [ "${FORMAT:-}" != gz ] && [ -f "$ZTAR" ] && ln -sf "$ZTAR" "$ZTAR.sha256" "$E2E/www/"
-python3 -m http.server "$SRV_PORT" --bind 127.0.0.1 --directory "$E2E/www" >"$E2E/http.log" 2>&1 &
-SRV=$!
+# Packs (lib/packs.json: pi, compiler, voice, image) are release files of their own, fetched from the
+# same place when first needed (`dinobot pack add`), so the test serves them like a Release does.
+for p in "${TAR%.tar.gz}"-pack-*.tar.zst; do [ -f "$p" ] && ln -sf "$p" "$p.sha256" "$E2E/www/"; done
 cleanup() {
   HSD=$(node -p "require('$HOMEDIR/.$PRODUCT_ID/state.json').herdrSocketDir || ''" 2>/dev/null || true)
   env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID" stop >/dev/null 2>&1 || true
+  # Whatever `stop` left, by recorded process group (never by command-line match): e2e-owner.sh.
+  e2e_reap
   [ -n "$HSD" ] && rm -rf "$HSD"
-  kill "$SRV" 2>/dev/null || true
-  # Belt and braces: anything still running from the temp HOME.
-  pkill -f "$HOMEDIR/.$PRODUCT_ID/" 2>/dev/null || true
   [ "${KEEP:-0}" = 1 ] || rm -rf "$HOMEDIR" "$E2E/www" "$E2E/upd"
 }
-trap cleanup EXIT
+# The daemon, herdr and the release server stop with this script, however it ends (e2e-owner.sh).
+. "$HERE/test/e2e-owner.sh"
+e2e_owner_init "$HOMEDIR" "$HOMEDIR/.$PRODUCT_ID/pids.json" cleanup "$E2E/owner.log"
+python3 -m http.server "$SRV_PORT" --bind 127.0.0.1 --directory "$E2E/www" >"$E2E/http.log" 2>&1 &
+e2e_own $!
 sleep 0.3
 
-BASE_ENV=(HOME="$HOMEDIR" USER="$USER" LOGNAME="$USER" PATH=/usr/bin:/bin TERM=dumb DINOBOT_ALLOW_UNSIGNED=1 DINOBOT_NAME="Test User" DINOBOT_BASE_URL="http://127.0.0.1:$SRV_PORT" ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR})
+# PASEO_OWNER_PID: the daemon also stops by itself once this script is gone (owner-watch.ts).
+BASE_ENV=(HOME="$HOMEDIR" USER="$USER" LOGNAME="$USER" PATH=/usr/bin:/bin TERM=dumb DINOBOT_ALLOW_UNSIGNED=1 DINOBOT_NAME="Test User" DINOBOT_BASE_URL="http://127.0.0.1:$SRV_PORT" PASEO_OWNER_PID=$$ ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR})
 FLAGS=(--service none --port "$E2E_PORT")
 case "$SCENARIO" in
   found|longhome) EXTRA_ENV=(OPENROUTER_API_KEY=sk-or-fake-e2e); ANSWERS='{"extras":"coordinator"}' ;;
@@ -92,6 +97,8 @@ if [ "$SCENARIO" = notailscale ]; then
 fi
 STATE=$HOMEDIR/.$PRODUCT_ID/state.json
 test -f "$STATE" || { echo "FAIL: no state.json"; exit 1; }
+# Bots live in DINOBOT_HOME/data/bots (R7, lib/data-root.mjs); a fresh install has no ~/bots.
+BOTS=$HOMEDIR/.$PRODUCT_ID/data/bots
 
 PORT=$(node -p "require('$STATE').port")
 PW=$(sed -n 's/^PASEO_PASSWORD=//p' "$HOMEDIR/.$PRODUCT_ID/daemon.env")
@@ -121,7 +128,7 @@ else
   echo "ok   wrong password refused"
 fi
 
-BW=(env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin DINOBOT_ALLOW_UNSIGNED=1 ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR} OPENROUTER_API_KEY=sk-or-fake-e2e "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID")
+BW=(env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin DINOBOT_ALLOW_UNSIGNED=1 PASEO_OWNER_PID=$$ ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR} OPENROUTER_API_KEY=sk-or-fake-e2e "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID")
 "${BW[@]}" status
 HS=$(node -p "require('$STATE').herdrSocketDir || ''")
 [ "$SCENARIO" = longhome ] && { [ -n "$HS" ] && echo "ok   herdr short sockets in $HS" || { echo "FAIL no short herdr sockets for a long HOME"; fails=$((fails + 1)); }; }
@@ -134,7 +141,9 @@ node -e "const s=JSON.parse(process.argv[1]).sessions.find(x=>x.name==='paseo-bo
 # the bundled daemon's CLI internals (PASEO_CLI_DIST), not ~/.local/lib/node_modules (visual-bugs 1:
 # "cannot load .../@getpaseo/cli/dist/utils/client.js"). The group and agent are made up, so the
 # daemon's answer is a refusal (exit 3); reaching it proves the load and the connection worked.
-BOT_ENV=(env -i); while IFS= read -r l; do [ -n "$l" ] && BOT_ENV+=("$l"); done <"$HOMEDIR/.$PRODUCT_ID/daemon.env"
+# daemon.env is an env file (systemd EnvironmentFile, lib/util.mjs readEnvFileText): KEY=value lines;
+# its first line is a "# Generated from config.json" comment (lib/settings.mjs daemonEnvHeader).
+BOT_ENV=(env -i); while IFS= read -r l; do [[ "$l" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]] && BOT_ENV+=("$l"); done <"$HOMEDIR/.$PRODUCT_ID/daemon.env"
 BOT_ENV+=(PASEO_AGENT_ID=e2e-no-such-agent)
 set +e
 BR=$("${BOT_ENV[@]}" "$HOMEDIR/.$PRODUCT_ID/bin/bot-room" post e2e-no-such-group --re e2e-1 --text "e2e" 2>&1); BRC=$?
@@ -150,6 +159,14 @@ echo "$BD" | grep -q 'is not a bot' && echo "ok   bot-dm reaches the daemon from
 # One sign-in for daemon, bots and herdr workers: DinoBot's own pi dir; ~/.pi untouched.
 test -f "$HOMEDIR/.$PRODUCT_ID/pi/auth.json" && echo "ok   sign-in saved in ~/.$PRODUCT_ID/pi" || { echo "FAIL no auth in own pi dir"; fails=$((fails + 1)); }
 test -e "$HOMEDIR/.pi" && { echo "FAIL ~/.pi was created"; fails=$((fails + 1)); } || echo "ok   ~/.pi not touched"
+# pi ships as a pack (R2/R4) unless the build keeps it in core: setup must not fetch it (an install
+# whose bots use Claude Code never needs it); the first real use of the pi wrapper fetches it,
+# checked against the core MANIFEST, and links pi-web-access (lib/packs.mjs packSetup).
+if [ "$(node -p "const p=require('$HOMEDIR/.$PRODUCT_ID/app/MANIFEST.json').packs?.pi; Boolean(p && !p.core && p.file)")" = true ]; then
+  grep -q 'pack-pi\.tar\.zst ' "$E2E/http.log" && { echo "FAIL setup downloaded the pi pack"; fails=$((fails + 1)); } || echo "ok   setup left the pi pack for first use"
+  if env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin "$HOMEDIR/.$PRODUCT_ID/bin/pi" --help >"$E2E/pi-first-use.txt" 2>&1; then echo "ok   first pi use fetched the pi pack"
+  else echo "FAIL first pi use: $(tail -3 "$E2E/pi-first-use.txt" | tr '\n' ' ' | cut -c1-300)"; fails=$((fails + 1)); fi
+fi
 test -L "$HOMEDIR/.$PRODUCT_ID/pi/npm/node_modules/pi-web-access" && grep -q 'npm:pi-web-access' "$HOMEDIR/.$PRODUCT_ID/pi/settings.json" && echo "ok   pi-web-access installed for DinoBot's pi" || { echo "FAIL pi-web-access"; fails=$((fails + 1)); }
 HP=$(pgrep -f "$HOMEDIR/.$PRODUCT_ID/app/herdr/herdr server" | head -1)
 [ -n "$HP" ] && tr '\0' '\n' </proc/$HP/environ | grep -q "^PI_CODING_AGENT_DIR=$HOMEDIR/.$PRODUCT_ID/pi$" && echo "ok   herdr server (workers) uses the same pi dir" || { echo "FAIL herdr env PI_CODING_AGENT_DIR"; fails=$((fails + 1)); }
@@ -189,19 +206,20 @@ if [ "${UNINSTALL:-0}" = 1 ]; then
   printf 'DINOBOT_PORT=%s\n' "$E2E_PORT" >"$HOMEDIR/.config/$PRODUCT_ID/install.env" 2>/dev/null || { mkdir -p "$HOMEDIR/.config/$PRODUCT_ID"; printf 'DINOBOT_PORT=%s\n' "$E2E_PORT" >"$HOMEDIR/.config/$PRODUCT_ID/install.env"; }
   "${BW[@]}" uninstall --yes | tee "$E2E/uninstall.txt"
   test -e "$HOMEDIR/.$PRODUCT_ID" && { echo "FAIL ~/.$PRODUCT_ID still there"; fails=$((fails + 1)); } || echo "ok   ~/.$PRODUCT_ID removed"
-  test -f "$HOMEDIR/bots/juniper/.bot.json" && test -f "$HOMEDIR/.config/$PRODUCT_ID/install.env" && echo "ok   bots and saved settings kept" || { echo "FAIL bots or install.env gone"; fails=$((fails + 1)); }
+  test -f "$BOTS/juniper/.bot.json" && test -f "$HOMEDIR/.config/$PRODUCT_ID/install.env" && echo "ok   bots and saved settings kept" || { echo "FAIL bots or install.env gone"; fails=$((fails + 1)); }
   env -i "${BASE_ENV[@]}" "${EXTRA_ENV[@]}" sh "$HERE/dist/install.sh" --service none --answers "$ANSWERS" >"$E2E/reinstall.log" 2>&1 || true
   grep -q "Using your saved settings (DINOBOT_PORT)" "$E2E/reinstall.log" && echo "ok   reinstall used the saved settings" || { echo "FAIL saved settings not used"; fails=$((fails + 1)); }
   [ "$(node -p "require('$STATE').port")" = "$E2E_PORT" ] && echo "ok   reinstall on the saved port $E2E_PORT" || { echo "FAIL reinstall port"; fails=$((fails + 1)); }
   grep -q "Scan this with the $PRODUCT_NAME app" "$E2E/reinstall.log" && echo "ok   reinstall printed the QR" || { echo "FAIL reinstall: $(tail -5 "$E2E/reinstall.log")"; fails=$((fails + 1)); }
 fi
-test -f "$HOMEDIR/bots/juniper/.optchat-profile" && echo "ok   starter bot juniper" || { echo "FAIL starter bot"; fails=$((fails + 1)); }
+test -e "$HOMEDIR/bots" && { echo "FAIL a fresh install made ~/bots (the old place)"; fails=$((fails + 1)); }
+test -f "$BOTS/juniper/.optchat-profile" && echo "ok   starter bot juniper" || { echo "FAIL starter bot"; fails=$((fails + 1)); }
 # The installer's model pick is the host default, so the phone's "Choose models" may move it (setup: true).
-node -e "const m=require('$HOMEDIR/bots/juniper/.bot.json'); if(!m.chat || m.chat.setup!==true) process.exit(1)" && echo "ok   starter bot model is the host default (setup: true), so Choose models moves it" || { echo "FAIL starter bot model marked as the user's own pick"; fails=$((fails + 1)); }
-node -e "const s=require('$HOMEDIR/bots/.settings.json'); if(s.user.name!=='Test User'||s.escalation!=='juniper'||!s.defaultModel) process.exit(1)" && echo "ok   settings (name, escalation, default model)" || { echo "FAIL settings"; fails=$((fails + 1)); }
-if grep -rq -e '/code/' "$HOMEDIR/.$PRODUCT_ID/paseo/config.json" "$HOMEDIR/bots/.settings.json" \
+node -e "const m=require('$BOTS/juniper/.bot.json'); if(!m.chat || m.chat.setup!==true) process.exit(1)" && echo "ok   starter bot model is the host default (setup: true), so Choose models moves it" || { echo "FAIL starter bot model marked as the user's own pick"; fails=$((fails + 1)); }
+node -e "const s=require('$BOTS/.settings.json'); if(s.user.name!=='Test User'||s.escalation!=='juniper'||!s.defaultModel) process.exit(1)" && echo "ok   settings (name, escalation, default model)" || { echo "FAIL settings"; fails=$((fails + 1)); }
+if ! test -f "$BOTS/.settings.json" || grep -rq -e '/code/' "$HOMEDIR/.$PRODUCT_ID/paseo/config.json" "$BOTS/.settings.json" \
   || ! sh "$HERE/build/private-guard.sh" "$HOMEDIR/.$PRODUCT_ID/paseo/config.json" >/dev/null 2>&1 \
-  || ! sh "$HERE/build/private-guard.sh" "$HOMEDIR/bots/.settings.json" >/dev/null 2>&1; then
+  || ! sh "$HERE/build/private-guard.sh" "$BOTS/.settings.json" >/dev/null 2>&1; then
   echo "FAIL dev path or private name in config"; fails=$((fails + 1))
 else echo "ok   no ~/code paths or private names in config"; fi
 sleep 3

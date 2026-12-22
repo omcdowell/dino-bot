@@ -84,6 +84,10 @@ export interface EngineUsage {
   /** null: the engine has no price for it (a plan login). */
   costUsd?: number | null;
   model?: string | null;
+  /** What a compaction ran on: the engine's own completion ("Antigravity", "Codex"), "pi", or "Claude Code". */
+  engine?: string;
+  /** A compaction whose cost is in the engine's own session cost already: shown per model, not added to the total. */
+  inRun?: boolean;
   rateLimits?: Array<{ kind: string; percentUsed: number; resetsAt?: string }>;
   /** The engine's own figures, kept for its usage page. */
   raw?: unknown;

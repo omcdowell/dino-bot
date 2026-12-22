@@ -21,10 +21,19 @@
  * also spawned `herdr server` at load when the session was not up yet; that second server lived in
  * the daemon's cgroup (gone with every daemon restart) and left the service failing "already
  * running" every 5 s. Without the variable (plain Paseo, `dinobot start` without a service
- * manager), the plugin still starts the server on first use.
+ * manager, test and lab daemons), the plugin still starts the server on first use, and that server
+ * belongs to the daemon: a keeper process stops it when the daemon exits, however it exits
+ * (server/herdr-keeper.ts; HT1, 22 Dec: throwaway daemons left 105 servers running for good). A
+ * server the plugin found already running is never stopped by it. Such a daemon also never uses the
+ * live session name: it gets one tied to its PASEO_HOME (herdrSessionFor), so a lab daemon cannot
+ * hold the service's socket or put its workers in the live session.
  */
 import { execFile, spawn } from "node:child_process";
-import type { BotsSettings } from "./settings";
+import { createHash } from "node:crypto";
+import { homedir } from "node:os";
+import { resolve } from "node:path";
+import { HERDR_KEEPER_JS, HERDR_KEEPER_TITLE, herdrOwnerPid } from "./herdr-keeper";
+import { DEFAULT_HERDR_SESSION, type BotsSettings } from "./settings";
 
 /** Variables herdr sets inside its panes; inherited, they point at the parent server. */
 const PANE_VARS = [
@@ -64,8 +73,10 @@ export interface HerdrInstanceDeps {
   env?: NodeJS.ProcessEnv;
   /** Runs `herdr <args>` and returns stdout. */
   run?: (bin: string, args: string[], env: NodeJS.ProcessEnv) => Promise<string>;
-  /** Starts `herdr server` detached. */
+  /** Starts `herdr server` (default: through the keeper, owned by `ownerPid`). */
   start?: (bin: string, env: NodeJS.ProcessEnv) => void;
+  /** The process a started server belongs to (default: herdrOwnerPid(), the daemon). */
+  ownerPid?: number;
   sleep?: (ms: number) => Promise<void>;
   /** How long to wait for a started server to show as running. */
   readyMs?: number;
@@ -76,21 +87,46 @@ export function herdrManaged(env: NodeJS.ProcessEnv = process.env): boolean {
   return env.PASEO_BOTS_HERDR_MANAGED === "1";
 }
 
-const defaultRun = (bin: string, args: string[], env: NodeJS.ProcessEnv) =>
+/**
+ * The session a daemon's bots use. The live name (`paseo-bots`) belongs to the server a service
+ * manager runs (dinobot-herdr.service / launchd: PASEO_BOTS_HERDR_MANAGED=1). A daemon without one
+ * (a lab, test or plain Paseo daemon) gets `paseo-bots-<8 hex>` from its own PASEO_HOME instead, so
+ * it never starts, holds or uses the live session's server, whichever starts first (HT2, 22 Dec: a
+ * lab daemon on the real HOME held the live socket for 37 days and the service adopted it). This
+ * also applies when the settings name `paseo-bots` explicitly, as the installer writes it. Any
+ * other name, or null (the user's own server), is kept as set.
+ */
+export function herdrSessionFor(session: string | null, env: NodeJS.ProcessEnv = process.env): string | null {
+  if (session !== DEFAULT_HERDR_SESSION || herdrManaged(env)) return session;
+  // As the daemon resolves its home (paseo server/paseo-home.ts): PASEO_HOME, else ~/.paseo.
+  const raw = env.PASEO_HOME ?? "~/.paseo";
+  const home = resolve(raw === "~" || raw.startsWith("~/") ? homedir() + raw.slice(1) : raw);
+  return `${DEFAULT_HERDR_SESSION}-${createHash("sha256").update(home).digest("hex").slice(0, 8)}`;
+}
+
+const defaultRun =(bin: string, args: string[], env: NodeJS.ProcessEnv) =>
   new Promise<string>((resolve, reject) =>
     execFile(bin, args, { env, timeout: 5000, maxBuffer: 1024 * 1024 }, (error, stdout) => (error ? reject(error) : resolve(stdout))),
   );
 
-const defaultStart = (bin: string, env: NodeJS.ProcessEnv) => {
-  const child = spawn(bin, ["server"], { env, detached: true, stdio: "ignore" });
+/**
+ * Starts `herdr server` under a keeper that stops it when `owner` exits (server/herdr-keeper.ts). The
+ * keeper is detached, so a plugin reload (a new plugin process in the same daemon) leaves it running.
+ */
+export function startOwnedServer(owner: number, bin: string, env: NodeJS.ProcessEnv): void {
+  const child = spawn(process.execPath, ["-e", HERDR_KEEPER_JS, HERDR_KEEPER_TITLE, String(owner), bin], {
+    env,
+    detached: true,
+    stdio: "ignore",
+  });
   child.on("error", () => {});
   child.unref();
-};
+}
 
 /**
- * The bots' herdr instance: started on first use (unless a service owns it), never stopped by the plugin (workers outlive a
- * plugin reload; `herdr session stop <name>` stops it). With herdr missing, ready() resolves to
- * null and workers simply do not show.
+ * The bots' herdr instance: started on first use (unless a service owns it). A server it starts lives
+ * as long as the daemon (workers outlive a plugin reload, not a daemon exit); one it finds running is
+ * left alone. With herdr missing, ready() resolves to null and workers simply do not show.
  */
 export class HerdrInstance {
   private pending: Promise<HerdrSessionInfo | null> | null = null;
@@ -110,7 +146,7 @@ export class HerdrInstance {
   }
 
   static fromSettings(settings: Pick<BotsSettings, "herdr">, deps?: HerdrInstanceDeps): HerdrInstance {
-    return new HerdrInstance(settings.herdr.session, deps);
+    return new HerdrInstance(herdrSessionFor(settings.herdr.session, deps?.env ?? process.env), deps);
   }
 
   /** Makes sure the instance runs; its session info, or null (herdr missing or not starting). */
@@ -140,7 +176,8 @@ export class HerdrInstance {
       const found = await this.list();
       if (found?.running) return found;
       if (this.managed) return null; // the service starts it; ready() asks again next time
-      (this.deps.start ?? defaultStart)(this.bin, this.env);
+      const start = this.deps.start ?? ((bin: string, env: NodeJS.ProcessEnv) => startOwnedServer(this.deps.ownerPid ?? herdrOwnerPid(), bin, env));
+      start(this.bin, this.env);
       const sleep = this.deps.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
       const deadline = this.deps.readyMs ?? 5000;
       for (let waited = 0; waited < deadline; waited += 100) {

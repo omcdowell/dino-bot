@@ -17,7 +17,7 @@
 # Sources (env overrides; defaults are this dev host's builds, never paths baked into the output):
 #   NODE_BIN       node binary (>= 22.19)                    default: command -v node
 #   DAEMON_DIR     built @getpaseo/cli package (our fork)    default: $(npm root -g)/@getpaseo/cli
-#   PI_VERSION     pi from npm, pinned (installed into .cache) default: 1.4.0 (empty: use PI_DIR)
+#   PI_VERSION     pi from npm, pinned (installed into .cache) default: 1.11.0 (empty: use PI_DIR)
 #   PI_DIR         @earendil-works/pi-coding-agent package   default: the PI_VERSION install, else $(npm root -g)/…
 #   OPTCHAT_REPO   git repo holding OptChat                  default: this repo (optchat/)
 #   OPTCHAT_REFS   one tree-ish, or several merged in memory default: the tree HEAD:optchat
@@ -46,7 +46,7 @@ GLOBAL=$(npm root -g 2>/dev/null || echo "")
 NODE_BIN=${NODE_BIN:-$(command -v node)}
 NODE_BIN=$(readlink -f "$NODE_BIN")
 DAEMON_DIR=${DAEMON_DIR:-$GLOBAL/@getpaseo/cli}
-PI_VERSION=${PI_VERSION-1.4.0}
+PI_VERSION=${PI_VERSION-1.11.0}
 OPTCHAT_REPO=${OPTCHAT_REPO:-$HERE}
 OPTCHAT_REFS=${OPTCHAT_REFS:-$(git -C "$HERE" rev-parse HEAD:optchat)}
 BOTS_REPO=${BOTS_REPO:-$HERE}
@@ -341,7 +341,8 @@ fi
 
 # Security floors for packages the upstream trees pin to a vulnerable version (npm audit high):
 # every staged copy of <name> in the same major and older than the floor is swapped for the floor
-# version from the npm registry (pure JS). pi-coding-agent pins undici 8.10.2 exactly (up to 1.4.0);
+# version from the npm registry (pure JS). pi-coding-agent pins undici exactly: 8.10.2 up
+# to 1.4.0, 8.12.4 (above this floor) in 1.11.0;
 # 8.12.2+ fixes GHSA-4qv8-2p9j-2685, GHSA-f72v-6w45-q472, GHSA-xjj6-f33q-929c.
 # Empty SECURITY_FLOORS turns this off.
 SECURITY_FLOORS=${SECURITY_FLOORS-"undici@8.12.3"}

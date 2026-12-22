@@ -87,6 +87,10 @@ interface HtmlishTokenParser {
 }
 
 export function splitHtmlishMarkdown(source: string): MarkdownDisplayPart[] {
+  // No `<`, no tag or comment: the tokenizer would hand the text back in one markdown part.
+  if (!source.includes("<")) {
+    return source ? [{ kind: "markdown", text: source }] : [];
+  }
   return splitHtmlishTokens(tokenizeHtmlishMarkdown(source));
 }
 

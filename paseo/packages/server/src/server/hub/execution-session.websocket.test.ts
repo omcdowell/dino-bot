@@ -188,7 +188,8 @@ test("ordinary Hub create and message retries do not duplicate agents or prompts
     text: "hello",
     activeTurnBehavior: "steer",
   };
-  expect(await hub.requestOrdinary({ ...message, requestId: "message-first" })).toEqual({
+  const sent = await hub.requestOrdinary({ ...message, requestId: "message-first" });
+  expect(sent).toEqual({
     type: "send_agent_message_response",
     // This fork's daemon also says what happened to the message (held-queue feature, 830c8bdc5).
     payload: {
@@ -197,11 +198,21 @@ test("ordinary Hub create and message retries do not duplicate agents or prompts
       accepted: true,
       error: null,
       disposition: "turn_started",
+      // ...and where its user row is, so the app can settle the sent bubble (ee92c699e8).
+      row: { epoch: expect.any(String), seq: expect.any(Number) },
     },
   });
+  // The retry is the same message: it points at the first send's row, not a new one.
+  const firstRow = (sent as { payload: { row?: unknown } }).payload.row;
   expect(await hub.requestOrdinary({ ...message, requestId: "message-duplicate" })).toEqual({
     type: "send_agent_message_response",
-    payload: { requestId: "message-duplicate", agentId, accepted: true, error: null },
+    payload: {
+      requestId: "message-duplicate",
+      agentId,
+      accepted: true,
+      error: null,
+      row: firstRow,
+    },
   });
   expect(
     hub

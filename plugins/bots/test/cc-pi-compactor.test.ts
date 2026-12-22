@@ -24,7 +24,7 @@ function profile(name: string, config?: unknown) {
   return dir;
 }
 const SOL = { provider: "openai-codex", model: "gpt-6.1-sol", thinking: "low" };
-const SONNET = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" };
+const SONNET = { provider: "anthropic", model: "claude-sonnet-5-6", thinking: "medium" };
 const usage = { input: 1200, output: 40, cacheRead: 1000, cacheWrite: 0, totalTokens: 2240, cost: { input: 0.001, output: 0.0004, cacheRead: 0.0001, cacheWrite: 0, total: 0.0015 } };
 const lines = (file: string) => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 
@@ -49,10 +49,13 @@ describe("compactor runner setting", () => {
   });
 
   it("per bot wins; a non-Claude model picks pi; then the host default; else in-session", () => {
-    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SONNET, host: null }), { runner: "pi", why: "bot" });
+    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SOL, host: null }), { runner: "pi", why: "bot" });
+    // CR1: pi is not used for Claude models; a Claude Code bot runs them in its session.
+    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SONNET, host: null }), { runner: "in-session", why: "anthropic" });
     assert.deepEqual(resolveRunner({ bot: "in-session", compactor: SOL, host: "pi" }), { runner: "in-session", why: "bot" });
     assert.deepEqual(resolveRunner({ bot: null, compactor: SOL, host: "in-session" }), { runner: "pi", why: "model" });
-    assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: "pi" }), { runner: "pi", why: "host" });
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SOL, host: "pi" }), { runner: "pi", why: "model" });
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: "pi" }), { runner: "in-session", why: "anthropic" });
     assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: null }), { runner: "in-session", why: "default" });
     // A Claude model reached through another pi provider is not one Claude Code can run.
     assert.deepEqual(resolveRunner({ bot: null, compactor: { provider: "openrouter", model: "anthropic/claude-sonnet-5-5" }, host: null }), { runner: "pi", why: "model" });
@@ -65,16 +68,18 @@ describe("compactor runner setting", () => {
     assert.equal(parseSettings({ compactorRunner: "nonsense" }).compactorRunner, null);
   });
 
-  it("compactorPlan reads the profile: runner, the pi model verbatim, the in-session alias", () => {
+  it("compactorPlan reads the profile: runner, the pi model verbatim, the in-session model", () => {
     const d = profile("plan", { compactor: SOL });
     assert.deepEqual(compactorPlan(d, null), { runner: "pi", why: "model", pi: SOL, inSession: { model: "haiku" } });
+    writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: SOL, compactorRunner: "pi" }));
+    assert.deepEqual(compactorPlan(d, null), { runner: "pi", why: "bot", pi: SOL, inSession: { model: "haiku" } });
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: SONNET, compactorRunner: "pi" }));
-    assert.deepEqual(compactorPlan(d, null), { runner: "pi", why: "bot", pi: SONNET, inSession: { model: "sonnet", effort: "medium" } });
+    assert.deepEqual(compactorPlan(d, null), { runner: "in-session", why: "anthropic", pi: SONNET, inSession: { model: "claude-sonnet-5-6", effort: "medium" } });
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: SONNET }));
     assert.equal(compactorPlan(d, null).runner, "in-session");
-    assert.equal(compactorPlan(d, "pi").runner, "pi");
+    assert.equal(compactorPlan(d, "pi").runner, "in-session", "CR1: the host default pi does not take a Claude model");
     // No config.json: pi-optchat's default (Sonnet medium), in-session.
-    assert.deepEqual(compactorPlan(profile("plan-none"), null), { runner: "in-session", why: "default", pi: SONNET, inSession: { model: "sonnet", effort: "medium" } });
+    assert.deepEqual(compactorPlan(profile("plan-none"), null), { runner: "in-session", why: "default", pi: SONNET, inSession: { model: "claude-sonnet-5-6", effort: "medium" } });
   });
 });
 
@@ -173,17 +178,16 @@ describe("engine with the pi runner", () => {
     assert.match(lines(join(dir, "compactor-runner.jsonl"))[0].error, /ENOENT/);
   });
 
-  it("the host default pi runs a Claude compactor on pi; a Claude one stays in-session by default (usage tagged)", async () => {
-    const dir = profile("e5", { compactor: SONNET });
-    let runner: "pi" | null = "pi";
+  it("the host default pi runs a non-Claude compactor on pi; a Claude one stays in-session either way (CR1; usage tagged)", async () => {
+    const dir = profile("e5", { compactor: SOL });
     let piCalls = 0;
     const pi: PiRunner = async (req) => (piCalls++, { text: `pi ${req.model}`, usage, model: req.model });
-    const e = await CcEngine.open("pe5", dir, { pi, hostRunner: () => runner });
+    const e = await CcEngine.open("pe5", dir, { pi, hostRunner: () => "pi" });
     open.push(e);
     e.memory.append("user", "four ".repeat(300));
     for (let k = 0; k < 200 && !settled(e)(); k++) await tick(10);
-    assert.match(e.memory.render(), /pi claude-sonnet-5-5/);
-    runner = null;
+    assert.match(e.memory.render(), /pi gpt-6\.1-sol/);
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SONNET }));
     e.memory.append("user", "five ".repeat(300));
     const before = piCalls;
     await answerJobs(e, settled(e));

@@ -743,8 +743,6 @@ function createSessionForWorkspaceTests(
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager,
       terminalManager: options.terminalManager ?? null,
     }),
@@ -1046,8 +1044,6 @@ test("create_agent_request keeps requested child cwd when grouped under an exist
           onChange: () => () => {},
         }),
         mcpBaseUrl: null,
-        stt: null,
-        tts: null,
         providerSnapshotManager: createProviderSnapshotManagerStub().manager,
         terminalManager: null,
       }),
@@ -1210,8 +1206,6 @@ test("create_agent_request launches from an exact subdirectory in a created work
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: null,
     });
@@ -1339,8 +1333,6 @@ test("create_agent_request does not title an existing workspace from the agent p
           onChange: () => () => {},
         }),
         mcpBaseUrl: null,
-        stt: null,
-        tts: null,
         generateWorkspaceName: async () => {
           generateCalls += 1;
           return { title: "Generated title that must not be written", branch: null };
@@ -1670,8 +1662,6 @@ test("archive emits an authoritative agent_update upsert for subscribed clients"
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: null,
     }),
@@ -2149,8 +2139,6 @@ test("close_items_request archives agents and kills terminals in one batch", asy
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: asTerminalManager({
         killTerminal,
@@ -2168,7 +2156,8 @@ test("close_items_request archives agents and kills terminals in one batch", asy
     requestId: "req-close-items",
   });
 
-  expect(cancelAgentRun).toHaveBeenCalledWith("agent-1");
+  // Archiving cancels the run without force (only Stop forces: lifecycle-command.ts).
+  expect(cancelAgentRun).toHaveBeenCalledWith("agent-1", undefined);
   expect(killTerminal).toHaveBeenCalledWith("term-1");
   expect(emitted.find((message) => message.type === "close_items_response")?.payload).toEqual({
     agents: [{ agentId: "agent-1", archivedAt }],
@@ -2336,8 +2325,6 @@ test("close_items_request archives stored agents that are not currently loaded",
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: null,
     }),
@@ -2485,8 +2472,6 @@ test("close_items_request continues after an archive failure", async () => {
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: asTerminalManager({
         killTerminal: killTerminalBestEffort,
@@ -3725,8 +3710,6 @@ test("workspace update stream keeps persisted workspace visible after agents sto
         onChange: () => () => {},
       }),
       mcpBaseUrl: null,
-      stt: null,
-      tts: null,
       providerSnapshotManager: createProviderSnapshotManagerStub().manager,
       terminalManager: null,
     }),

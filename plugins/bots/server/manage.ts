@@ -22,12 +22,13 @@ import {
   setPinned,
   type HomeState,
 } from "../shared/manage";
+import { SONNET_COMPACTOR } from "../shared/compactor";
 import { BOT_ID_RE } from "../shared/rooms/schema";
 import { agentsMdFor } from "../shared/templates";
 import { engineById, engineOfProvider, readChatSetting, runnableProvider, writeChatSetting, type ChatRun, type EngineEntry } from "../shared/engines";
 import { menuEngine, summariesInfo } from "../shared/engine-menu";
 import { readSettingsAt, type HostModels, type ModelPick } from "./settings";
-import { botRunner, parseRunner, resolveRunner, summaryRunners, type CompactorRunner } from "./cc/compactor-runner";
+import { botRunner, compactorChosen, parseRunner, resolveRunner, summaryRunners, type CompactorRunner } from "./cc/compactor-runner";
 import { ccCompactorPick } from "./cc/setup-models";
 import { AVATAR_PACK, AvatarJsonSchema, parseAvatar, randomDefaultAvatar, type AvatarJson } from "../shared/avatar";
 import {
@@ -198,18 +199,18 @@ export interface BotFilesOptions {
  * pi-optchat's own default (`src/profiles.ts`), shown only when neither the profile nor the host
  * (setup's "Choose models", settings `models.compaction`) names a compactor.
  */
-export const DEFAULT_COMPACTOR = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" } as const;
+export const DEFAULT_COMPACTOR = SONNET_COMPACTOR;
 
 /**
  * The compactor a new bot gets when the host has none chosen yet (setup's "Choose models" not done), from what is
  * signed in (the owner, 15 Nov: "default compactor model should be sonnet 5.5 medium if claude, sol 6.1 low if
  * chatgpt. anything else is not common enough to need defaults we can just let the user choose"):
- *   a bot on Claude Code (optchat-cc), or pi signed in to Anthropic   Sonnet 5.5, medium
+ *   a bot on Claude Code (optchat-cc), or pi signed in to Anthropic   Sonnet 5.6, medium
  *   pi signed in to ChatGPT (openai-codex)                            GPT-6.1 Sol, low
  *   anything else                                                     none: the user picks (no config.json yet)
  * Claude first when both are signed in (as pi-optchat's model-defaults.ts PREFERENCE).
  */
-export const CLAUDE_COMPACTOR: CompactorChoice = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" };
+export const CLAUDE_COMPACTOR: CompactorChoice = SONNET_COMPACTOR;
 export const CHATGPT_COMPACTOR: CompactorChoice = { provider: "openai-codex", model: "gpt-6.1-sol", thinking: "low" };
 
 /** Providers pi is signed in to: the keys of auth.json in pi's folder (PI_CODING_AGENT_DIR, else ~/.pi/agent). */
@@ -267,7 +268,9 @@ export interface CompactorRunnerInfo {
   effectiveRunner: CompactorRunner;
   ccBot: boolean;
   hostRunner: Exclude<CompactorRunner, "engine"> | null;
-  summaries?: { engine: string; label: string; how: string | null; choices: RunnerSetting[]; model: string | null };
+  /** Own-engine bots only: the profile names a compactor of the bot's own, so "auto" runs it on pi. */
+  compactorChosen?: boolean;
+  summaries?: { engine: string; label: string; how: string | null; choices: RunnerSetting[]; model: string | null; claude?: string };
 }
 
 function compactorOf(value: unknown): CompactorChoice | null {
@@ -344,23 +347,23 @@ export class BotFiles {
     try {
       raw = JSON.parse(await readFile(path, "utf8"));
     } catch {
-      return this.withRunner(botId, { ...(await this.hostCompactor(botId)), isDefault: true }, null);
+      return this.withRunner(botId, { ...(await this.hostCompactor(botId)), isDefault: true }, null, false);
     }
     const record = raw as Record<string, unknown> | null;
     const choice = compactorOf(record?.compactor);
     const bot = parseRunner(record?.compactorRunner);
-    return this.withRunner(botId, choice ? { ...choice, isDefault: false } : { ...(await this.hostCompactor(botId)), isDefault: true }, bot);
+    return this.withRunner(botId, choice ? { ...choice, isDefault: false } : { ...(await this.hostCompactor(botId)), isDefault: true }, bot, !!choice && compactorChosen(record));
   }
 
-  private async withRunner<T extends CompactorChoice>(botId: string, choice: T, bot: CompactorRunner | null): Promise<T & CompactorRunnerInfo> {
+  private async withRunner<T extends CompactorChoice>(botId: string, choice: T, bot: CompactorRunner | null, chosen: boolean): Promise<T & CompactorRunnerInfo> {
     const host = readSettingsAt(this.root).compactorRunner;
     const { engine, chat } = await this.botEngine(botId);
     const entry = menuEngine(engine?.id);
     const own = entry?.summaries.runner === "engine";
-    const { runner } = resolveRunner({ bot, compactor: choice, host, ownEngine: own });
+    const { runner } = resolveRunner({ bot, compactor: choice, host, ownEngine: own, compactorChosen: chosen });
     const setting = botRunner(bot, own);
     const summaries = entry ? summariesInfo(entry, chat) : null;
-    return { ...choice, runner: setting ?? "auto", effectiveRunner: runner, ccBot: engine?.id === "claude-code", hostRunner: host, ...(summaries ? { summaries } : {}) };
+    return { ...choice, runner: setting ?? "auto", effectiveRunner: runner, ccBot: engine?.id === "claude-code", hostRunner: host, ...(own ? { compactorChosen: chosen } : {}), ...(summaries ? { summaries } : {}) };
   }
 
   /**
@@ -423,13 +426,16 @@ export class BotFiles {
       }
       config = parsed as Record<string, unknown>;
       config.compactor = next;
+      // The owner's pick: no longer setup's copy of the host default (`setup: true`), so it counts as the bot's own
+      // compactor (compactorChosen) and a later "Choose models" (onboarding.applyToBots) leaves it.
+      delete config.setup;
       await copyFile(path, `${path}.bak`);
     }
     // The runner (FF1, AS1): "auto" removes the key, a runner this bot's engine offers sets it, none given leaves it.
     if (runner === "auto") delete config.compactorRunner;
     else if (runner !== undefined) config.compactorRunner = runner;
     await atomicWrite(path, `${JSON.stringify(config, null, 2)}\n`, await modeOf(path, 0o600));
-    return this.withRunner(botId, { ...next, isDefault: false }, parseRunner(config.compactorRunner));
+    return this.withRunner(botId, { ...next, isDefault: false }, parseRunner(config.compactorRunner), compactorChosen(config));
   }
 
   private async readMeta(botId: string): Promise<Record<string, unknown>> {
@@ -598,7 +604,7 @@ export class BotFiles {
     await mkdir(profile, { recursive: true, mode: 0o700 });
     await atomicWrite(join(profile, "AGENTS.md"), agentsMd);
     // The host's compaction and worker models (setup), so a new bot never falls back to a fixed model; before setup
-    // chose them, the sign-in default (Claude: Sonnet 5.5 medium, ChatGPT: GPT-6.1 Sol low; else none, the user picks).
+    // chose them, the sign-in default (Claude: Sonnet 5.6 medium, ChatGPT: GPT-6.1 Sol low; else none, the user picks).
     // `setup: true`: copied from the host, so a later "Choose models" updates it (onboarding.applyToBots).
     const hostModels = readSettingsAt(this.root).models;
     const signedIn = signInCompactor({ chatProvider: input.chat?.provider ?? null, piSignIns: piSignIns(this.piAgentDir) });

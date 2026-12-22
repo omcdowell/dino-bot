@@ -1,10 +1,11 @@
-import React, { memo, useCallback, useMemo, useRef, type ReactNode } from "react";
+import React, { memo, useCallback, useMemo, type ReactNode } from "react";
 import { ScrollView } from "react-native";
 import { useTranslation } from "react-i18next";
 import Wrench from "lucide-react-native/icons/wrench";
 import { StyleSheet } from "react-native-unistyles";
 import { ExpandableBadge } from "@/components/message";
 import { useIsCompactFormFactor } from "@/constants/layout";
+import { LatestCallsScrollView } from "./latest-calls-scroll-view";
 import { type OverviewSummary, type OverviewToolCallGroup } from "./model";
 import { OverviewToolCallGroupSheet } from "./sheet";
 
@@ -60,12 +61,9 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   onExpandedChange,
   children,
 }: OverviewGroupProps) {
-  const scrollRef = useRef<ScrollView>(null);
+  const callCount = group.run.calls.length;
   const isCompact = useIsCompactFormFactor();
   const aggregateSummary = useOverviewSummary(group.summary);
-  const scrollToLatest = useCallback(() => {
-    scrollRef.current?.scrollToEnd({ animated: false });
-  }, []);
   const toggle = useCallback(() => {
     onExpandedChange(group.run.id, !expanded);
   }, [expanded, group.run.id, onExpandedChange]);
@@ -74,18 +72,18 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
   }, [group.run.id, onExpandedChange]);
   const renderDetails = useCallback(
     () => (
-      <ScrollView
-        ref={scrollRef}
+      <LatestCallsScrollView
+        ScrollComponent={ScrollView}
+        callCount={callCount}
         style={styles.scroll}
         contentContainerStyle={styles.content}
         nestedScrollEnabled
         showsVerticalScrollIndicator
-        onContentSizeChange={scrollToLatest}
       >
         {children}
-      </ScrollView>
+      </LatestCallsScrollView>
     ),
-    [children, scrollToLatest],
+    [callCount, children],
   );
 
   if (isCompact) {
@@ -100,7 +98,12 @@ export const OverviewToolCallGroupView = memo(function OverviewToolCallGroupView
           isLastInSequence={isLastInSequence}
           onToggle={toggle}
         />
-        <OverviewToolCallGroupSheet visible={expanded} summary={aggregateSummary} onClose={close}>
+        <OverviewToolCallGroupSheet
+          visible={expanded}
+          summary={aggregateSummary}
+          callCount={callCount}
+          onClose={close}
+        >
           {children}
         </OverviewToolCallGroupSheet>
       </>

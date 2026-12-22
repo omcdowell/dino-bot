@@ -20,7 +20,7 @@ import { configuredPluginDir } from "../plugin-dir";
 import type { ClaudeSdk } from "./sdk-types";
 
 export const CLAUDE_SDK_PACKAGE = "@anthropic-ai/claude-agent-sdk";
-export const CLAUDE_SDK_VERSION = "0.3.334";
+export const CLAUDE_SDK_VERSION = "0.3.354";
 export type { ClaudeSdk };
 
 /** Where a fetched SDK goes: $DINOBOT_HOME/claude-agent-sdk/<version> (default ~/.dinobot). */

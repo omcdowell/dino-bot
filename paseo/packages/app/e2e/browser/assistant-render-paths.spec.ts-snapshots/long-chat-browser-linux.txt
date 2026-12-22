@@ -1,0 +1,2593 @@
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 940"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 940."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<details>"
+            <span>
+            <span>
+              "<summary>More</summary>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Hidden body with "
+            <span>
+              "code"
+            <span>
+              "."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "</details>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 941"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 941."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<img alt="Shot" src=""
+            <div>
+              <a href=https://example.com/shot.png>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/shot.png"
+            <span>
+              "" width="320" height="200">"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Caption below"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 942"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 942."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<a href=""
+            <div>
+              <a href=https://example.com>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com"
+            <span>
+              ""><img alt="Badge" src=""
+            <div>
+              <a href=https://example.com/badge.svg>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/badge.svg"
+            <span>
+              ""></a> Build status"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 943"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 943."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Before<br>after a break"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 944"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 944."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<!-- hidden comment -->"
+            <span>
+            <span>
+              "Visible text"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 945"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 945."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Compare a < b and b > c in prose."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 946"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 946."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Generic "
+            <span>
+              "Array<string>"
+            <span>
+              " in inline code and ```ts"
+            <span>
+            <span>
+              "const m = new Map<string, number>();"
+        <div>
+          <div>
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 947"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 947."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<b>bold</b> <i>italic</i> <del>gone</del> <strong>strong</strong>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 948"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 948."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<sub>small print</sub> and <kbd>Ctrl</kbd>+<kbd>C</kbd>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 949"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 949."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<details><summary>Outer</summary>"
+            <span>
+            <span>
+              "<details><summary>Inner</summary>Deep</details>"
+            <span>
+            <span>
+              "</details>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 950"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 950."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Unclosed <div> tag in a sentence"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 951"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 951."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<p align="center">"
+            <span>
+            <span>
+              "<img alt="Logo" src=""
+            <div>
+              <a href=https://example.com/logo.png>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/logo.png"
+            <span>
+              "">"
+            <span>
+            <span>
+              "</p>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 952"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 952."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Email "
+            <div>
+              <a href=mailto:someone@example.com>
+                <div role=link>
+                  <span>
+                    <span>
+                      "someone@example.com"
+            <span>
+              " and URL "
+            <div>
+              <a href=https://example.com>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 953"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 953."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<script>alert(1)</script> should stay text"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 954"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 954."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "1 <= 2 and 3 >= 2, x<y"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 955"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 955."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<picture><source srcset=""
+            <div>
+              <a href=https://example.com/a.webp>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/a.webp"
+            <span>
+              ""><img alt="Pic" src=""
+            <div>
+              <a href=https://example.com/a.png>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/a.png"
+            <span>
+              ""></picture>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 956"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 956."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Line one"
+            <span>
+            <span>
+              "<hr>"
+            <span>
+            <span>
+              "Line two"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 957"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 957."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Text <em>emph</em> with "
+            <span>
+              "<code>"
+            <span>
+              " inside backticks"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 958"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 958."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<details>"
+            <span>
+            <span>
+              "<summary>No body</summary>"
+            <span>
+            <span>
+              "</details>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "After details"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 959"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 959."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<img alt="Unsafe" src="javascript:alert(1)">"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 960"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 960."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Done. The build passes."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 961"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 961."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "I'll look at "
+            <div>
+              <a href=src/server/session.ts>
+                <div role=link>
+                  <span>
+                    "src/server/session.ts"
+            <span>
+              " first."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 962"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 962."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span bold>
+              "Summary"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "The failing test reads a stale cache entry."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "Cleared the entry on write"
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "Added a regression test"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 963"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 963."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Here is the fix:"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "export"
+            <span>
+            <span>
+              "function"
+            <span>
+            <span>
+              "add"
+            <span>
+              "("
+            <span>
+              "a"
+            <span>
+              ":"
+            <span>
+            <span>
+              "number"
+            <span>
+              ","
+            <span>
+            <span>
+              "b"
+            <span>
+              ":"
+            <span>
+            <span>
+              "number"
+            <span>
+              ")"
+            <span>
+            <span>
+              "{"
+            <span>
+            <span>
+            <span>
+              "return"
+            <span>
+            <span>
+              "a"
+            <span>
+            <span>
+              "+"
+            <span>
+            <span>
+              "b"
+            <span>
+              ";"
+            <span>
+            <span>
+              "}"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 964"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 964."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              "1."
+            <div>
+              <div>
+                <span>
+                  "Install the deps"
+          <div>
+            <div>
+              "2."
+            <div>
+              <div>
+                <span>
+                  "Run "
+                <span>
+                  "npm test"
+          <div>
+            <div>
+              "3."
+            <div>
+              <div>
+                <span>
+                  "Commit"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              <span>
+                "Note: run it from the repo root."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 965"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 965."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              <div>
+                <div>
+                  <span>
+                    "Metric"
+              <div>
+                <div>
+                  <span>
+                    "Before"
+              <div>
+                <div>
+                  <span>
+                    "After"
+          <div>
+            <div>
+              <div>
+                <div>
+                  <span>
+                    "p50"
+              <div>
+                <div>
+                  <span>
+                    "12 ms"
+              <div>
+                <div>
+                  <span>
+                    "3 ms"
+            <div>
+              <div>
+                <div>
+                  <span>
+                    "p99"
+              <div>
+                <div>
+                  <span>
+                    "80 ms"
+              <div>
+                <div>
+                  <span>
+                    "9 ms"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 966"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 966."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "See "
+            <div>
+              <a href=https://example.com/docs>
+                <div role=link>
+                  <span>
+                    <span>
+                      "the docs"
+            <span>
+              " and "
+            <div>
+              <a href=https://example.com/guide>
+                <div role=link>
+                  <span>
+                    <span>
+                      "the guide"
+            <span>
+              "."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 967"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 967."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Tom & Jerry & friends <not a tag> © 2026"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 968"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 968."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Windows line endings"
+            <span>
+            <span>
+              "second line"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "third paragraph"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 969"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 969."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Trailing spaces"
+          <div>
+          <div>
+            <span>
+              "hard break above."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Many blank lines above."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 970"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 970."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              <span>
+                "bold"
+            <span>
+            <span italic>
+              <span italic>
+                "italic"
+            <span>
+            <span>
+              <span>
+                "struck"
+            <span>
+            <span>
+              "code"
+            <span>
+              " and a footnote-ish [^1]"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 971"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 971."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Arrow -> and fat arrow => and a > quote marker mid-line."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 972"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 972."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "[ ] todo one"
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "[x] todo two"
+              <div>
+                <div>
+                  <div>
+                    "•"
+                  <div>
+                    <div>
+                      <span>
+                        "nested item"
+                    <div>
+                      <div>
+                        <div>
+                          "•"
+                        <div>
+                          <div>
+                            <span>
+                              "deeper"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 973"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 973."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "-const a = 1;"
+            <span>
+            <span>
+              "+const a = 2;"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 974"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 974."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "```"
+            <span>
+              "js"
+            <span>
+            <span>
+              "console.log(1)"
+            <span>
+            <span>
+              "```"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 975"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 975."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Inline "
+            <span>
+              "code with ` backtick"
+            <span>
+              " and "
+            <span>
+              "a > b"
+            <span>
+              " comparison."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 976"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 976."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Emoji 🚀 and accents é à ü and CJK 中文."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 977"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 977."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Leading blank lines"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 978"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 978."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "A very long line word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 979"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 979."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Path: /work/repo/src/index.ts:42:7"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 980"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 980."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "JSON:"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "{"
+            <span>
+            <span>
+            <span>
+              ""a""
+            <span>
+              ":"
+            <span>
+            <span>
+              "1"
+            <span>
+              ","
+            <span>
+            <span>
+            <span>
+              ""b""
+            <span>
+              ":"
+            <span>
+            <span>
+              "["
+            <span>
+              "true"
+            <span>
+              ","
+            <span>
+            <span>
+              "null"
+            <span>
+              "]"
+            <span>
+            <span>
+              "}"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 981"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 981."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "star list"
+        <div>
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "plus list"
+        <div>
+          <div>
+            <div>
+              "•"
+            <div>
+              <div>
+                <span>
+                  "dash list"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 982"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 982."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span bold>
+              "Setext heading"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span bold>
+              "Another"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 983"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 983."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            "indented code block
+second line"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 984"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 984."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Text with a backslash * not emphasis _ either."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 985"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 985."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            "tilde fence"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 986"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 986."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Unclosed fence"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "print"
+            <span>
+              "("
+            <span>
+              "'streaming'"
+            <span>
+              ")"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 987"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 987."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Mixed: "
+            <span>
+              "inline"
+            <span>
+              " then"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "echo done && exit 0"
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "After the fence."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 988"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 988."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<details>"
+            <span>
+            <span>
+              "<summary>More</summary>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Hidden body with "
+            <span>
+              "code"
+            <span>
+              "."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "</details>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 989"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 989."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<img alt="Shot" src=""
+            <div>
+              <a href=https://example.com/shot.png>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/shot.png"
+            <span>
+              "" width="320" height="200">"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Caption below"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 990"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 990."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<a href=""
+            <div>
+              <a href=https://example.com>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com"
+            <span>
+              ""><img alt="Badge" src=""
+            <div>
+              <a href=https://example.com/badge.svg>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/badge.svg"
+            <span>
+              ""></a> Build status"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 991"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 991."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Before<br>after a break"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 992"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 992."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<!-- hidden comment -->"
+            <span>
+            <span>
+              "Visible text"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 993"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 993."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Compare a < b and b > c in prose."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 994"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 994."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Generic "
+            <span>
+              "Array<string>"
+            <span>
+              " in inline code and ```ts"
+            <span>
+            <span>
+              "const m = new Map<string, number>();"
+        <div>
+          <div>
+          <button role=button aria-label=Copy code>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 995"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 995."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<b>bold</b> <i>italic</i> <del>gone</del> <strong>strong</strong>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 996"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 996."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<sub>small print</sub> and <kbd>Ctrl</kbd>+<kbd>C</kbd>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 997"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 997."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<details><summary>Outer</summary>"
+            <span>
+            <span>
+              "<details><summary>Inner</summary>Deep</details>"
+            <span>
+            <span>
+              "</details>"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 998"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 998."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Unclosed <div> tag in a sentence"
+---
+<div>
+  <div>
+    <div>
+      <div>
+        "Long chat turn 999"
+    <div>
+      <div>
+        "<time>"
+      <div role=img aria-label=Agent has it>
+        <div>
+      <div>
+        <div>
+          <button role=button aria-label=Rewind to this message>
+        <button role=button aria-label=Copy message>
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "Reply 999."
+---
+<div>
+  <div>
+    <div>
+      <div>
+        <div>
+          <div>
+            <span>
+              "<p align="center">"
+            <span>
+            <span>
+              "<img alt="Logo" src=""
+            <div>
+              <a href=https://example.com/logo.png>
+                <div role=link>
+                  <span>
+                    <span>
+                      "https://example.com/logo.png"
+            <span>
+              "">"
+            <span>
+            <span>
+              "</p>"

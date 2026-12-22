@@ -347,6 +347,9 @@ export function createCodexSession(options: CodexSessionOptions): CodexEngineSes
   let pendingStart: { ourTurnId: string; messageId: string | null; text: string } | null = null;
   let run: { model?: string; effort?: string } = {};
   let closed = false;
+  /** Aborted at close: an app-server still starting ends too. */
+  const ended = new AbortController();
+  let connecting: Promise<CodexRpcClient> | null = null;
   let turnSeq = 0;
 
   const emit = (e: EngineEvent) => {
@@ -662,7 +665,16 @@ export function createCodexSession(options: CodexSessionOptions): CodexEngineSes
   async function ensureConnected(): Promise<CodexRpcClient> {
     if (rpc && !rpc.closed) return rpc;
     const factory = options.connect ?? connectCodexRpc;
-    const client = await factory({ cwd: options.cwd, env: options.env });
+    if (closed) throw new EngineError("unavailable", "the engine session is closed");
+    const connect = factory({ cwd: options.cwd, env: options.env, signal: ended.signal });
+    connecting = connect;
+    const client = await connect.finally(() => {
+      if (connecting === connect) connecting = null;
+    });
+    if (closed) {
+      await client.close();
+      throw new EngineError("unavailable", "the engine session is closed");
+    }
     rpc = client;
     client.onNotification(handleNotification);
     client.onServerRequest(handleServerRequest);
@@ -943,7 +955,9 @@ export function createCodexSession(options: CodexSessionOptions): CodexEngineSes
       const client = rpc;
       rpc = null;
       threadId = null;
-      if (client && !client.closed) await client.close();
+      const started = connecting;
+      ended.abort();
+      await Promise.all([client?.close(), started?.then((c) => c.close(), () => {})]);
     },
   };
 

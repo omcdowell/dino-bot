@@ -28,7 +28,7 @@ import {
   processTimelineResponse,
 } from "./session-stream-reducers";
 import { isTimelineResumeSnapshotAuthoritative } from "./timeline-sync-plan";
-import { replaceWithCanonicalStream } from "@/types/stream";
+import { replaceWithCanonicalStream, type StreamItem } from "@/types/stream";
 
 export interface TimelineReplicaStorage {
   readTimeline(serverId: string, agentId: string): Promise<CachedTimeline | undefined>;
@@ -39,6 +39,8 @@ export interface TimelineReplicaStorage {
     agentId: string,
     cursor: { epoch: string; fromSeq: number },
   ): number | undefined;
+  /** Whether the device holds a copy of the chat; undefined when it cannot tell yet. */
+  hasStoredTimeline?(serverId: string, agentId: string): boolean | undefined;
 }
 
 /** In-memory bound for chats nobody is looking at; older items stay on disk and the daemon. */
@@ -94,6 +96,19 @@ function splitsAt<Item extends { timelineCursor?: { seq: number } }>(
   return true;
 }
 
+function isStoredRow(stored: readonly StreamItem[], item: StreamItem): boolean {
+  const cursor = item.timelineCursor;
+  if (!cursor) return false;
+  return stored.some(
+    (row) =>
+      row.id === item.id &&
+      row.timelineCursor?.epoch === cursor.epoch &&
+      row.timelineCursor.seq === cursor.seq &&
+      (row.kind !== "assistant_message" ||
+        (item.kind === "assistant_message" && row.text === item.text)),
+  );
+}
+
 async function prepareCachedTimeline(input: {
   serverId: string;
   agentId: string;
@@ -120,10 +135,13 @@ async function prepareCachedTimeline(input: {
     }
     if (currentTimeline.status !== "cold") return undefined;
   }
-  const liveItems =
+  // Painted rows that are the stored rows themselves (an earlier preparation of this chat painted
+  // them) are history, not live rows: as live rows the finished reply would move into the head.
+  const paintedLive =
     currentTimeline.status === "painted"
-      ? [...currentTimeline.items, ...(currentHead ?? [])]
-      : (currentHead ?? []);
+      ? currentTimeline.items.filter((item) => !isStoredRow(stored.items, item))
+      : [];
+  const liveItems = [...paintedLive, ...(currentHead ?? [])];
   const replacement = replaceWithCanonicalStream({
     canonical: stored.items,
     previousTail: [],
@@ -157,6 +175,11 @@ export interface TimelineReplica {
   readCursor(agentId: string): { epoch: string; endSeq: number } | undefined;
   readRange(agentId: string): AgentTimelineCursorState | undefined;
   timelineUpdated(agentId: string): void;
+  /**
+   * The page is unloading with this chat on screen: hands what it shows to the cache, so the
+   * unload journal can keep it (a chat paints from live rows before its timeline is synced).
+   */
+  saveForUnload(agentId: string): void;
 }
 
 class TimelineReplicaOwner implements TimelineReplica {
@@ -244,6 +267,30 @@ class TimelineReplicaOwner implements TimelineReplica {
       items: [...timeline.items, ...(session?.agentStreamHead.get(agentId) ?? [])],
       range: timeline.range,
       hasOlder: timeline.older === "available",
+    });
+  }
+
+  saveForUnload(agentId: string): void {
+    const session = useSessionStore.getState().sessions[this.serverId];
+    const timeline = selectAgentTimelineState(session, agentId);
+    if (timeline.status === "synced") {
+      this.timelineUpdated(agentId);
+      return;
+    }
+    // Not synced: what is on screen is the device copy (painted from it) or live rows without a
+    // cursor. Kept display-only (no range) and only when the device has no copy at all, so it
+    // never replaces a stored copy and its cursor.
+    const items = [
+      ...(timeline.status === "painted" ? timeline.items : []),
+      ...(session?.agentStreamHead.get(agentId) ?? []),
+    ];
+    if (items.length === 0) return;
+    if (this.storage.hasStoredTimeline?.(this.serverId, agentId) !== false) return;
+    this.storage.commitTimeline(this.serverId, agentId, {
+      agentId,
+      items,
+      range: null,
+      hasOlder: false,
     });
   }
 }
@@ -982,6 +1029,16 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     }
   };
 
+  // A membership failure puts an error on every requested chat, also on those already caught up,
+  // and releases their previous subscription. Catch them up again: that also ends the error.
+  const reopenFailedCompleteCatchUps = (agentIds: string[]) => {
+    for (const agentId of agentIds) {
+      if (visibilityCatchUpErrors.has(agentId) && catchUps.get(agentId)?.status === "complete") {
+        catchUps.delete(agentId);
+      }
+    }
+  };
+
   const reconcileMembership = async (): Promise<void> => {
     if (disposed || !connected) return;
     const generation = membershipGeneration;
@@ -1015,6 +1072,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     cancelMembershipRetry = null;
     membershipRetryDelayMs = undefined;
     acknowledged = requested;
+    reopenFailedCompleteCatchUps(requested);
     startAcknowledgedCatchUps();
   };
 
@@ -1022,7 +1080,10 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
     if (!isDesired(agentId) || manualRetries.has(agentId)) return;
     const catchUp = catchUps.get(agentId);
     const membershipRetryable = membershipNeedsRetry && connected;
-    if (catchUp?.status !== "error" && !membershipRetryable) return;
+    // The error stays on screen while an automatic retry runs. A tap then joins that retry: it
+    // shows as the user's own, and whatever ends the retry ends the pending state.
+    const retryUnderWay = connected && visibilityCatchUpErrors.has(agentId);
+    if (catchUp?.status !== "error" && !membershipRetryable && !retryUnderWay) return;
     manualRetries.add(agentId);
     notifyListeners();
     if (catchUp?.status === "error") {
@@ -1030,6 +1091,7 @@ export function createViewedTimelineSync(ports: ViewedTimelineSyncPorts): Viewed
       startCatchUp(agentId, { request: catchUp.request, supersede: true });
       return;
     }
+    if (!membershipRetryable) return;
     cancelMembershipRetry?.();
     cancelMembershipRetry = null;
     membershipRetryDelayMs = undefined;

@@ -22,6 +22,8 @@ const BLUE_PIXEL = Buffer.from(
 );
 const BLOCKED_PREVIEW_URL = "https://html-preview.invalid/leak";
 
+type DaemonWebSocketGate = Awaited<ReturnType<typeof installDaemonWebSocketGate>>;
+
 interface LinkedFile {
   target: string;
   fileName: string;
@@ -42,6 +44,53 @@ function fitsViewportWidth(element: HTMLElement): boolean {
 
 async function replaceEditorText(page: Page, content: string): Promise<void> {
   await editor(page).fill(content);
+}
+
+const WRITE_REQUEST = "fs.file.write.request";
+const WRITE_RESPONSE = "fs.file.write.response";
+
+/**
+ * Edits the open file and checks its save. The response is held, so the unsaved state stays up
+ * until it has been checked, however late or early the autosave fires.
+ */
+async function editAndSave(input: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  filePath: string;
+  content: string;
+  save: "auto" | "shortcut";
+}): Promise<void> {
+  const { page, gate, filePath, content } = input;
+  const modifiedMarker = page.getByTestId(`workspace-tab-modified-file_${path.basename(filePath)}`);
+  gate.holdNextServerMessage(WRITE_RESPONSE);
+  await replaceEditorText(page, content);
+  if (input.save === "shortcut") await editor(page).press("Control+s");
+  await gate.waitForHeldServerMessage(WRITE_RESPONSE);
+  await expect(modifiedMarker).toBeVisible();
+  await expect(page.getByLabel("Editor status saving")).toBeVisible();
+  expect(await readFile(filePath, "utf8")).toBe(content);
+
+  gate.releaseHeldServerMessage(WRITE_RESPONSE);
+  await expect(page.getByLabel("Editor status clean")).toBeVisible();
+  await expect(modifiedMarker).not.toBeVisible();
+}
+
+/** Changes the file on disk under an unsaved edit. The edit's save is held until the disk changed. */
+async function changeDiskUnderEdit(input: {
+  page: Page;
+  gate: DaemonWebSocketGate;
+  filePath: string;
+  local: string;
+  disk: string;
+}): Promise<void> {
+  const { page, gate, filePath } = input;
+  gate.holdNextClientRequest(WRITE_REQUEST);
+  await replaceEditorText(page, input.local);
+  await gate.waitForHeldClientRequest();
+  await writeFile(filePath, input.disk, "utf8");
+  gate.releaseHeldClientRequest();
+  await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+  expect(await readFile(filePath, "utf8")).toBe(input.disk);
 }
 
 async function openWorkspaceFile(page: Page, filename: string): Promise<void> {
@@ -477,24 +526,19 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(page.getByLabel(/File size/)).toBeVisible();
     await expect(page.getByLabel(/lines/)).toBeVisible();
 
-    await replaceEditorText(page, "const autosaved = 2;\n");
-    await expect(page.getByTestId("workspace-tab-modified-file_source.ts")).toBeVisible();
-    await expect(page.getByLabel("Editor status dirty")).toBeVisible();
-    await expect(page.getByLabel("Editor status clean")).toBeVisible({ timeout: 5_000 });
-    await expect(page.getByTestId("workspace-tab-modified-file_source.ts")).not.toBeVisible();
-    await expect.poll(() => readFile(sourcePath, "utf8")).toBe("const autosaved = 2;\n");
-
-    await replaceEditorText(page, "const immediate = 3;\n");
-    await editor(page).press("Control+s");
-    await expect.poll(() => readFile(sourcePath, "utf8")).toBe("const immediate = 3;\n");
+    const source = { page, gate, filePath: sourcePath };
+    await editAndSave({ ...source, content: "const autosaved = 2;\n", save: "auto" });
+    await editAndSave({ ...source, content: "const immediate = 3;\n", save: "shortcut" });
 
     await writeFile(sourcePath, "const external = 4;\nconst line = 2;\n", "utf8");
     await expect(editor(page)).toContainText("const external = 4;");
     await expect(page.getByLabel("3 lines")).toBeVisible();
 
-    await replaceEditorText(page, "const localWins = 5;\n");
-    await writeFile(sourcePath, "const diskLoses = 6;\n", "utf8");
-    await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+    await changeDiskUnderEdit({
+      ...source,
+      local: "const localWins = 5;\n",
+      disk: "const diskLoses = 6;\n",
+    });
     await page.getByRole("button", { name: "Overwrite", exact: true }).click();
     await expect.poll(() => readFile(sourcePath, "utf8")).toBe("const localWins = 5;\n");
     for (const fileName of ["one.ts", "two.ts", "three.ts", "four.ts"]) {
@@ -503,9 +547,11 @@ test.describe("CodeMirror workspace file editing", () => {
     await openWorkspaceFile(page, "source.ts");
     await expect(editor(page)).toContainText("const localWins = 5;");
 
-    await replaceEditorText(page, "const discarded = 7;\n");
-    await writeFile(sourcePath, "const diskWins = 8;\n", "utf8");
-    await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+    await changeDiskUnderEdit({
+      ...source,
+      local: "const discarded = 7;\n",
+      disk: "const diskWins = 8;\n",
+    });
     page.once("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Reload", exact: true }).click();
     await expect(editor(page)).toContainText("const diskWins = 8;");
@@ -543,16 +589,49 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect.poll(async () => (await readFile(sourcePath)).toString("hex")).toBe(expected);
   });
 
+  test("shows the new text, not a conflict, when a read fails without unsaved edits", async ({
+    page,
+    withWorkspace,
+  }) => {
+    test.setTimeout(120_000);
+    const gate = await installDaemonWebSocketGate(page);
+    const workspace = await withWorkspace({ prefix: "file-editing-failed-read-" });
+    const sourcePath = path.join(workspace.repoPath, "source.ts");
+    await writeFile(sourcePath, "const initial = 1;\n", "utf8");
+    await workspace.navigateTo();
+    await openWorkspaceFile(page, "source.ts");
+    await expect(editor(page)).toContainText("const initial = 1;");
+    await gate.waitForFileSubscription("source.ts");
+
+    // The connection drops while the changed file is being read, so that read fails.
+    gate.holdFileReads("source.ts");
+    await writeFile(sourcePath, "const external = 2;\n", "utf8");
+    await gate.waitForHeldFileRead();
+    await gate.drop();
+    await expect(page.getByText("Couldn't check file on disk")).toBeVisible();
+    await expect(page.getByText("Changed on disk")).not.toBeVisible();
+
+    gate.discardHeldFileReads();
+    gate.restore();
+    await expect(editor(page)).toContainText("const external = 2;", { timeout: 30_000 });
+    await expect(page.getByTestId("file-conflict-alert")).not.toBeVisible();
+  });
+
   test("warns before closing a panel with an unsaved draft", async ({ page, withWorkspace }) => {
+    const gate = await installDaemonWebSocketGate(page);
     const workspace = await withWorkspace({ prefix: "file-editing-draft-" });
     const sourcePath = path.join(workspace.repoPath, "draft.ts");
     await writeFile(sourcePath, "const initial = 1;\n", "utf8");
     await workspace.navigateTo();
     await openWorkspaceFile(page, "draft.ts");
 
-    await replaceEditorText(page, "const local = 2;\n");
-    await writeFile(sourcePath, "const external = 3;\n", "utf8");
-    await expect(page.getByTestId("file-conflict-alert")).toBeVisible();
+    await changeDiskUnderEdit({
+      page,
+      gate,
+      filePath: sourcePath,
+      local: "const local = 2;\n",
+      disk: "const external = 3;\n",
+    });
     await expect(page.getByTestId("workspace-tab-modified-file_draft.ts")).toBeVisible();
 
     let closePrompt = "";
@@ -720,7 +799,7 @@ test.describe("CodeMirror workspace file editing", () => {
     await expect(preview.document.getByText("Cookies blocked", { exact: true })).toBeVisible();
   });
 
-  test("persists Vim keybindings and reports Vim mode with cursor position", async ({
+  test("reports Vim mode with cursor position when Vim keybindings are on", async ({
     page,
     withWorkspace,
   }) => {
@@ -728,13 +807,11 @@ test.describe("CodeMirror workspace file editing", () => {
     const workspace = await withWorkspace({ prefix: "file-editing-vim-" });
     await writeFile(path.join(workspace.repoPath, "vim.ts"), "const vim = true;\n", "utf8");
 
-    await page.goto("/settings/editor");
-    const toggle = page.getByRole("switch", { name: "Vim keybindings" });
-    await expect(toggle).toBeVisible();
-    await toggle.click();
-    await expect(toggle).toBeChecked();
-    await page.reload();
-    await expect(page.getByRole("switch", { name: "Vim keybindings" })).toBeChecked();
+    // 1bbbca1a74 deleted the Editor settings page and its Vim switch; the editor still honours
+    // the stored setting, so seed it.
+    await page.addInitScript(() => {
+      localStorage.setItem("@paseo:app-settings", JSON.stringify({ vimKeybindings: true }));
+    });
 
     await workspace.navigateTo();
     await openWorkspaceFile(page, "vim.ts");

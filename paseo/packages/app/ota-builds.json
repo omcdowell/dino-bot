@@ -1,0 +1,11 @@
+{
+  "_": "One entry per native build that takes OTA updates: the commit it was built from and its native fingerprint (scripts/ota-native-fingerprint.mjs --commit <commit>). scripts/ota-publish.mjs refuses JS whose native fingerprint differs. The build worker adds the entry for every new TestFlight build.",
+  "public-24": {
+    "commit": "47702cdd6908b34818b28c98c13a9a9284e1b7f2",
+    "nativeFingerprint": "e5963bb32b56c96c3dd121d1f0143c3349fdd9437a1ee40d52fbd56ae5c1a8e1"
+  },
+  "public-25": {
+    "commit": "6386b88c87aedaf5586077097e226762b5060cb2",
+    "nativeFingerprint": "001d05e853271cc1a7b522cf01cd0f9cb0f09059abf687651b3b147fdb088af4"
+  }
+}

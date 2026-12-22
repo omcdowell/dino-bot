@@ -147,26 +147,42 @@ function styleForToken(token: string): HighlightStyle | null {
   return style;
 }
 
-/** One style per character of `code`, as highlightTree fills it for a Lezer parser. */
-export function streamStyleMap(
+export function streamStartState(mode: StreamParser<unknown>): unknown {
+  return mode.startState ? mode.startState(INDENT_UNIT) : true;
+}
+
+/** A copy of a mode state, as StreamLanguage copies it (the mode's copyState or its default). */
+export function copyStreamState(mode: StreamParser<unknown>, state: unknown): unknown {
+  if (mode.copyState) return mode.copyState(state);
+  if (typeof state !== "object" || state === null) return state;
+  const copy: Record<string, unknown> = {};
+  for (const prop in state) {
+    const value = (state as Record<string, unknown>)[prop];
+    copy[prop] = Array.isArray(value) ? value.slice() : value;
+  }
+  return copy;
+}
+
+/**
+ * One style per character of `line`, as highlightTree fills it for a Lezer parser. Advances
+ * `state` past the line; a mode reads one line at a time and never looks back, so the state at the
+ * start of a line is all it needs to resume there.
+ */
+export function streamLineStyles(
   mode: StreamParser<unknown>,
-  code: string,
+  line: string,
+  state: unknown,
 ): Array<HighlightStyle | null> {
-  const styles: Array<HighlightStyle | null> = Array.from({ length: code.length }, () => null);
-  const state = mode.startState ? mode.startState(INDENT_UNIT) : true;
-  let lineStart = 0;
-  for (const line of code.split("\n")) {
-    const stream = new LineStream(line, INDENT_UNIT);
-    if (stream.eol()) {
-      mode.blankLine?.(state, INDENT_UNIT);
-    }
-    while (!stream.eol()) {
-      const token = readToken(mode, stream, state);
-      const style = token ? styleForToken(token) : null;
-      if (style) styles.fill(style, lineStart + stream.start, lineStart + stream.pos);
-      if (stream.start > 10_000) break;
-    }
-    lineStart += line.length + 1;
+  const styles = Array<HighlightStyle | null>(line.length).fill(null);
+  const stream = new LineStream(line, INDENT_UNIT);
+  if (stream.eol()) {
+    mode.blankLine?.(state, INDENT_UNIT);
+  }
+  while (!stream.eol()) {
+    const token = readToken(mode, stream, state);
+    const style = token ? styleForToken(token) : null;
+    if (style) styles.fill(style, stream.start, stream.pos);
+    if (stream.start > 10_000) break;
   }
   return styles;
 }

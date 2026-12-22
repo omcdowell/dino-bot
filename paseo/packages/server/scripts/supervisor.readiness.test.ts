@@ -3,7 +3,7 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { expect, test } from "vitest";
+import { expect, onTestFailed, onTestFinished, test } from "vitest";
 
 async function runWorker(worker: string, publicationDelay = 0) {
   const home = await mkdtemp(path.join(tmpdir(), "paseo-readiness-"));
@@ -44,17 +44,20 @@ async function runWorker(worker: string, publicationDelay = 0) {
   child.stderr.on("data", (chunk) => {
     output += chunk;
   });
+  // Each case is one supervisor and one worker that exit by themselves, so the test waits for the
+  // supervisor's exit. A supervisor that never exits is caught by the suite's test timeout; the
+  // child is then killed and its output shown. (A private 5 s timer here failed loaded runs whose
+  // supervisor had already logged its shutdown.)
+  onTestFailed(() => {
+    console.error(`supervisor output:\n${output}`);
+  });
+  onTestFinished(() => {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  });
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        reject(new Error(output));
-      }, 5_000);
       child.once("error", reject);
-      child.once("close", (exitCode) => {
-        clearTimeout(timer);
-        resolve(exitCode);
-      });
+      child.once("close", resolve);
     });
     const events = await readFile(eventsPath, "utf8").catch(() => "");
     return {

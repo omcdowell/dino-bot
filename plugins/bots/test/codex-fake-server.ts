@@ -250,6 +250,10 @@ export class FakeCodexServer {
     this.currentOut?.write(`${JSON.stringify({ jsonrpc: "2.0", method, params })}\n`);
   }
 
+  /** Part of a message the turn is still writing. */
+  write(delta: string) {
+    this.notify("item/agentMessage/delta", { threadId: this.activeThreadId, turnId: this.activeTurnId, itemId: "msg-open", delta });
+  }
   async say(chunks: string[]) {
     const itemId = `msg-${++this.itemSeq}`;
     let full = "";

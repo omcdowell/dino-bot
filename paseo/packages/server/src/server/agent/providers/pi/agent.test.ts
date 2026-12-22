@@ -18,6 +18,7 @@ import { describe, expect, onTestFinished, test } from "vitest";
 
 import type { AgentSession, AgentSessionConfig, AgentStreamEvent } from "../../agent-sdk-types.js";
 import {
+  followedPiThinkingLevel,
   PiProviderOptionsSchema,
   PiRpcAgentClient,
   PiRpcAgentSession,
@@ -3529,4 +3530,18 @@ describe("transformPiModels", () => {
       },
     ]);
   });
+});
+
+test("reads a followed user pi's modelThinkingLevels for a model", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "pi-follow-levels-"));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(
+    path.join(dir, "settings.json"),
+    JSON.stringify({ modelThinkingLevels: { "openai-codex/gpt-5.5": "high", "x/y": "bogus" } }),
+  );
+  expect(followedPiThinkingLevel(dir, "openai-codex", "gpt-5.5")).toBe("high");
+  expect(followedPiThinkingLevel(dir, "x", "y")).toBeNull();
+  expect(followedPiThinkingLevel(dir, "anthropic", "claude-opus-5-5")).toBeNull();
+  expect(followedPiThinkingLevel(undefined, "openai-codex", "gpt-5.5")).toBeNull();
+  expect(followedPiThinkingLevel(path.join(dir, "none"), "openai-codex", "gpt-5.5")).toBeNull();
 });

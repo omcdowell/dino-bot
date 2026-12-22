@@ -345,6 +345,11 @@ export function requestOutboxEdit(request: Omit<OutboxEditRequest, "id">): void 
   useOutboxStore.setState({ editRequest: { ...request, id: editRequestId } });
 }
 
+/** A new message is not on disk yet: a restart of the JS now would lose it. */
+export function hasUnsavedOutboxRecords(): boolean {
+  return unsaved.size > 0;
+}
+
 /** Waits for pending writes (tests and shutdown). */
 export function flushOutbox(): Promise<void> {
   return writeChain.catch(() => undefined);

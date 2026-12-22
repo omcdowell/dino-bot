@@ -360,6 +360,45 @@ describe("reconstructOldFile", () => {
 });
 
 describe("highlightDiffFromHunks", () => {
+  it("highlights hunks far apart without padding the gap between them line by line", async () => {
+    // Before: the reconstructed file filled the gap with one "" per missing line, so a hunk at
+    // line 20 million built and highlighted a 20-million-line string.
+    const [file] = parseDiff(
+      [
+        "diff --git a/example.ts b/example.ts",
+        "--- a/example.ts",
+        "+++ b/example.ts",
+        "@@ -1,2 +1,2 @@",
+        " /* start",
+        "-old */ const a = 1;",
+        "+new */ const a = 2;",
+        "@@ -20000000,2 +20000000,2 @@",
+        " const far = 1;",
+        "-const b = 'x';",
+        "+const b = 3;",
+      ].join("\n"),
+    );
+
+    // Before the cap this ran past the 30 s test timeout.
+    const highlighted = await highlightDiffFromHunks(file);
+
+    const [first, second] = highlighted.hunks;
+    expect(first.lines[3].tokens).toEqual([
+      { text: "new */", style: "comment" },
+      { text: " ", style: null },
+      { text: "const", style: "keyword" },
+      { text: " ", style: null },
+      { text: "a", style: "definition" },
+      { text: " ", style: null },
+      { text: "=", style: "operator" },
+      { text: " ", style: null },
+      { text: "2", style: "number" },
+      { text: ";", style: "punctuation" },
+    ]);
+    expect(second.lines[2].tokens).toContainEqual({ text: "'x'", style: "string" });
+    expect(second.lines[3].tokens).toContainEqual({ text: "3", style: "number" });
+  });
+
   it("continues highlighting large diffs whose lines stay bounded", async () => {
     const sourceLines = Array.from(
       { length: 101 },

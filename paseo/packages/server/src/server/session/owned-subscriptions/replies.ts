@@ -39,8 +39,6 @@ const exceptions = {
   "sync.heads": ["sync.pull.request"],
   // R11: progress of an acknowledged upload (offset held), before its file.upload.response.
   "file.upload.ack": ["file.upload.request"],
-  // Transcription belongs to the explicitly retained voice operation, not a request ID.
-  transcription_result: [],
   // This legacy requestId is a producer marker; checkout updates require event demand.
   checkout_status_update: [],
 } satisfies Record<ExceptionalReply, readonly Request["type"][]>;

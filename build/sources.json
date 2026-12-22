@@ -1,6 +1,6 @@
 {
   "node": "24.21.0",
-  "pi": "1.4.0",
+  "pi": "1.11.0",
   "herdr": {
     "version": "v0.9.3",
     "repo": "herdrdev/herdr",

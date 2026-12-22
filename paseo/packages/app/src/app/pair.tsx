@@ -16,6 +16,7 @@ import { APP_DISPLAY_NAME, RELEASE_POLICY } from "@/constants/flavour";
 import { pairFailureHelp } from "@/hosts/pair-deep-link";
 import { routeAfterPairing } from "@/onboarding/setup-store";
 import { setupColumnStyle } from "@/constants/layout";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 /**
  * Pairing from a deep link (`<scheme>://pair/#offer=…`, see +native-intent.tsx): a phone-camera
@@ -27,6 +28,7 @@ const ThemedSpinner = withUnistyles(LoadingSpinner, (theme) => ({
 }));
 
 export default function PairDeepLinkScreen() {
+  useOtaReloadHold("pairing", true);
   const params = useLocalSearchParams<{ link?: string; at?: string }>();
   const link = typeof params.link === "string" ? params.link : "";
   const attempt = typeof params.at === "string" ? params.at : "";

@@ -16,8 +16,24 @@
  * for a release it is a public, content-addressed host (the release's assets); for a developer's own
  * build it can be the daemon itself, as above (append /<platform>/<runtimeVersion>).
  *
+ * Safety (OL1): before signing, the native side of the commit being published must equal the
+ * native side of the commit the build was made from (ota-builds.json; ota-native-fingerprint.mjs).
+ * Otherwise it refuses: that JS needs a new TestFlight build, not an OTA update.
+ *
+ * Rollback, back to the JS built into the app:
+ *   node scripts/ota-publish.mjs --rollback-to-embedded --platform ios \
+ *     --runtime-version <rv> --key private-key.pem --asset-base-url <as above> --out <paseoHome>/ota
+ * replaces the runtime's update with a signed manifest dated 2000-01-01 (rollbackManifest). Why
+ * not protocol 1's rollBackToEmbedded directive: our builds set disableAntiBrickingMeasures and a
+ * URL override, so expo-updates treats them as having no embedded update and answers that
+ * directive with "no update" (CheckForUpdateProcedure: rollbackNoEmbedded). The old manifest gets
+ * the same answer from every phone (it is older than anything running), on any daemon version,
+ * and src/ota/ota-sync.ts then clears the URL override. With the override gone, expo-updates only
+ * launches updates of the placeholder URL's scope, so the next cold start runs the embedded bundle.
+ *
  * Manifest format: https://docs.expo.dev/technical-specs/expo-updates-1/ (protocol 1).
  */
+import { execFileSync } from "node:child_process";
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import {
   copyFileSync,
@@ -30,6 +46,11 @@ import {
 } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
+import {
+  checkNativeMatch,
+  dirtyNativeInputs,
+  uncoveredNativePackages,
+} from "./ota-native-fingerprint.mjs";
 
 export const KEY_ID = "main";
 const SAFE_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
@@ -116,6 +137,33 @@ export function buildManifest({
   return { manifest, copies };
 }
 
+/** Older than any build or update: every phone's selection policy says "not newer". */
+export const ROLLBACK_CREATED_AT = "2000-01-01T00:00:00.000Z";
+
+/**
+ * The rollback "update": signed, valid, and never taken (see the top of this file). Its launch
+ * asset does not exist, so even a phone that did try to download it would fail and clear the
+ * override, which also ends on the embedded bundle.
+ */
+export function rollbackManifest({ runtimeVersion, assetBaseUrl }) {
+  if (!SAFE_SEGMENT.test(runtimeVersion)) throw new Error(`Bad runtime version: ${runtimeVersion}`);
+  const base = assetBaseUrl.replace(/\/+$/, "");
+  return {
+    id: updateIdFor("rollback-to-embedded", runtimeVersion),
+    createdAt: ROLLBACK_CREATED_AT,
+    runtimeVersion,
+    launchAsset: {
+      hash: sha256Base64Url(Buffer.alloc(0)),
+      key: "rollback-to-embedded",
+      contentType: "application/javascript",
+      url: `${base}/rollback-to-embedded.js`,
+    },
+    assets: [],
+    metadata: { rollbackToEmbedded: "true" },
+    extra: {},
+  };
+}
+
 /** The expo-signature value for these exact manifest bytes (RSA PKCS#1 v1.5, SHA-256). */
 export function signManifest(manifestBytes, privateKeyPem) {
   const signature = sign("sha256", manifestBytes, createPrivateKey(privateKeyPem)).toString(
@@ -146,6 +194,36 @@ export function publishUpdate({ out, platform, runtimeVersion, manifest, copies,
   return manifest;
 }
 
+const BUILDS_FILE = path.resolve(import.meta.dirname, "..", "ota-builds.json");
+
+function gitHead(appDir) {
+  return execFileSync("git", ["rev-parse", "HEAD"], { cwd: appDir, encoding: "utf8" }).trim();
+}
+
+/**
+ * The publish-time checks (OL1): a clean native tree, every installed native package covered by the
+ * fingerprint, and the same native side as the runtime's build. Throws with the reason.
+ * @param {{ appDir: string, commit: string, runtimeVersion: string, builds: Record<string, any>,
+ *   nodeModulesDir?: string }} input
+ */
+export function checkPublishable({ appDir, commit, runtimeVersion, builds, nodeModulesDir }) {
+  const dirty = dirtyNativeInputs(appDir);
+  if (dirty.length) {
+    throw new Error(
+      `uncommitted changes to native inputs: commit or drop them first\n  ${dirty.join("\n  ")}`,
+    );
+  }
+  if (nodeModulesDir) {
+    const uncovered = uncoveredNativePackages(nodeModulesDir);
+    if (uncovered.length) {
+      throw new Error(
+        `native packages outside the fingerprint rule (widen isNativePackage): ${uncovered.join(", ")}`,
+      );
+    }
+  }
+  return checkNativeMatch({ appDir, commit, runtimeVersion, builds });
+}
+
 function main() {
   const { values } = parseArgs({
     options: {
@@ -156,41 +234,86 @@ function main() {
       "asset-base-url": { type: "string" },
       "expo-config": { type: "string" },
       out: { type: "string" },
+      "app-dir": { type: "string" },
+      "source-commit": { type: "string" },
+      builds: { type: "string", default: BUILDS_FILE },
+      "skip-native-check": { type: "boolean", default: false },
+      "rollback-to-embedded": { type: "boolean", default: false },
     },
   });
-  for (const name of ["dist", "runtime-version", "key", "asset-base-url", "out"]) {
+  const rollback = values["rollback-to-embedded"];
+  const required = rollback
+    ? ["runtime-version", "key", "asset-base-url", "out"]
+    : ["dist", "runtime-version", "key", "asset-base-url", "out"];
+  for (const name of required) {
     if (!values[name])
       throw new Error(
         `--${name} is required (see the top of ${path.basename(import.meta.filename)})`,
       );
   }
+  const runtimeVersion = values["runtime-version"];
+  const privateKeyPem = readFileSync(values.key, "utf8");
+  if (rollback) {
+    const manifest = rollbackManifest({ runtimeVersion, assetBaseUrl: values["asset-base-url"] });
+    publishUpdate({
+      out: values.out,
+      platform: values.platform,
+      runtimeVersion,
+      manifest,
+      copies: new Map(),
+      privateKeyPem,
+    });
+    process.stdout.write(
+      `published rollback ${manifest.id} for ${values.platform} ${runtimeVersion}: phones run the embedded bundle from their next cold start after their next check\n`,
+    );
+    return;
+  }
+  const appDir = path.resolve(values["app-dir"] ?? path.resolve(import.meta.dirname, ".."));
+  if (values["skip-native-check"]) {
+    if (runtimeVersion.startsWith("public-")) {
+      throw new Error(
+        "--skip-native-check is for your own builds, never a public (TestFlight) runtime",
+      );
+    }
+    process.stderr.write("ota-publish: WARNING native check skipped\n");
+  } else {
+    const commit = values["source-commit"] ?? gitHead(appDir);
+    const builds = JSON.parse(readFileSync(values.builds, "utf8"));
+    const { record, current } = checkPublishable({
+      appDir,
+      commit,
+      runtimeVersion,
+      builds,
+      nodeModulesDir: path.resolve(appDir, "..", "..", "node_modules"),
+    });
+    process.stdout.write(
+      `native check: ${current.commit.slice(0, 10)} has the native side of build ${runtimeVersion} (${record.commit.slice(0, 10)}), fingerprint ${current.fingerprint.slice(0, 12)}\n`,
+    );
+  }
   const expoConfigPath = values["expo-config"] ?? path.join(values.dist, "expo-config.json");
   const expoClient = JSON.parse(readFileSync(expoConfigPath, "utf8"));
-  if (
-    expoClient.runtimeVersion !== undefined &&
-    expoClient.runtimeVersion !== values["runtime-version"]
-  ) {
+  if (expoClient.runtimeVersion !== undefined && expoClient.runtimeVersion !== runtimeVersion) {
     throw new Error(
-      `expo config says runtimeVersion ${JSON.stringify(expoClient.runtimeVersion)}, not ${values["runtime-version"]}: export from the build's own settings`,
+      `expo config says runtimeVersion ${JSON.stringify(expoClient.runtimeVersion)}, not ${runtimeVersion}: export from the build's own settings`,
     );
   }
   const { manifest, copies } = buildManifest({
     dist: values.dist,
     platform: values.platform,
-    runtimeVersion: values["runtime-version"],
+    runtimeVersion,
     assetBaseUrl: values["asset-base-url"],
     expoClient,
   });
   publishUpdate({
     out: values.out,
     platform: values.platform,
-    runtimeVersion: values["runtime-version"],
+    runtimeVersion,
     manifest,
     copies,
-    privateKeyPem: readFileSync(values.key, "utf8"),
+    privateKeyPem,
   });
   process.stdout.write(
-    `published ${manifest.id} for ${values.platform} ${values["runtime-version"]} (${copies.size} files)\n`,
+    `published ${manifest.id} for ${values.platform} ${runtimeVersion} (${copies.size} files)\n`,
   );
 }
 

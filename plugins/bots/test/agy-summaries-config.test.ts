@@ -19,6 +19,7 @@ import { AgyHost, type AgyEngineOptions } from "../server/agy/engine";
 import { parseAgyModels } from "../server/agy/cli";
 import { acpSession } from "../server/engine/acp/session";
 import { FakeAgent, TEST_TIMEOUTS } from "./acp-fake-agent";
+import type { EngineUsage } from "../server/engine/contract";
 
 const TMP = join(import.meta.dirname, "..", ".test-tmp-as1");
 rmSync(TMP, { recursive: true, force: true });
@@ -43,11 +44,22 @@ describe("runner rules (shared/compactor-runner.ts)", () => {
     assert.equal(parseSettings({ compactorRunner: "engine" }).compactorRunner, null);
   });
 
-  it("an engine with its own completion: engine by default whatever the model and the host default; pi when the bot says", () => {
+  it("an engine with its own completion: engine by default whatever the host default, unless the bot names its own compactor; pi when the bot says", () => {
+    // No compactor of the bot's own (none, or setup's host default): the engine, as before (Hydrogen-low on agy).
     assert.deepEqual(resolveRunner({ bot: null, compactor: SOL, host: "pi", ownEngine: true }), { runner: "engine", why: "default" });
     assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: "in-session", ownEngine: true }), { runner: "engine", why: "default" });
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: null, ownEngine: true, compactorChosen: false }), { runner: "engine", why: "default" });
+    // the owner, 9 Dec: "continue using Sonnet for summaries across all bots": a compactor the bot's profile names runs them,
+    // a Claude one the engine's own way (CR1: never on pi), any other on pi.
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: null, ownEngine: true, compactorChosen: true }), { runner: "engine", why: "anthropic" });
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SOL, host: "in-session", ownEngine: true, compactorChosen: true }), { runner: "pi", why: "model" });
+    // A bot that chose its engine keeps it, its own compactor or not.
+    assert.deepEqual(resolveRunner({ bot: "engine", compactor: SONNET, host: null, ownEngine: true, compactorChosen: true }), { runner: "engine", why: "bot" });
+    // Claude Code bots: the flag changes nothing.
+    assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: null, compactorChosen: true }), { runner: "in-session", why: "default" });
     assert.deepEqual(resolveRunner({ bot: "engine", compactor: SOL, host: null, ownEngine: true }), { runner: "engine", why: "bot" });
-    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SONNET, host: null, ownEngine: true }), { runner: "pi", why: "bot" });
+    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SOL, host: null, ownEngine: true }), { runner: "pi", why: "bot" });
+    assert.deepEqual(resolveRunner({ bot: "pi", compactor: SONNET, host: null, ownEngine: true }), { runner: "engine", why: "anthropic" });
     // Before AS1 an Antigravity bot's "in-session" meant its own engine: it still does.
     assert.deepEqual(resolveRunner({ bot: "in-session", compactor: SOL, host: null, ownEngine: true }), { runner: "engine", why: "bot" });
   });
@@ -55,7 +67,8 @@ describe("runner rules (shared/compactor-runner.ts)", () => {
   it("Claude Code (no own completion): engine is no setting; FF1's rules unchanged", () => {
     assert.deepEqual(resolveRunner({ bot: "engine", compactor: SONNET, host: null }), { runner: "in-session", why: "default" });
     assert.deepEqual(resolveRunner({ bot: "engine", compactor: SOL, host: null }), { runner: "pi", why: "model" });
-    assert.deepEqual(resolveRunner({ bot: "engine", compactor: SONNET, host: "pi" }), { runner: "pi", why: "host" });
+    assert.deepEqual(resolveRunner({ bot: "engine", compactor: SONNET, host: "pi" }), { runner: "in-session", why: "anthropic" });
+    assert.deepEqual(resolveRunner({ bot: "engine", compactor: SOL, host: "pi" }), { runner: "pi", why: "model" });
     assert.deepEqual(resolveRunner({ bot: null, compactor: SONNET, host: "engine" }), { runner: "in-session", why: "default" });
     assert.deepEqual(resolveRunner({ bot: "in-session", compactor: SOL, host: "pi" }), { runner: "in-session", why: "bot" });
     assert.equal(botRunner("engine", false), null);
@@ -77,10 +90,19 @@ describe("runner rules (shared/compactor-runner.ts)", () => {
     assert.deepEqual(summaryRunners({ ...codex, summaries: { runner: "in-session" as const } }), ["auto", "in-session", "pi"]);
   });
 
-  it("compactorPlan: engine for an own-engine bot; a Claude Code bot's engine is reported as ignored", () => {
+  it("compactorPlan: an own-engine bot's own compactor (no setup marker) runs the engine's Claude route; setup's default or none: engine", () => {
     const dir = join(TMP, "plan");
     mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SONNET }));
+    assert.deepEqual([compactorPlan(dir, null, true).runner, compactorPlan(dir, null, true).why, compactorPlan(dir, null, true).claude?.model], ["engine", "anthropic", "claude-sonnet-5-5"]);
     writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SOL }));
+    assert.deepEqual([compactorPlan(dir, null, true).runner, compactorPlan(dir, null, true).pi.model], ["pi", SOL.model]);
+    // Setup's copy of the host default (lib/bots.mjs, manage.ts: `setup: true`): a fresh install is unchanged.
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SONNET, setup: true }));
+    assert.equal(compactorPlan(dir, null, true).runner, "engine");
+    rmSync(join(dir, "config.json"));
+    assert.equal(compactorPlan(dir, null, true).runner, "engine", "no config.json (an agy-only sign-in): engine");
+    writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SOL, setup: true }));
     assert.equal(compactorPlan(dir, "pi", true).runner, "engine");
     assert.equal(compactorPlan(dir, "pi", false).runner, "pi");
     writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: SONNET, compactorRunner: "engine" }));
@@ -106,7 +128,8 @@ describe("Edit sheet words (shared/compactor.ts)", () => {
 
   it("the note says Antigravity, how, and the model; pi falls back to Antigravity", () => {
     assert.equal(runnerPreview("auto", SOL, "pi", agy), "engine");
-    assert.equal(runnerPreview("pi", SONNET, null, agy), "pi");
+    assert.equal(runnerPreview("pi", SOL, null, agy), "pi");
+    assert.equal(runnerPreview("pi", SONNET, null, agy), "engine", "CR1: pi is not used for Claude models");
     const auto = runnerNote("auto", SOL, "engine", agy);
     assert.equal(auto, "Summaries run on Antigravity (agy -p, your Google plan) on gemini-4-neon · medium (Automatic).");
     assert.doesNotMatch(auto, /Claude/);
@@ -136,13 +159,40 @@ describe("bots.compactor / bots.set-compactor (server/manage.ts)", () => {
   const AGY_CHAT = { engine: "antigravity", model: "gemini-4-neon", thinkingOptionId: "medium", provider: "optchat-agy/gemini-4-neon" };
 
   it("an Antigravity bot: summaries on Antigravity by default on its summary model, even with a host default of pi", async () => {
-    const h = host("m1", AGY_CHAT, { compactor: SOL });
+    const h = host("m1", AGY_CHAT, { compactor: SOL, setup: true });
     writeFileSync(join(h.root, ".settings.json"), JSON.stringify({ compactorRunner: "pi" }));
     const got = await h.files.compactor("kit");
     assert.equal(got.runner, "auto");
     assert.equal(got.effectiveRunner, "engine");
+    assert.equal(got.compactorChosen, false);
     assert.equal(got.ccBot, false);
-    assert.deepEqual(got.summaries, { engine: "antigravity", label: "Antigravity", how: "agy -p, your Google plan", choices: ["auto", "engine", "pi"], model: "gemini-4-hydrogen · low" });
+    assert.deepEqual(got.summaries, { engine: "antigravity", label: "Antigravity", how: "agy -p, your Google plan", choices: ["auto", "engine", "pi"], model: "gemini-4-hydrogen · low", claude: "agy -p, your Google plan" });
+  });
+
+  it("an Antigravity bot whose profile names its own compactor: automatic runs it on agy's Claude (not pi), and says so to the app", async () => {
+    const h = host("m1b", AGY_CHAT, { compactor: SONNET });
+    const got = await h.files.compactor("kit");
+    assert.equal(got.runner, "auto");
+    assert.equal(got.effectiveRunner, "engine");
+    assert.equal(got.compactorChosen, true);
+    // The app's preview (runnerPreview) agrees, and "Antigravity" stays a choice that wins.
+    assert.equal(runnerPreview("auto", SONNET, null, got.summaries, true), "engine");
+    assert.equal(runnerPreview("engine", SONNET, null, got.summaries, true), "engine");
+    assert.equal(runnerPreview("auto", SONNET, null, got.summaries, false), "engine");
+    assert.equal((await h.files.setCompactor("kit", SONNET, "engine")).effectiveRunner, "engine");
+  });
+
+  it("a compactor picked in the Edit sheet over setup's copy is the bot's own: the setup marker goes, summaries move to it", async () => {
+    const h = host("m1c", AGY_CHAT, { compactor: SOL, subagent: SOL, setup: true });
+    assert.equal((await h.files.compactor("kit")).compactorChosen, false);
+    const set = await h.files.setCompactor("kit", SONNET);
+    assert.equal(set.compactorChosen, true);
+    assert.equal(set.effectiveRunner, "engine");
+    const written = JSON.parse(readFileSync(join(h.profile, "config.json"), "utf8"));
+    assert.equal(written.setup, undefined, "no longer setup's copy: a later Choose models leaves it");
+    assert.deepEqual(written.compactor, SONNET);
+    assert.deepEqual(written.subagent, SOL);
+    assert.equal((await h.files.compactor("kit")).compactorChosen, true);
   });
 
   it("an Antigravity bot sets engine or pi; in-session is refused; a legacy in-session reads as engine", async () => {
@@ -192,6 +242,7 @@ describe("bots.compactor / bots.set-compactor (server/manage.ts)", () => {
 });
 
 describe("where an Antigravity bot's summary really runs (AgyEngine)", () => {
+  const CLAUDE_LIST = "gemini-4-neon-medium\tGemini 4 Neon (Medium)\nclaude-sonnet-5-5-medium\tClaude Sonnet 5.5 (Medium)\n";
   let k = 0;
   async function engine(config: Record<string, unknown>, extra: AgyEngineOptions = {}) {
     const agent = await new FakeAgent().listen();
@@ -211,24 +262,37 @@ describe("where an Antigravity bot's summary really runs (AgyEngine)", () => {
       acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
       hostRunner: () => "pi",
       warn: (s) => warnings.push(s),
-      pi: async (req) => (pis.push(`${req.provider}/${req.model}`), { text: "pi summary", model: `${req.provider}/${req.model}` }),
+      pi: async (req) => (pis.push(`${req.provider}/${req.model}`), { text: "pi summary", model: `${req.provider}/${req.model}`, usage: { input: 900, output: 40, cacheRead: 100, cacheWrite: 0, cost: { total: 0.0042 } } }),
       print: async (o) => (prints.push(o.model ?? ""), { text: "agy summary", result: { status: "SUCCESS", response: "agy summary", usage: { input_tokens: 10, output_tokens: 2 } } }),
       ...extra,
     });
     e.setRun({ model: "gemini-4-neon", effort: "medium" });
+    const counted: EngineUsage[] = [];
+    e.session.on((x) => void (x.type === "usage" && x.usage.kind === "compaction" && counted.push(x.usage)));
     const usage = () => readFileSync(join(profile, "compactor-usage.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
     const summarise = () => e.compress({ context: "<chat></chat>", source: "a long message that needs a summary ".repeat(20), merge: false }, new AbortController().signal);
-    return { e, prints, pis, warnings, usage, summarise };
+    return { e, prints, pis, warnings, usage, summarise, counted };
   }
 
   it("no setting (host default pi): agy -p (no Hydrogen listed: the chat's model), logged as runner engine", async () => {
-    const b = await engine({ compactor: SOL });
+    const b = await engine({ compactor: SOL, setup: true });
     assert.equal(await b.summarise(), "agy summary");
     assert.deepEqual(b.prints, ["gemini-4-neon-medium"]);
     assert.deepEqual(b.pis, []);
     assert.equal(b.usage()[0].runner, "engine");
     assert.equal(b.usage()[0].model, "gemini-4-neon-medium");
     assert.deepEqual(b.e.compactorStatus(), { runner: "engine", why: "default", model: "gemini-4-neon-medium" });
+  });
+
+  // Bitzer, 17-18 Dec: 407 agy -p summaries (9.2M uncached tokens, 0.5% cached) although its profile names Sonnet.
+  // CR1: and since 22 Dec not on pi (retired for Anthropic) but on agy -p's own Sonnet.
+  it("no setting, the profile's own compactor (Sonnet): the summaries run on Sonnet through agy -p, never pi", async () => {
+    const b = await engine({ compactor: SONNET }, { catalogue: () => parseAgyModels(CLAUDE_LIST) });
+    assert.equal(await b.summarise(), "agy summary");
+    assert.deepEqual(b.pis, []);
+    assert.deepEqual(b.prints, ["claude-sonnet-5-5-medium"]);
+    assert.equal(b.usage()[0].runner, "engine");
+    assert.deepEqual(b.e.compactorStatus().runner, "engine");
   });
 
   it("compactorRunner engine: agy -p; pi: the host's pi with the compaction model", async () => {
@@ -240,6 +304,22 @@ describe("where an Antigravity bot's summary really runs (AgyEngine)", () => {
     assert.deepEqual(pi.pis, ["openai-codex/gpt-6.1-sol"]);
     assert.deepEqual(pi.prints, []);
     assert.equal(pi.usage()[0].runner, "pi");
+  });
+
+  // Bitzer's audit, 18 Dec: the summaries (9.2M of 10.2M uncached tokens) were only in compactor-usage.jsonl.
+  it("a summary's usage goes to the provider (the app's ledger) with the engine and model it ran on", async () => {
+    const own = await engine({ compactor: SOL, setup: true });
+    await own.summarise();
+    assert.deepEqual(
+      own.counted.map((u) => ({ engine: u.engine, model: u.model, input: u.input, output: u.output, costUsd: u.costUsd })),
+      [{ engine: "Antigravity", model: "gemini-4-neon-medium", input: 10, output: 2, costUsd: null }],
+    );
+    const pi = await engine({ compactor: SOL, compactorRunner: "pi" });
+    await pi.summarise();
+    assert.deepEqual(
+      pi.counted.map((u) => ({ engine: u.engine, model: u.model, input: u.input, output: u.output, cacheRead: u.cacheRead, costUsd: u.costUsd })),
+      [{ engine: "pi", model: "openai-codex/gpt-6.1-sol", input: 900, output: 40, cacheRead: 100, costUsd: 0.0042 }],
+    );
   });
 
   it("pi failing falls back to Antigravity, and says so", async () => {

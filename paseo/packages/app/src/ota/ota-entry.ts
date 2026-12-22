@@ -13,3 +13,12 @@ export function startOtaRuntime(
 export function runningOtaUpdateLabel(): string | null {
   return null;
 }
+
+/** Web and desktop never download an OTA update. */
+export function usePendingOtaUpdateLabel(): string | null {
+  return null;
+}
+
+export async function applyPendingOtaUpdate(): Promise<void> {
+  // nothing to apply
+}

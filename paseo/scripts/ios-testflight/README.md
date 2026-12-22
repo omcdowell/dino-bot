@@ -10,9 +10,9 @@ to TestFlight. The version and build number come from `packages/app/dinobot-vers
 | `lock.sh take\|release\|status` | Mac        | the shared build lock (`.paseo-build.lock`), held by a sleep process                           |
 | `prep.sh`                       | Mac        | pnpm install, app deps, tsgo, one vitest file, resolved config, prebuild, pod install, checks  |
 | `sign.sh`                       | Mac        | temp keychain, profiles, manual signing, Release archive, app-store-connect export, IPA checks |
-| `upload.sh`                     | Mac        | altool validate and upload                                                                     |
+| `upload.sh [--validate-only]`   | Mac        | altool validate and upload, signed in with the App Store Connect API key                       |
 | `asc.mjs`                       | Mac        | App Store Connect: find the build, encryption, groups, What to Test, beta review               |
-| `bg.sh`                         | Mac        | runs `sign.sh` or `upload.sh` under nohup with the two secret lines on its stdin               |
+| `bg.sh`                         | Mac        | runs `sign.sh` (two secret lines on its stdin) or `upload.sh` (no stdin) under nohup           |
 
 The Mac scripts run from the checkout they build (`<run>/src/paseo/scripts/ios-testflight/`); logs
 go to `<run>/logs`, the archive and IPA to `<run>/out`.
@@ -36,7 +36,8 @@ go to `<run>/logs`, the archive and IPA to `<run>/out`.
 
 - In `$DINOBOT_TF_HOME`: `<bundle id>.mobileprovision` and `<bundle id>.LiveActivity.mobileprovision`
   (App Store profiles with the app group), and `avatars-96/*.png` (built into the widget).
-- `~/.config/codesigning/config.json`: the App Store Connect API key (`asc.mjs`).
+- `~/.config/codesigning/config.json`: the App Store Connect API key (`key_id`, `issuer_id`,
+  `p8_path`), used by `asc.mjs` and by `upload.sh` to sign in to altool. No Apple ID or password.
 
 ## Run a build
 
@@ -49,14 +50,16 @@ ssh mac "zsh $S/prep.sh"                                        # ~10 min; ends 
 ssh mac "zsh $S/bg.sh $S/sign.sh <run>/logs/sign.out" < <p12 password + base64 p12, two lines>
 ssh mac "tail -f <run>/logs/sign.out"                           # ~5 min; ends "== done ok"
 ssh mac "zsh $S/lock.sh release"
-ssh mac "zsh $S/bg.sh $S/upload.sh <run>/logs/upload.out" < <Apple ID + app-specific password>
+ssh mac "zsh $S/bg.sh $S/upload.sh <run>/logs/upload.out" < /dev/null
 ssh mac "cd $S && source ~/Code/paseo-sim/env.sh && node asc.mjs find"   # wait for VALID
 ssh mac "cd $S && source ~/Code/paseo-sim/env.sh && node asc.mjs comply <id> && node asc.mjs internal <id> && node asc.mjs external <id> <what-to-test.txt> && node asc.mjs read <id>"
 ```
 
 Secrets reach the scripts only on stdin. `sign.sh` imports the p12 into a temporary keychain and
 removes it, the profile copies and its temp files on exit, pass or fail. Release the lock as soon
-as `sign.sh` ends: the upload does not need it.
+as `sign.sh` ends: the upload does not need it. `upload.sh` reads no secrets: altool signs in with
+the API key from `config.json` (`upload.sh --validate-only` checks the sign-in and the IPA without
+uploading).
 
 A failed step prints `== done FAIL <why>`; fix and re-run that step (`SKIP_INSTALL=1 prep.sh` keeps
 node_modules). Pods below the app's minimum iOS are raised at pod install by

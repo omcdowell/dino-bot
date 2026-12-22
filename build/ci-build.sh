@@ -98,6 +98,7 @@ say "pi $PI_VER"
 npm install -g --prefix "$WORK/pi" --no-audit --no-fund "$PI_ALLOW" "@earendil-works/pi-coding-agent@$PI_VER" >"$WORK/pi-install.log" 2>&1 || { cat "$WORK/pi-install.log" >&2; exit 1; }
 no_skipped "$WORK/pi-install.log"
 PI_DIR=$WORK/pi/lib/node_modules/@earendil-works/pi-coding-agent
+node "$HERE/build/pi-models.mjs" --check "$PI_DIR" # the list test/pi-models.test.mjs checks our defaults against
 
 # 3. herdr, the release binary, checked against the pinned sha256.
 H_NAME=$(q "s.herdr.assets['$TARGET'].name"); H_SHA=$(q "s.herdr.assets['$TARGET'].sha256")

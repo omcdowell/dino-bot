@@ -1,10 +1,10 @@
 import { Command } from "commander";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createCli } from "../cli.js";
 import { withGlobalOptions } from "./command-options.js";
 
 async function parseHost(argv: string[]): Promise<string | undefined> {
-  const program = createCli().exitOverride();
+  const program = (await createCli()).exitOverride();
   let receivedHost: string | undefined;
 
   program.commands
@@ -18,6 +18,12 @@ async function parseHost(argv: string[]): Promise<string | undefined> {
   await program.parseAsync(argv, { from: "user" });
   return receivedHost;
 }
+
+// The first build imports every command module (vitest transforms each on its first import), which
+// can outlast a test's timeout on a loaded machine.
+beforeAll(async () => {
+  await createCli();
+}, 120_000);
 
 describe("global command options", () => {
   it("passes a host declared before the command to its handler", async () => {
@@ -44,7 +50,9 @@ describe("global command options", () => {
       called = true;
     });
 
-    await program.parseAsync(["--host", "ignored:6767", "status"], { from: "user" });
+    await program.parseAsync(["--host", "ignored:6767", "status"], {
+      from: "user",
+    });
 
     expect(called).toBe(true);
   });

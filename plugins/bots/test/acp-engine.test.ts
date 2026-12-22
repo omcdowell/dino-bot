@@ -206,6 +206,25 @@ describe("ACP engine: a message into the running turn (agy steers)", () => {
     assert.ok(events.every((e) => !("turn" in e) || e.turn === first.turn));
   });
 
+  // Bitzer's audit, 18 Dec: agy answers the steered-over prompt with that prompt's own usage (54,880 input tokens of
+  // one turn missing from usage.json); it was dropped with the answer.
+  it("the usage on a superseded prompt's answer is counted, in the turn, as well as the latest prompt's", async () => {
+    const { agent, session, events, ends, send } = await setup({ supersededUsage: { inputTokens: 54880, outputTokens: 30, cachedReadTokens: 0, totalTokens: 54910 } });
+    const first = await send("m1", "list birds");
+    await agent.say(["1. Robin"]);
+    await until(() => events.some((e) => e.type === "text" && e.text.includes("Robin")), "the reply so far");
+    await session.send(msg("m2", "and add a fact to each"));
+    await until(() => agent.superseded.length === 1, "the steer");
+    await agent.finish("end_turn", { inputTokens: 1000, outputTokens: 20, cachedReadTokens: 50000, totalTokens: 51020 });
+    await until(() => ends().length === 1, "the turn's end");
+    const counted = events.flatMap((e) => (e.type === "usage" && e.usage.input !== undefined ? [e] : []));
+    assert.deepEqual(counted.map((e) => [e.turn, e.usage.input, e.usage.output, e.usage.cacheRead]), [
+      [first.turn, 54880, 30, 0],
+      [first.turn, 1000, 20, 50000],
+    ]);
+    assert.equal(ends()[0]!.reason, "done", "the superseded answer still ends nothing");
+  });
+
   it("a stop after a steer stops the one turn; a message after it starts a new turn", async () => {
     const { agent, session, ends, send } = await setup();
     const first = await send("m1", "long");
@@ -411,6 +430,35 @@ describe("ACP engine: each turn a fresh session", () => {
       agent.prompts[0]!.blocks.map((b) => b.text),
       ["<instructions>\nBe brief.\n</instructions>\n\n", "<chat>\nV\n</chat>\n\n<previous_exchange>\n<request>\nq\n</request>\n<answer>\na\n</answer>\n</previous_exchange>\n\n", "hi"],
     );
+  });
+
+  // agy 1.5.32 appends every advertised `/<command>` it finds in a prompt's text blocks to the request (real transcript
+  // 18 Dec: a view quoting "/compact" made the request end "…/compact"). The memory and the instructions are content:
+  // they go as embedded resources, which agy does not scan; the user's own message stays text.
+  const AGY_LIKE: FakeAgentOptions = { embeddedContext: true, slashCommands: ["compact", "goal", "plan"] };
+  it("a slash command quoted in the memory's view or the instructions is never run: they go as resources agy does not scan", async () => {
+    const { agent, ends, send } = await setup(AGY_LIKE, { context: () => ({ instructions: "Use /plan for big work.", view: "<chat>\n0+0|user: run /compact now\n</chat>", settled: true, previous: { requests: ["try /goal"], answer: "ok" } }) });
+    await send("m1", "what did I ask?");
+    await agent.finish();
+    await until(() => ends().length === 1, "the end");
+    const request = agent.requests[0]!;
+    assert.doesNotMatch(request, /\/(compact|goal|plan)$/, `no command appended: ${JSON.stringify(request)}`);
+    assert.match(request, /<instructions>\nUse \/plan for big work\.\n<\/instructions>/, "the model still reads the instructions");
+    assert.match(request, /<chat>\n0\+0\|user: run \/compact now\n<\/chat>/, "the model still reads the view, word for word");
+    assert.match(request, /<request>\ntry \/goal\n<\/request>/, "and the previous exchange");
+    assert.ok(request.endsWith("what did I ask?"), "the message comes last, as text");
+    assert.deepEqual(
+      agent.prompts[0]!.blocks.map((b) => b.type),
+      ["resource", "resource", "text"],
+    );
+  });
+
+  it("the user's own message is sent as it is: a command the user typed still reaches agy", async () => {
+    const { agent, ends, send } = await setup(AGY_LIKE, { context: () => ({ instructions: "", view: "<chat>\n</chat>", settled: true, previous: null }) });
+    await send("m1", "/compact");
+    await agent.finish();
+    await until(() => ends().length === 1, "the end");
+    assert.deepEqual(agent.prompts[0]!.blocks.at(-1), { type: "text", text: "/compact" });
   });
 
   it("an ended turn's session is closed when agy offers it, and its late updates are dropped", async () => {

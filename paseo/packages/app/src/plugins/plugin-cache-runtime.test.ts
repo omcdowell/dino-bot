@@ -1,11 +1,8 @@
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createPluginCache, pluginCacheKey, type PluginCacheStorage } from "./plugin-cache";
-import {
-  createHostClientForwarder,
-  restoreCachedPlugins,
-  syncLiveCatalog,
-} from "./plugin-cache-runtime";
+import { createHostClientForwarder } from "./host-client-forwarder";
+import { restoreCachedPlugins, syncLiveCatalog } from "./plugin-cache-runtime";
 import { PluginRegistry } from "./registry";
 
 vi.mock("@react-native-async-storage/async-storage", () => ({
@@ -96,7 +93,7 @@ async function startApp(input: {
 }) {
   const registry = createRegistry();
   const cache = createPluginCache(input.storage);
-  const forwarder = createHostClientForwarder(() => null);
+  const forwarder = createHostClientForwarder({ getClient: () => null, subscribe: () => () => {} });
   await restoreCachedPlugins({
     serverId: "host-a",
     client: forwarder,
@@ -313,15 +310,5 @@ describe("plugin cache at start-up and on connect", () => {
         .getSnapshot()[0]
         ?.queryClient.getQueryData(["bots", "avatar", "flint", "hash-1", "json"]),
     ).toEqual({ dataUri: null, svg: "<svg/>" });
-  });
-
-  it("the host forwarder fails calls until the host has a client, then follows it", async () => {
-    let current: DaemonClient | null = null;
-    const forwarder = createHostClientForwarder(() => current);
-    await expect(forwarder.invokePluginRpc("bots", "bots.list", {})).rejects.toThrow(
-      "not connected",
-    );
-    current = fakeDaemon({ hashes: true, bundle: "x" }).client;
-    await expect(forwarder.invokePluginRpc("bots", "bots.list", {})).resolves.toBe("live");
   });
 });

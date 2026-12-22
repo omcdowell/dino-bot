@@ -219,12 +219,6 @@ export async function expectHostSettingsUrl(page: Page, serverId: string): Promi
   await expectAppRoute(page, buildSettingsHostSectionRoute(serverId, "connections"));
 }
 
-export async function verifyLegacyHostSettingsRedirect(page: Page): Promise<void> {
-  const serverId = getServerId();
-  await page.goto(`/h/${encodeURIComponent(serverId)}/settings`);
-  await expectHostSettingsUrl(page, serverId);
-}
-
 export async function openCompactSettingsHost(page: Page): Promise<void> {
   const serverId = getServerId();
   await openSettingsHost(page, serverId);
@@ -388,15 +382,17 @@ export async function expectLocalHostEntryFirst(page: Page, _serverId: string): 
   await expect(picker.getByText(TEST_HOST_LABEL, { exact: true })).toBeVisible();
 }
 
-export async function expectHostRejectedWithReAddGuidance(
+/**
+ * A rejected host this device keeps no password for asks for a new pairing (QR2, e0002abbcc);
+ * only a host saved with a password gets the remove-and-re-add guidance.
+ */
+export async function expectHostRejectedWithPairAgainGuidance(
   page: Page,
   reason: string,
 ): Promise<void> {
   const error = page.getByTestId("host-connection-error");
   await expect(error).toContainText(reason);
-  await expect(error).toContainText(
-    "Remove this host and add it again with the password this daemon asks for.",
-  );
+  await expect(error).toContainText("Pair again: on your computer, run");
 }
 
 export async function expectNoHostPasswordControls(page: Page): Promise<void> {

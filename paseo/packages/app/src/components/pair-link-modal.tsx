@@ -14,6 +14,7 @@ import { PairingTargetTracker } from "./pair-link-credentials";
 import { Button } from "@/components/ui/button";
 import { PAIR_LINK_PLACEHOLDER } from "@/constants/flavour";
 import type { EditingTextInputHandle } from "@/components/ui/text-input";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
@@ -101,6 +102,7 @@ function PairLinkModalContent({
   onCancel,
   onSaved,
 }: PairLinkModalProps) {
+  useOtaReloadHold("pairing", visible);
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const daemons = useHosts();

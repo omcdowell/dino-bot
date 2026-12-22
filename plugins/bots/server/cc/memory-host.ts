@@ -29,11 +29,14 @@ import {
 } from "pi-optchat/api";
 import { ccBotSkills, formatCcSkills, type CcSkill } from "./skills";
 import { readSettings as readBotsSettings } from "../settings";
-import { botRunner, parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
+import { SONNET_COMPACTOR } from "../../shared/compactor";
+import { botRunner, compactorChosen, parseRunner, resolveRunner, type CompactorRunner, type RunnerWhy } from "./compactor-runner";
+import { claudeFamily, isUnknownModel, ModelFallback } from "./claude-model";
 import { spawnPiRunner, type PiRunner } from "./pi-runner";
 import { anthropicPrice, priceOf, type CcRunUsage, type CcTokens } from "./usage";
 import { plainPrompt, sameText, typedText, type CcDelivery } from "./deliver";
-import { ledgerTokens, type EngineError, type EngineSession } from "../engine/contract";
+import { cutReceipt, isCut, TurnText, unmarked } from "./turn-text";
+import { ledgerTokens, type EngineError, type EngineSession, type EngineUsage } from "../engine/contract";
 import { contextText, standingInstructions, turnContext, type TurnContextSource } from "../engine/turn-context";
 
 /** A compaction the TUI's inbox mod runs with `$.model.complete`. */
@@ -45,7 +48,8 @@ export interface CcJob {
   system: string;
   prompt: Array<{ text: string; cache?: boolean }>;
 }
-export type CcJobResult = { text: string } | { error: string; status?: number; retryAfterMs?: number };
+/** model: what Claude Code says it ran on. */
+export type CcJobResult = { text: string; model?: string } | { error: string; status?: number; retryAfterMs?: number };
 
 export type CcImage = { data: string; mimeType?: string };
 
@@ -69,8 +73,12 @@ export type CcEvent =
   | { type: "session"; restarted: boolean }
   /** The TUI's figures so far (server/cc/usage.ts): context, Claude Code's cost, tokens, rate limits. */
   | { type: "usage"; usage: CcRunUsage }
-  /** A cost Claude Code does not count: a compaction's `$.model.complete` (`costUsd` null: no price known). */
-  | { type: "extra-usage"; tokens: CcTokens; costUsd: number | null; model: string | null }
+  /**
+   * A summary's cost: `costUsd` null when no price is known; `engine` what it ran on ("Claude Code", "pi", the own
+   * engine's label). `inRun`: Claude Code's own session cost has it already (its `$.model.complete`), so the chat's
+   * total does not add it again.
+   */
+  | { type: "extra-usage"; tokens: CcTokens; costUsd: number | null; model: string | null; engine: string; inRun?: boolean }
   /** An inbox item typed just as a turn of the TUI's own started: Claude Code put it into that turn, which answered it. */
   | { type: "merged"; id: string; text: string }
   /** An inbox item the TUI never took (typed and not seen, too often): it leaves the inbox. */
@@ -148,16 +156,40 @@ export interface OwnCompactor {
   /** The model it runs summaries on now (for the status and the usage log). */
   model(): string | undefined;
   run(system: string, prompt: string, signal: AbortSignal): Promise<{ text: string; tokens?: CcTokens; model?: string } | { error: string; status?: number; retryAfterMs?: number }>;
+  /**
+   * The engine's route for a Claude compactor (CR1: never pi): Antigravity's own Claude models on `agy -p`, or one
+   * Claude Code call on the Claude Agent SDK (server/cc/claude-complete.ts) for an engine with no Claude of its own.
+   * When it fails (or cannot run) the summary runs on `run` (the engine's summary model) and the chat is told once.
+   */
+  claude?: OwnClaude;
+}
+
+/** A Claude compactor model as the profile names it (`claude-sonnet-5-5`) and its thinking level. */
+export interface ClaudeCompactor {
+  model: string;
+  thinking: string;
+}
+
+export interface OwnClaude {
+  /** The model it runs, as the status and the usage show it (`claude-sonnet-5-5-medium`); undefined: it cannot. */
+  label(c: ClaudeCompactor): string | undefined;
+  run(
+    c: ClaudeCompactor,
+    system: string,
+    prompt: string,
+    signal: AbortSignal,
+  ): Promise<{ text: string; tokens?: CcTokens; model?: string; costUsd?: number | null; engine: string } | { error: string }>;
 }
 
 /**
  * The summariser of an engine that implements the contract's one-shot `complete` (caps.complete): what makes the
  * runner `"engine"` (shared/compactor-runner.ts) available to its bots. A new engine passes this as `ownCompactor`.
  */
-export function ownCompactorOf(label: string, model: () => string | undefined, complete: NonNullable<EngineSession["complete"]>): OwnCompactor {
+export function ownCompactorOf(label: string, model: () => string | undefined, complete: NonNullable<EngineSession["complete"]>, claude?: OwnClaude): OwnCompactor {
   return {
     label,
     model,
+    ...(claude ? { claude } : {}),
     run: async (system, prompt, signal) => {
       try {
         const r = await complete({ system, prompt, signal });
@@ -166,8 +198,11 @@ export function ownCompactorOf(label: string, model: () => string | undefined, c
         return { text: r.text, ...(tokens ? { tokens } : {}), ...(u?.model ? { model: u.model } : {}) };
       } catch (error) {
         if (signal.aborted) throw error;
-        const kind = (error as EngineError).kind;
-        return { error: (error as Error).message, ...(kind === "rate-limit" ? { status: 429 } : kind === "auth" ? { status: 401 } : {}) };
+        // The status and wait the engine was given; failing that, what its kind of failure means. The text is kept as it
+        // is: pi-optchat's classify reads the provider's own words in it (an account out of credits).
+        const { kind, status = kind === "rate-limit" ? 429 : kind === "auth" ? 401 : undefined, retryAt } = error as EngineError;
+        const wait = Date.parse(retryAt ?? "") - Date.now();
+        return { error: (error as Error).message, ...(status !== undefined ? { status } : {}), ...(wait > 0 ? { retryAfterMs: wait } : {}) };
       }
     },
   };
@@ -177,22 +212,22 @@ export const BUSY_TURN_MS = 30 * 60_000;
 const COMPACT_DUE_MS = 120_000;
 const JOB_LEASE_MS = 5 * 60_000;
 const PI_REST_MS = 5 * 60_000;
-const DEFAULT_COMPACTOR = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" }; // pi-optchat's
+const DEFAULT_COMPACTOR = SONNET_COMPACTOR;
 
 /**
- * The compactor model for `$.model.complete`: the family of the profile's when it is an Anthropic one (Claude Code's
- * alias, `claude-sonnet-5-5` -> `sonnet`, so an id this Claude Code does not know still runs), else `haiku`.
+ * The compactor model for `$.model.complete`: the profile's when it is an Anthropic one, exactly as named (an id this
+ * Claude Code does not know runs as its family's alias: claude-model.ts), else `haiku`.
  */
 export function compactorModel(dir: string): { model: string; effort?: string } {
   return inSessionModel(readProfileConfig(dir).compactor);
 }
 
-function readProfileConfig(dir: string): { compactor: { provider?: unknown; model?: unknown; thinking?: unknown } | undefined; runner: CompactorRunner | null } {
+function readProfileConfig(dir: string): { compactor: { provider?: unknown; model?: unknown; thinking?: unknown } | undefined; runner: CompactorRunner | null; chosen: boolean } {
   try {
     const raw = JSON.parse(readFileSync(join(dir, "config.json"), "utf8"));
-    return { compactor: raw?.compactor, runner: parseRunner(raw?.compactorRunner) };
+    return { compactor: raw?.compactor, runner: parseRunner(raw?.compactorRunner), chosen: compactorChosen(raw) };
   } catch {
-    return { compactor: { ...DEFAULT_COMPACTOR }, runner: null };
+    return { compactor: { ...DEFAULT_COMPACTOR }, runner: null, chosen: false };
   }
 }
 
@@ -200,8 +235,8 @@ function inSessionModel(c: { provider?: unknown; model?: unknown; thinking?: unk
   const anthropic = c?.provider === "anthropic" && typeof c.model === "string" && /^claude-/.test(c.model);
   const t = typeof c?.thinking === "string" ? c.thinking : "";
   const effort = t === "minimal" ? "low" : ["low", "medium", "high", "xhigh", "max"].includes(t) ? t : undefined;
-  const family = anthropic ? /(opus|sonnet|haiku)/.exec(c!.model as string)?.[1] : undefined;
-  return family ? { model: family, ...(effort ? { effort } : {}) } : { model: "haiku" };
+  const model = anthropic && claudeFamily(c!.model as string) ? (c!.model as string) : undefined;
+  return model ? { model, ...(effort ? { effort } : {}) } : { model: "haiku" };
 }
 
 export interface CompactorPlan {
@@ -213,13 +248,15 @@ export interface CompactorPlan {
   pi: { provider: string; model: string; thinking: string };
   /** What the in-session runner (and a pi fallback) sends: compactorModel(). */
   inSession: { model: string; effort?: string };
+  /** An engine with its own completion, on a Claude compactor (why "anthropic"): the model its Claude route runs. */
+  claude?: ClaudeCompactor;
 }
 
 /** Where the next summary runs and on what (compactor-runner.ts), from the profile's config.json and the host default. */
 export function compactorPlan(dir: string, host: CompactorRunner | null, ownEngine = false): CompactorPlan {
-  const { compactor, runner: bot } = readProfileConfig(dir);
+  const { compactor, runner: bot, chosen } = readProfileConfig(dir);
   const c = compactor && typeof compactor.provider === "string" && typeof compactor.model === "string" ? compactor : undefined;
-  const { runner, why } = resolveRunner({ bot, compactor: c ?? DEFAULT_COMPACTOR, host, ownEngine });
+  const { runner, why } = resolveRunner({ bot, compactor: c ?? DEFAULT_COMPACTOR, host, ownEngine, compactorChosen: chosen });
   return {
     runner,
     why,
@@ -228,6 +265,9 @@ export function compactorPlan(dir: string, host: CompactorRunner | null, ownEngi
       ? { provider: c.provider as string, model: c.model as string, thinking: typeof c.thinking === "string" ? c.thinking : "medium" }
       : { ...DEFAULT_COMPACTOR },
     inSession: inSessionModel(c ?? DEFAULT_COMPACTOR),
+    ...(ownEngine && why === "anthropic" && c
+      ? { claude: { model: c.model as string, thinking: typeof c.thinking === "string" ? c.thinking : "medium" } }
+      : {}),
   };
 }
 
@@ -237,7 +277,7 @@ export function compactorModelId(dir: string): string | undefined {
     const c = JSON.parse(readFileSync(join(dir, "config.json"), "utf8")).compactor;
     return c?.provider === "anthropic" && typeof c.model === "string" && /^claude-/.test(c.model) ? c.model : undefined;
   } catch {
-    return "claude-sonnet-5-5"; // pi-optchat's default, as compactorModel
+    return DEFAULT_COMPACTOR.model; // as compactorModel
   }
 }
 
@@ -257,7 +297,11 @@ export class MemoryHost {
    * next typed text would join it: it is cleared before the next typing.
    */
   readonly turn = { running: false, since: 0, compactDue: false, endedAt: 0, prompt: "", stopped: "" };
+  /** The profile's Claude compactor as Claude Code takes it: the exact version, or its alias when it is unknown. */
+  private readonly inSessionFallback = new ModelFallback();
   readonly jobs = new Map<string, { job: CcJob; takenAt: number; fallbackFrom?: CompactorRunner; done: (r: CcJobResult) => void }>();
+  /** What the bot wrote in the running turn, until the log has it (turn-text.ts). */
+  protected readonly written: TurnText;
   private readonly listeners = new Set<(e: CcEvent) => void>();
   private readonly scan: ReturnType<typeof setInterval>;
   private settings = readSettings({});
@@ -265,6 +309,10 @@ export class MemoryHost {
   private readonly pi: PiRunner;
   /** pi failed: summaries run in-session until then. */
   private piRestUntil = 0;
+  /** The engine's Claude route failed: summaries run on the engine's own model until then. */
+  private claudeRestUntil = 0;
+  /** The chat was told the Claude route failed; told again only after it has worked once. */
+  private claudeTold = false;
   private lastPlan: CompactorPlan | null = null;
   private warnedPlan = "";
 
@@ -280,6 +328,7 @@ export class MemoryHost {
     this.loadSettings();
     for (const e of this.memory.root) if (e.receipt) this.receipts.add(e.receipt);
     this.loadInbox();
+    this.written = new TurnText(dir);
     this.scan = setInterval(() => {
       if (!this.idle()) return;
       try {
@@ -296,6 +345,8 @@ export class MemoryHost {
     return () => this.listeners.delete(listener);
   }
   emit(e: CcEvent) {
+    if (!this.closed && e.type === "step") this.written.add(e.answer, e.partial === true);
+    if (!this.closed && e.type === "complete") this.written.end();
     for (const l of this.listeners) l(e);
   }
   /** The daemon log, and the bot's chat (a notification row, as pi-optchat's warnings). */
@@ -377,11 +428,8 @@ export class MemoryHost {
   private async attempt(plan: CompactorPlan, system: string, prompt: CcJob["prompt"], signal: AbortSignal): Promise<CcJobResult> {
     const own = this.opts.ownCompactor;
     const inSession = (fallbackFrom?: CompactorRunner) =>
-      own ? this.runOwn(own, system, prompt, signal, fallbackFrom) : this.runJob(
-        { id: randomUUID(), model: plan.inSession.model, ...(plan.inSession.effort ? { effort: plan.inSession.effort } : {}), maxTokens: 16_000, system, prompt },
-        signal,
-        fallbackFrom,
-      );
+      own ? this.runOwn(own, system, prompt, signal, fallbackFrom) : this.runInSession(plan.inSession, system, prompt, signal, fallbackFrom);
+    if (plan.runner === "engine" && plan.claude && own) return this.runClaude(own, plan.claude, system, prompt, signal);
     if (plan.runner !== "pi") return inSession();
     if (Date.now() < this.piRestUntil) return inSession("pi");
     const model = `${plan.pi.provider}/${plan.pi.model}`;
@@ -397,7 +445,8 @@ export class MemoryHost {
         this.countCompaction(
           { input_tokens: num(u.input), output_tokens: num(u.output), cache_read_input_tokens: num(u.cacheRead), cache_creation_input_tokens: num(u.cacheWrite) },
           typeof total === "number" && Number.isFinite(total) && total >= 0 ? total : null,
-          model,
+          r.model || model,
+          "pi",
         );
         return { text: r.text };
       }
@@ -415,12 +464,48 @@ export class MemoryHost {
     return inSession("pi");
   }
 
+  /**
+   * A Claude compactor on an engine with its own completion (CR1): the engine's Claude route. It failing, or the engine
+   * having none, runs the summary on the engine's own summary model; the chat hears it once (until the route works
+   * again), the daemon's compactor-runner.jsonl every time. The route rests as pi does after a failure.
+   */
+  private async runClaude(own: OwnCompactor, c: ClaudeCompactor, system: string, prompt: CcJob["prompt"], signal: AbortSignal): Promise<CcJobResult> {
+    if (Date.now() < this.claudeRestUntil) return this.runOwn(own, system, prompt, signal);
+    let error: string;
+    try {
+      const r = own.claude
+        ? await own.claude.run(c, system, prompt.map((b) => b.text).join("\n\n"), signal)
+        : { error: `${own.label} has no way to run ${c.model}` };
+      if ("text" in r) {
+        const model = r.model ?? own.claude?.label(c) ?? c.model;
+        const costUsd = typeof r.costUsd === "number" && Number.isFinite(r.costUsd) && r.costUsd >= 0 ? r.costUsd : null;
+        if (r.tokens) this.emit({ type: "extra-usage", tokens: r.tokens, costUsd, model, engine: r.engine });
+        this.logUsage({ runner: "engine", model, usage: r.tokens ?? null, costUsd });
+        this.claudeTold = false;
+        return { text: r.text };
+      }
+      error = r.error;
+    } catch (e) {
+      if (signal.aborted) throw e;
+      error = String((e as Error)?.message ?? e);
+    }
+    const rest = this.opts.piRestMs ?? PI_REST_MS;
+    this.claudeRestUntil = Date.now() + rest;
+    this.appendLog("compactor-runner.jsonl", { t: new Date().toISOString(), runner: "claude", model: c.model, fallback: "engine", restMs: rest, error: error.slice(0, 2000) });
+    const where = `${own.label}${own.model() ? ` (${own.model()})` : ""}`;
+    if (!this.claudeTold) {
+      this.claudeTold = true;
+      this.warn(`cc ${this.bot}: summaries on ${c.model} could not run (${error.slice(0, 300)}); they run on ${where} until it can`);
+    }
+    return this.runOwn(own, system, prompt, signal);
+  }
+
   /** A summary on the engine's own completion; its tokens count in the chat's usage (no price: the owner's plan). */
   private async runOwn(own: OwnCompactor, system: string, prompt: CcJob["prompt"], signal: AbortSignal, fallbackFrom?: CompactorRunner): Promise<CcJobResult> {
     const r = await own.run(system, prompt.map((b) => b.text).join("\n\n"), signal);
     if ("text" in r) {
       const model = r.model ?? own.model() ?? null;
-      if (r.tokens) this.emit({ type: "extra-usage", tokens: r.tokens, costUsd: null, model });
+      if (r.tokens) this.emit({ type: "extra-usage", tokens: r.tokens, costUsd: null, model, engine: own.label });
       this.logUsage({ runner: "engine", model, usage: r.tokens ?? null, costUsd: null, ...(fallbackFrom ? { fallbackFrom } : {}) });
     }
     return r;
@@ -446,7 +531,12 @@ export class MemoryHost {
     let extra = "";
     for (let attempt = 0; attempt < 5; attempt++) {
       const r = await this.attempt(plan, system, [...view, { text: task(input) + extra }], signal);
-      if ("error" in r) throw new CompactorError(`Compactor (${this.opts.ownCompactor?.label ?? "Claude Code"}): ${r.error}`, r.status, r.retryAfterMs);
+      if ("error" in r) {
+        // Whatever ran first, the last to fail is the engine's own summary model, or the bot's own session.
+        const own = this.opts.ownCompactor;
+        const model = own ? own.model() : plan.inSession.model;
+        throw new CompactorError(`Compactor (${own?.label ?? "Claude Code"}): ${r.error}`, r.status, r.retryAfterMs, model);
+      }
       const line = r.text.trim().replace(/^\d+\+\d+\|\s*/, "");
       if (!line) throw new Error("Compactor returned no text.");
       tries.push(line);
@@ -456,6 +546,17 @@ export class MemoryHost {
       extra = `\n\nYour line was:\n${line}\nToo long: it is ${bytes(line)} bytes, over the ${NODE}-byte limit. Write the whole line again for the same <input>, cutting just enough of the least valuable items to fit before this cut:\n${cut}| ← LIMIT`;
     }
     return tries.reduce((a, b) => (bytes(a) <= bytes(b) ? a : b));
+  }
+
+  /** One summary in the bot's own Claude Code session, on the model named; on its alias when Claude Code does not know it. */
+  private async runInSession(c: CompactorPlan["inSession"], system: string, prompt: CcJob["prompt"], signal: AbortSignal, fallbackFrom?: CompactorRunner): Promise<CcJobResult> {
+    const run = (model: string) =>
+      this.runJob({ id: randomUUID(), model, ...(c.effort ? { effort: c.effort } : {}), maxTokens: 16_000, system, prompt }, signal, fallbackFrom);
+    let r = await run(this.inSessionFallback.model(c.model));
+    const alias = "error" in r && isUnknownModel(r.error) ? this.inSessionFallback.refused(c.model) : null;
+    if (alias) r = await run(alias);
+    if ("text" in r && r.model) this.inSessionFallback.ran(c.model, r.model);
+    return r;
   }
 
   private runJob(job: CcJob, signal: AbortSignal, fallbackFrom?: CompactorRunner): Promise<CcJobResult> {
@@ -504,14 +605,18 @@ export class MemoryHost {
   }
 
   /**
-   * A compaction's cost for the chat's total (server/cc/usage.ts): Claude Code leaves `$.model.complete` out of its
-   * own cost, so it is added on top, priced from pi's catalog unless the runner gave its price (`costUsd`, e.g. a pi
-   * runner's `usage.cost.total`). `family` is Claude Code's alias the job ran on.
+   * A compaction's cost for the chat's figures (server/cc/usage.ts), priced from pi's catalog unless the runner gave its
+   * price (`costUsd`, e.g. a pi runner's `usage.cost.total`). `ran` is the model it ran on, or Claude Code's alias when
+   * that is all it said (priced as the profile's model). `inRun`: Claude Code counted it in the session's cost itself.
    */
-  countCompaction(tokens: CcTokens, costUsd: number | null, family: string | null): { costUsd: number | null; pricedAs: string | null } {
-    const priced = costUsd === null ? anthropicPrice(compactorModelId(this.dir), family ?? compactorModel(this.dir).model, this.opts.env ?? process.env) : null;
+  countCompaction(tokens: CcTokens, costUsd: number | null, ran: string | null, engine = "Claude Code", inRun = false): { costUsd: number | null; pricedAs: string | null } {
+    const id = ran && /^claude-/.test(ran) ? ran : undefined;
+    const family = claudeFamily(ran ?? compactorModel(this.dir).model) ?? undefined;
+    const named = compactorModelId(this.dir);
+    // A dated id (`claude-haiku-4-5-20251001`) is priced as the profile's name for it.
+    const priced = costUsd === null ? anthropicPrice(id && !(named && id.startsWith(`${named}-`)) ? id : named, family, this.opts.env ?? process.env) : null;
     const cost = costUsd ?? (priced ? priceOf(tokens, priced.price) : null);
-    this.emit({ type: "extra-usage", tokens, costUsd: cost, model: priced?.id ?? family });
+    this.emit({ type: "extra-usage", tokens, costUsd: cost, model: id ?? priced?.id ?? ran, engine, ...(inRun ? { inRun } : {}) });
     return { costUsd: cost, pricedAs: priced?.id ?? null };
   }
 
@@ -532,7 +637,8 @@ export class MemoryHost {
 
   /**
    * A new TUI: the messages whose turn died with the old one go into memory as unanswered (pi-optchat's
-   * Inbox.recover), so the bot sees them and they are not answered twice; one typed and not seen goes again.
+   * Inbox.recover), so the bot sees them and they are not answered twice; one typed and not seen goes again. What the
+   * bot had written in that turn follows them: the chat showed it, and no transcript has the text it was cut off at.
    */
   recoverInbox() {
     for (const i of this.items) {
@@ -546,6 +652,22 @@ export class MemoryHost {
     }
     this.items = this.items.filter((i) => i.state !== "submitted");
     this.saveInbox();
+    for (const text of this.written.take()) this.memory.append("talk", text, undefined, cutReceipt(randomUUID()));
+  }
+  /**
+   * The end of the log that cut-off turns left (recoverInbox): the inbox messages nothing answered (other notices may
+   * stand between), and what the bot had written.
+   */
+  private cutOff() {
+    const messages: { text: string; receipt: string }[] = [];
+    const texts: string[] = [];
+    for (let i = this.memory.root.length - 1; i >= 0; i--) {
+      const { kind, text, receipt } = this.memory.root[i]!;
+      if (isCut(this.memory.root[i])) texts.unshift(unmarked(text));
+      else if (kind === "talk" || kind === "tool") break;
+      else if (kind === "user" && receipt) messages.unshift({ text, receipt });
+    }
+    return { messages, texts };
   }
   saveInbox() {
     const tmp = `${this.inboxFile}.${process.pid}.tmp`;
@@ -622,7 +744,12 @@ export class MemoryHost {
     return {
       runner: plan.runner,
       why: plan.why,
-      model: plan.runner === "pi" ? `${plan.pi.provider}/${plan.pi.model}` : (this.opts.ownCompactor?.model() ?? plan.inSession.model),
+      model:
+        plan.runner === "pi"
+          ? `${plan.pi.provider}/${plan.pi.model}`
+          : ((plan.claude && Date.now() >= this.claudeRestUntil ? this.opts.ownCompactor?.claude?.label(plan.claude) : undefined) ??
+            this.opts.ownCompactor?.model() ??
+            this.inSessionFallback.shown(plan.inSession.model)),
       ...(this.piRestUntil > Date.now() ? { piRestingUntil: new Date(this.piRestUntil).toISOString() } : {}),
     };
   }
@@ -659,6 +786,9 @@ export class MemoryHost {
       const at = result >= 0 ? result : messages.findIndex((m) => m.kind === "tool" && m.call === i.after);
       if (at >= 0) messages.splice(at + 1, 0, { kind: "user", text: i.text, receipt: i.id, ...(i.takenAt ? { date: i.takenAt } : {}) });
     }
+    this.written.clear();
+    const cut = this.cutOff();
+    const unanswered = cut.messages;
     for (let k = 0; k < messages.length; k++) {
       let m = messages[k]!;
       // A user message that is an inbox item carries its id as the receipt, then leaves the journal.
@@ -671,6 +801,25 @@ export class MemoryHost {
           ? (this.items.find((i) => i.state === "submitted" && sameText(m.text, i.text)) ??
             this.items.find((i) => (i.state === "delivering" || retypable(i)) && sameText(m.text, i.text)))
           : undefined;
+      // Its turn was cut off and recoverInbox logged it: a resumed session's transcript still has it, memory only once.
+      const recovered = m.kind === "user" && !item ? unanswered.findIndex((e) => e.receipt === m.receipt || sameText(m.text, e.text)) : -1;
+      if (recovered >= 0) {
+        this.deliveryLog({ ev: "logged-before", id: unanswered.splice(recovered, 1)[0]!.receipt });
+        if (digest && k === messages.length - 1) this.turns.flush();
+        continue;
+      }
+      // Likewise what the bot had written in it, up to the next message (from there on the same words are new ones):
+      // of a text the transcript has more of than the chat had shown, the rest.
+      if (m.kind === "user") cut.texts = [];
+      const had = m.kind === "talk" ? cut.texts.findIndex((t) => m.text.startsWith(t) || t.startsWith(m.text)) : -1;
+      if (had >= 0) {
+        const rest = m.text.slice(cut.texts.splice(had, 1)[0]!.length).trim();
+        if (rest) messages[k] = m = { ...m, text: rest };
+        else {
+          if (digest && k === messages.length - 1) this.turns.flush();
+          continue;
+        }
+      }
       if (item && item.state !== "submitted") {
         unacked(item);
         this.deliveryLog({ ev: "logged-unacked", id: item.id, typed: item.typed });
@@ -731,6 +880,8 @@ export class MemoryHost {
       bytes: this.memory.size,
       total: this.memory.root.length,
       previous: ctx.previous,
+      // The log ends with a text a turn was cut off at: a resumed session does not have it.
+      cutOff: isCut(this.memory.root.at(-1)),
       context: contextText(ctx),
       // For a view mod loaded before the turn context (a TUI that outlived the daemon's update).
       previousExchange: this.settings.previousExchange,
@@ -754,13 +905,13 @@ export class MemoryHost {
   jobAnswer(body: any): boolean {
     const r: CcJobResult =
       typeof body.text === "string"
-        ? { text: body.text }
+        ? { text: body.text, ...(typeof body.model === "string" ? { model: body.model } : {}) }
         : { error: String(body.error ?? "no reply"), ...(typeof body.status === "number" ? { status: body.status } : {}), ...(typeof body.retryAfterMs === "number" ? { retryAfterMs: body.retryAfterMs } : {}) };
     // What each compaction cost, as Claude Code reported it (plan usage; cache reads show the shared prefix).
     if (body.usage && typeof body.usage === "object") {
       const from = this.jobs.get(String(body.id ?? ""))?.fallbackFrom;
       const given = typeof body.costUsd === "number" && Number.isFinite(body.costUsd) && body.costUsd >= 0 ? (body.costUsd as number) : null;
-      const priced = this.countCompaction(body.usage, given, typeof body.model === "string" ? body.model : null);
+      const priced = this.countCompaction(body.usage, given, typeof body.model === "string" ? body.model : null, "Claude Code", given === null);
       this.logUsage({ runner: "in-session", model: body.model ?? null, usage: body.usage, ...priced, ...(from ? { fallbackFrom: from } : {}) });
     }
     return this.finishJob(String(body.id ?? ""), r);
@@ -798,16 +949,16 @@ export class MemoryHost {
 
   /** A message was queued: the engine side may deliver it now. */
   protected wake() {}
-  /** Closing: the engine side stops first. */
-  protected stopping() {}
+  /** Closing: the engine side stops first. A promise: its process is gone when it resolves, and close waits for it. */
+  protected stopping(): void | Promise<void> {}
 
   async close() {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this.scan);
-    this.stopping();
+    const stopped = this.stopping();
     for (const j of [...this.jobs.values()]) j.done({ error: "engine closed", status: 503 });
-    await this.turns.close().catch(() => {});
+    await Promise.all([Promise.resolve(stopped).catch(() => {}), this.turns.close().catch(() => {})]);
   }
 }
 
@@ -853,4 +1004,21 @@ function digestWrite(log: Turns, messages: AppendEntry[], k: number, receipt?: s
 /** True when a profile already has a log (for "has history" checks without opening it). */
 export function hasMemory(dir: string) {
   return existsSync(join(dir, "main")) && readdirSync(join(dir, "main")).some((f) => f.endsWith(".jsonl"));
+}
+
+/** A summary's usage (MemoryHost's `extra-usage`) as an engine reports it: the provider adds it to the chat's ledger. */
+export function compactionUsage(e: Extract<CcEvent, { type: "extra-usage" }>): EngineUsage {
+  const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 ? x : 0);
+  return {
+    kind: "compaction",
+    input: n(e.tokens.input_tokens),
+    output: n(e.tokens.output_tokens),
+    cacheRead: n(e.tokens.cache_read_input_tokens),
+    cacheWrite: n(e.tokens.cache_creation_input_tokens),
+    costUsd: e.costUsd,
+    model: e.model,
+    engine: e.engine,
+    ...(e.inRun ? { inRun: true } : {}),
+    raw: e.tokens,
+  };
 }

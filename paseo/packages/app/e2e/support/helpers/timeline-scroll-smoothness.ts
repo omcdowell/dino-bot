@@ -3,6 +3,7 @@ import { createServer } from "node:http";
 import { expect, type Page, type TestInfo } from "@playwright/test";
 import { seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
 import { openAgentTimeline, expectTimelinePromptVisible } from "./timeline-pagination";
+import { observeDaemonMessages } from "./plain-json-socket";
 
 export const scrollCadences = [
   { name: "slow", delta: 160, intervalMs: 50, steps: 1000 },
@@ -111,20 +112,22 @@ export async function withVariedTimeline(
   }
 }
 
-export function observeTimelinePages(page: Page, agentId: string): TimelinePage[] {
+export async function observeTimelinePages(page: Page, agentId: string): Promise<TimelinePage[]> {
   const pages: TimelinePage[] = [];
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      const envelope = JSON.parse(String(payload));
-      const message = envelope.message;
-      if (message?.type !== "fetch_agent_timeline_response" || message.payload.agentId !== agentId)
-        return;
-      pages.push({
-        direction: message.payload.direction,
-        count: message.payload.entries.length,
-        hasOlder: message.payload.hasOlder,
-        at: Date.now(),
-      });
+  await observeDaemonMessages(page, (message) => {
+    if (message.type !== "fetch_agent_timeline_response") return;
+    const payload = message.payload as {
+      agentId: string;
+      direction: TimelinePage["direction"];
+      entries: unknown[];
+      hasOlder: TimelinePage["hasOlder"];
+    };
+    if (payload.agentId !== agentId) return;
+    pages.push({
+      direction: payload.direction,
+      count: payload.entries.length,
+      hasOlder: payload.hasOlder,
+      at: Date.now(),
     });
   });
   return pages;

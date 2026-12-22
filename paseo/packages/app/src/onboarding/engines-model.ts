@@ -73,6 +73,15 @@ export function isEnginesUnsupportedError(error: unknown): boolean {
   return /Unknown RPC method: engines\./i.test(message);
 }
 
+/**
+ * The host runs no bots plugin at all (a plain Paseo host): the daemon answers every bots RPC with
+ * "Plugin is not available: bots". That host has no DinoBot, the same as `available: false`.
+ */
+export function isBotsPluginMissingError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? "");
+  return /Plugin is not available: bots\b/i.test(message);
+}
+
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
 /** "Ready · 3 sign-ins · default" / "Needs sign-in · default" / "No sign-ins yet · default". */
@@ -87,7 +96,8 @@ export function piSummary(card: PiCard): { ok: boolean; text: string } {
 
 /** What a pi sign-in row shows on the right: the key hint, "signed in", or "needs sign-in". */
 export function piSignInStatus(row: PiSignIn): { ok: boolean; text: string; isKey: boolean } {
-  if (!row.ready) return { ok: false, text: row.kind ? "sign in again" : "needs sign-in", isKey: false };
+  if (!row.ready)
+    return { ok: false, text: row.kind ? "sign in again" : "needs sign-in", isKey: false };
   if (row.kind === "key") return { ok: true, text: row.keyHint ?? "key saved", isKey: true };
   return { ok: true, text: "signed in", isKey: false };
 }

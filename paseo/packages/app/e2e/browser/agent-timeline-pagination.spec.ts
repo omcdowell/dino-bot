@@ -235,10 +235,12 @@ test.describe("Agent timeline pagination", () => {
       await reloadAgentTimelineFromPersistedReplica(page, agent);
       await hydration.waitForDelayedResponse();
       const livePrompt = await sendLiveTurnBeforeHydration(agent);
-      await expectTimelinePromptVisible(page, livePrompt);
+      // Painted from the device cache, the timeline has no authoritative baseline yet: live rows
+      // are held, not drawn over it, until the bootstrap page lands (ca655bdc93,
+      // holdWithoutBaseline in session-stream-reducers.ts).
+      await expectTimelinePromptNotMounted(page, livePrompt);
 
       hydration.release();
-      await hydration.waitForDelayedCatchUp();
       await expectTimelinePromptVisible(page, livePrompt);
       hydration.releaseCatchUp();
       await scrollTimelineUntilOlderHistoryIsReachable(page, agent.oldestPrompt);

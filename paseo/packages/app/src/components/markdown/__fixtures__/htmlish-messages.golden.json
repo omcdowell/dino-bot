@@ -1,0 +1,327 @@
+[
+  [
+    {
+      "kind": "markdown",
+      "text": "Done. The build passes."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "I'll look at `src/server/session.ts` first."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "## Summary\n\nThe failing test reads a stale cache entry.\n\n- Cleared the entry on write\n- Added a regression test"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Here is the fix:\n\n```ts\nexport function add(a: number, b: number) {\n  return a + b;\n}\n```"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "1. Install the deps\n2. Run `npm test`\n3. Commit\n\n> Note: run it from the repo root."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "| Metric | Before | After |\n| --- | --- | --- |\n| p50 | 12 ms | 3 ms |\n| p99 | 80 ms | 9 ms |"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "See [the docs](https://example.com/docs) and [the guide][guide].\n\n[guide]: https://example.com/guide"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Tom & Jerry &amp; friends &lt;not a tag&gt; &#169; 2026"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Windows line endings\r\nsecond line\r\n\r\nthird paragraph"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Trailing spaces  \nhard break above.\n\n\n\nMany blank lines above."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "**bold** *italic* ~~struck~~ `code` and a footnote-ish [^1]"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Arrow -> and fat arrow => and a > quote marker mid-line."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "- [ ] todo one\n- [x] todo two\n  - nested item\n    - deeper"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "```diff\n-const a = 1;\n+const a = 2;\n```"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "````md\n```js\nconsole.log(1)\n```\n````"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Inline ``code with ` backtick`` and `a > b` comparison."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Emoji 🚀 and accents é à ü and CJK 中文."
+    }
+  ],
+  [],
+  [
+    {
+      "kind": "markdown",
+      "text": "   "
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "\n\nLeading blank lines"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "A very long line word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word word "
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Path: /work/repo/src/index.ts:42:7"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "JSON:\n\n```json\n{\n  \"a\": 1,\n  \"b\": [true, null]\n}\n```"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "* star list\n+ plus list\n- dash list"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Setext heading\n===\n\nAnother\n---"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "    indented code block\n    second line"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Text with a backslash \\* not emphasis \\_ either."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "~~~\ntilde fence\n~~~"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Unclosed fence\n\n```py\nprint('streaming')"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Mixed: `inline` then\n\n```sh\necho done && exit 0\n```\n\nAfter the fence."
+    }
+  ],
+  [
+    {
+      "kind": "details",
+      "summary": "More",
+      "body": "Hidden body with `code`."
+    }
+  ],
+  [
+    {
+      "kind": "inlineImage",
+      "alt": "Shot",
+      "src": "https://example.com/shot.png",
+      "width": 320,
+      "height": 200
+    },
+    {
+      "kind": "markdown",
+      "text": "\n\nCaption below"
+    }
+  ],
+  [
+    {
+      "kind": "inlineImage",
+      "alt": "Badge",
+      "src": "https://example.com/badge.svg",
+      "href": "https://example.com",
+      "flowsWithText": true
+    },
+    {
+      "kind": "markdown",
+      "text": " Build status"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Before\nafter a break"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Visible text"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Compare a < b and b > c in prose."
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Generic `Array<string>` in inline code and ```ts\nconst m = new Map<string, number>();\n```"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "**bold** *italic* ~~gone~~ **strong**"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "small print and <kbd>Ctrl</kbd>+<kbd>C</kbd>"
+    }
+  ],
+  [
+    {
+      "kind": "details",
+      "summary": "Outer",
+      "body": "",
+      "bodyParts": [
+        {
+          "kind": "details",
+          "summary": "Inner",
+          "body": "Deep"
+        }
+      ]
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Unclosed <div> tag in a sentence"
+    }
+  ],
+  [
+    {
+      "kind": "inlineImage",
+      "alt": "Logo",
+      "src": "https://example.com/logo.png"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Email <someone@example.com> and URL <https: example.com>"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "<script>alert(1)</script> should stay text"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "1 <= 2 and 3 >= 2, x"
+    }
+  ],
+  [
+    {
+      "kind": "inlineImage",
+      "alt": "Pic",
+      "src": "https://example.com/a.png"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Line one\n<hr>\nLine two"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "Text *emph* with `<code>` inside backticks"
+    }
+  ],
+  [
+    {
+      "kind": "details",
+      "summary": "No body",
+      "body": ""
+    },
+    {
+      "kind": "markdown",
+      "text": "\n\nAfter details"
+    }
+  ],
+  [
+    {
+      "kind": "markdown",
+      "text": "<img alt=\"Unsafe\" src=\"javascript:alert(1)\">"
+    }
+  ]
+]

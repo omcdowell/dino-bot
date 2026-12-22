@@ -1,5 +1,5 @@
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createPluginCache, pluginCacheKey, type PluginCacheStorage } from "./plugin-cache";
 
 function memoryStorage() {
@@ -264,5 +264,108 @@ describe("plugin cache", () => {
     });
     await cache.track("host-a", [plugin]);
     expect([...items.keys()].some((key) => key.includes(":queries:"))).toBe(false);
+  });
+});
+
+describe("plugin cache write timing (offline-save)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function storedChat(storage: PluginCacheStorage, key: string[]) {
+    const host = await createPluginCache(storage).load("host-a");
+    return host?.plugins[0]?.queries?.queries.find(
+      (query) => JSON.stringify(query.queryKey) === JSON.stringify(key),
+    )?.state.data;
+  }
+
+  it("writes a newly opened chat on the next tick, not after the 2 s debounce", async () => {
+    const { storage } = memoryStorage();
+    const cache = createPluginCache(storage, { debounceMs: 2_000 });
+    await cache.saveCatalog("host-a", [bots]);
+    const plugin = trackedPlugin("bots");
+    await cache.track("host-a", [plugin]);
+    plugin.queryClient
+      .getQueryCache()
+      .build(plugin.queryClient, { queryKey: ["bots", "chat", "flint"], meta: { persist: true } });
+    plugin.queryClient.setQueryData(["bots", "chat", "flint"], { messages: ["hello"] });
+    await vi.advanceTimersByTimeAsync(5);
+    expect(await storedChat(storage, ["bots", "chat", "flint"])).toEqual({ messages: ["hello"] });
+  });
+
+  it("batches later updates to a saved chat", async () => {
+    const { storage } = memoryStorage();
+    const cache = createPluginCache(storage, { debounceMs: 2_000 });
+    await cache.saveCatalog("host-a", [bots]);
+    const plugin = trackedPlugin("bots");
+    const key = ["bots", "chat", "flint"];
+    plugin.queryClient
+      .getQueryCache()
+      .build(plugin.queryClient, { queryKey: key, meta: { persist: true } });
+    plugin.queryClient.setQueryData(key, { messages: ["m0"] });
+    await cache.track("host-a", [plugin]);
+    for (let token = 1; token <= 30; token += 1) {
+      plugin.queryClient.setQueryData(key, { messages: [`m${token}`] });
+      await vi.advanceTimersByTimeAsync(50);
+    }
+    // 1.5 s of updates: still the copy written when tracking began.
+    expect(await storedChat(storage, key)).toEqual({ messages: ["m0"] });
+    await vi.advanceTimersByTimeAsync(600);
+    expect(await storedChat(storage, key)).toEqual({ messages: ["m30"] });
+  });
+
+  it("a chat restored from the device is batched, not rewritten at once", async () => {
+    const { storage, items } = memoryStorage();
+    const first = createPluginCache(storage, { debounceMs: 2_000 });
+    await first.saveCatalog("host-a", [bots]);
+    const before = trackedPlugin("bots");
+    const key = ["bots", "chat", "flint"];
+    before.queryClient
+      .getQueryCache()
+      .build(before.queryClient, { queryKey: key, meta: { persist: true } });
+    before.queryClient.setQueryData(key, { messages: ["old"] });
+    await first.track("host-a", [before]);
+
+    const cache = createPluginCache(storage, { debounceMs: 2_000 });
+    await cache.load("host-a");
+    const plugin = trackedPlugin("bots");
+    plugin.queryClient
+      .getQueryCache()
+      .build(plugin.queryClient, { queryKey: key, meta: { persist: true } });
+    plugin.queryClient.setQueryData(key, { messages: ["old"] });
+    await cache.track("host-a", [plugin]);
+    const setItem = vi.spyOn(storage, "setItem");
+    plugin.queryClient.setQueryData(key, { messages: ["new"] });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(setItem).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect([...items.keys()].some((k) => k.includes(":queries:"))).toBe(true);
+  });
+});
+
+describe("plugin cache flush at page hide (offline-save gap 3)", () => {
+  it("writes a batched change to a saved query before flush returns", async () => {
+    vi.useFakeTimers();
+    const { storage } = memoryStorage();
+    const cache = createPluginCache(storage, { debounceMs: 2_000 });
+    await cache.saveCatalog("host-a", [bots]);
+    const plugin = trackedPlugin("bots");
+    // Every group's threads share one query, already saved: a newly opened group is an update.
+    const key = ["rooms", "thread-cache"];
+    plugin.queryClient
+      .getQueryCache()
+      .build(plugin.queryClient, { queryKey: key, meta: { persist: true } });
+    plugin.queryClient.setQueryData(key, { groups: ["home"] });
+    await cache.track("host-a", [plugin]);
+    plugin.queryClient.setQueryData(key, { groups: ["home", "alarm-clock"] });
+    const setItem = vi.spyOn(storage, "setItem");
+    void cache.flush();
+    expect(setItem).toHaveBeenCalledTimes(1);
+    expect(setItem.mock.calls[0]?.[1]).toContain("alarm-clock");
+    vi.useRealTimers();
   });
 });

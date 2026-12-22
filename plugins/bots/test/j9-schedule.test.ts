@@ -59,6 +59,7 @@ test("J9: a scheduled job runs and sends exactly one notification", async () => 
   await second.tick();
   await second.tick();
   await second.idle();
+  second.stop(); // as the daemon does on dispose: gives up the owner lock for the next test's scheduler
   const got = dms();
   assert.equal(got.length, 1, JSON.stringify(got));
   assert.deepEqual(got[0].slice(0, 2), ["owner", "--from"]);

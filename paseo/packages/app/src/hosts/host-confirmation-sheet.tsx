@@ -6,11 +6,13 @@ import { AdaptiveModalSheet, type SheetHeader } from "@/components/adaptive-moda
 import { Button } from "@/components/ui/button";
 import { settingsStyles } from "@/styles/settings";
 import { useHostConfirmation } from "@/runtime/host-runtime";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 /** Shows the host confirmation the host runtime is waiting on. Mount once at the app root. */
 export function HostConfirmationSheet() {
   const { t } = useTranslation();
   const { pending, answer } = useHostConfirmation();
+  useOtaReloadHold("pairing", Boolean(pending));
 
   const cancel = useCallback(() => answer(false), [answer]);
   const connect = useCallback(() => answer(true), [answer]);

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { createCli } from "./cli";
 import { createCliParseArgv } from "./run";
 
@@ -34,11 +34,15 @@ async function runCliWithClosedStdout(
   return { code, stderr };
 }
 
+// The first build imports every command module (vitest transforms each on its first import), which
+// can outlast a test's timeout on a loaded machine.
+beforeAll(async () => {
+  await createCli();
+}, 120_000);
+
 describe("runCli", () => {
   it("lets plugin update own --version while preserving global output options", async () => {
-    const cli = createCli()
-      .exitOverride()
-      .configureOutput({ writeOut: () => {} });
+    const cli = (await createCli()).exitOverride().configureOutput({ writeOut: () => {} });
     const update = cli.commands
       .find((command) => command.name() === "plugin")!
       .commands.find((command) => command.name() === "update")!;
@@ -51,7 +55,10 @@ describe("runCli", () => {
       { from: "user" },
     );
     expect(received).toMatchObject({ version: "1.2.0" });
-    expect(update.optsWithGlobals()).toMatchObject({ format: "json", color: false });
+    expect(update.optsWithGlobals()).toMatchObject({
+      format: "json",
+      color: false,
+    });
   });
 
   it("defaults an empty CLI invocation to onboard", () => {

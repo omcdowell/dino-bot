@@ -12,7 +12,7 @@
 // Coordinates are normalised to fractions of the screen so points and pixels never mix.
 // What Vision draws a line box over after a text is not always that text: an icon right after it
 // (a message time's tick) is read as a symbol or taken into the box. The drawn end is cut back to
-// the text's own characters and to the next element on the row (drawnEnd, nextOnRow).
+// the text's own characters and to the next element on the row (ownText, nextOnRow).
 // `allow` entries ({ kind?, id?, text?, reason }) waive a finding: id and text are regex sources.
 // One line by design: a text whose testID ends in `-one-line` (ONE_LINE_ID) is declared
 // numberOfLines={1} with a tail ellipsis, so its ellipsis is not reported as `truncated` (it goes in
@@ -93,9 +93,8 @@ export function checkText({ hierarchy, ocr, allow }) {
 
   for (const line of ocr?.lines ?? []) {
     if (line.confidence < 0.5) continue;
-    // A status dot after the text (unread, online) is read into the same line: "mocku... •".
-    const raw = line.text.trim().replace(/\s+[•·●]$/u, "");
-    const t = norm(raw);
+    const read = line.text.trim();
+    const t = norm(read);
     if (t.length < 4) continue;
     const lb = { x1: line.box.x, y1: line.box.y, x2: line.box.x + line.box.w, y2: line.box.y + line.box.h };
     const cy = (lb.y1 + lb.y2) / 2;
@@ -107,7 +106,9 @@ export function checkText({ hierarchy, ocr, allow }) {
     if (!n) continue;
     // A box that runs on into the next element on the row took in that element's icon: its far
     // edge says nothing about this text (the frame checks above still apply).
-    const end = lb.x2 > nextOnRow(frames, n.box, cy) + EDGE ? n.box.x2 : drawnEnd(raw, n.text, lb);
+    // What the element drew: the line without symbols read in from beside it (ownText).
+    const { text: raw, glyphs } = ownText(read, n.text);
+    const end = lb.x2 > nextOnRow(frames, n.box, cy) + EDGE ? n.box.x2 : lb.x1 + (lb.x2 - lb.x1) * (glyphs / read.length);
     if (end > n.box.x2 + WIDER) add("wider", n, `drawn text ${fmt(lb)} outside its frame ${fmt(n.box)}`);
     const full = norm(n.text);
     const ellipsis = /(…|\.\.\.)$/.test(raw);
@@ -133,20 +134,31 @@ export function checkText({ hierarchy, ocr, allow }) {
 }
 
 /**
- * Where the element's own text ends in an OCR line. Vision reads an icon drawn just after the text
- * (a message time's delivery tick) as a symbol ("01:09 ~") and stretches the line box over it. When
- * the line ends in symbols the element's text does not have, the box is cut back in proportion to
- * the characters that are the element's (Vision's boxes are close to monospaced for short lines).
- * Letters and digits are never cut: text that really runs past its frame still counts.
+ * The part of an OCR line that the element itself drew. Vision reads an icon drawn just after the
+ * text into the same line as a symbol: a message time's delivery tick ("01:09 ~"), an unread dot
+ * ("mocku... •"), a row's chevron ("long name f... >"). Trailing symbols the element's own text
+ * does not have there are cut off; an ellipsis right after the text is kept (the element drew
+ * it). Letters and digits are never cut: text that really runs on still counts. `glyphs` is how
+ * much of the line is the element's, for cutting the line's box back in proportion (Vision's
+ * boxes are close to monospaced for short lines).
  */
-function drawnEnd(raw, text, lb) {
+function ownText(raw, text) {
   const core = raw.replace(/[^\p{L}\p{N}]+$/u, "");
-  const tail = raw.slice(core.length).replace(/\s+/g, "");
-  if (!core || !tail) return lb.x2;
-  const own = text.replace(/\s+/g, "");
-  const at = own.indexOf(core.replace(/\s+/g, ""));
-  if (at >= 0 && own.slice(at + core.replace(/\s+/g, "").length).startsWith(tail)) return lb.x2;
-  return lb.x1 + (lb.x2 - lb.x1) * (core.length / raw.length);
+  const tail = raw.slice(core.length);
+  const whole = { text: raw, glyphs: raw.length };
+  if (!core || !tail) return whole;
+  const squash = (s) => s.replace(/\s+/g, "");
+  const own = squash(text);
+  const at = own.indexOf(squash(core));
+  const next = at >= 0 ? own.slice(at + squash(core).length) : "";
+  // The longest start of the tail that is the element's own text ("mockups/" then "..."), then an ellipsis.
+  let k = tail.length;
+  while (k > 0 && !next.startsWith(squash(tail.slice(0, k)))) k -= 1;
+  if (k === tail.length) return whole;
+  while (k > 0 && /\s/u.test(tail[k - 1])) k -= 1;
+  const dots = tail.slice(k).match(/^\s*(?:…|\.\.\.)/u);
+  // The box ends at the element's last own character: one "…" glyph is often read as three dots.
+  return { text: core + tail.slice(0, k) + (dots ? dots[0] : ""), glyphs: core.length + k };
 }
 
 /**

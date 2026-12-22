@@ -554,6 +554,27 @@ type ActiveManagedAgent =
 type LiveManagedAgent = ActiveManagedAgent;
 type AgentLabelPatch = Record<string, string | null>;
 
+/**
+ * A provider's history keeps a tool call cut off by a daemon or process that ended without an end. With no turn running
+ * it is over; in a running turn it is that turn's, whose end closes it.
+ */
+function endUnfinishedToolCalls(
+  events: Extract<AgentStreamEvent, { type: "timeline" }>[],
+  activeTurnId: string | null,
+): void {
+  const ended = new Set<string>();
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!;
+    const { item } = event;
+    if (item.type !== "tool_call" || ended.has(item.callId)) continue;
+    ended.add(item.callId);
+    if (item.status !== "running") continue;
+    events[index] = activeTurnId
+      ? { ...event, turnId: activeTurnId }
+      : { ...event, item: { ...item, status: "canceled", error: null } };
+  }
+}
+
 function attachManagedTurnIdentity(
   agent: ActiveManagedAgent,
   event: AgentStreamEvent,
@@ -855,7 +876,7 @@ export class AgentManager {
   private readonly sessionEventTails = new Map<string, Promise<void>>();
   private readonly steerEventBarriers = new Map<string, SteerEventBarrier>();
   private readonly foregroundMutationTails = new Map<string, Promise<void>>();
-  private readonly runs = new AgentRunState();
+  private readonly runs = new AgentRunState((agentId) => this.closeRunningToolCalls(agentId));
   private readonly subscribers = new Set<SubscriptionRecord>();
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
@@ -3393,7 +3414,6 @@ export class AgentManager {
     });
 
     if (!interruptAcknowledged && settlement === "completed") {
-      this.closeRunningToolCalls(agent);
       return { status: "settled" };
     }
     if (!interruptAcknowledged && !options?.force) {
@@ -3404,10 +3424,6 @@ export class AgentManager {
         { agentId, kind: run.kind },
         "cancelAgentRun: interrupt not acknowledged, force-canceling the turn",
       );
-    }
-    if (settlement === "timed_out") {
-      // The turn is ended here, not by the provider: its tool calls never get their end.
-      this.closeRunningToolCalls(agent);
     }
 
     const runTurnId = this.runs.getTurnId(agentId);
@@ -3451,32 +3467,25 @@ export class AgentManager {
       this.touchUpdatedAt(agent);
       this.emitState(agent);
     }
-    // A provider that ended the turn without ending its tool calls (an interrupted tool gets no result) leaves them
-    // running in the app forever.
-    this.closeRunningToolCalls(agent);
     return { status: "settled" };
   }
 
-  /** Marks the agent's tool calls still shown as running canceled: its run is over, so none of them runs any more. */
-  private closeRunningToolCalls(agent: ActiveManagedAgent): void {
-    if (!this.timelineStore.has(agent.id)) return;
-    for (const row of this.timelineStore.getRows(agent.id)) {
-      const item = row.item;
-      if (item.type !== "tool_call" || item.status !== "running") continue;
-      const canceled: AgentTimelineItem = { ...item, status: "canceled", error: null };
-      const recorded = this.recordTimeline(
-        agent.id,
-        canceled,
-        row.turnId ? { turnId: row.turnId } : undefined,
-      );
-      this.dispatchStream(
-        agent.id,
-        { type: "timeline", item: canceled, provider: agent.provider },
-        {
-          seq: recorded.seq,
-          epoch: this.timelineStore.getEpoch(agent.id),
-          timestamp: recorded.timestamp,
-        },
+  /**
+   * Marks the tool calls of a run that is over canceled where they still show running: its provider may never end them
+   * (an interrupted tool gets no result, a dead process says nothing more). A row no turn owns stays: it is the
+   * daemon's own work (a worktree's set-up), which outlives turns.
+   */
+  private closeRunningToolCalls(agentId: string): void {
+    const agent = this.agents.get(agentId);
+    if (!agent || !this.timelineStore.has(agentId)) return;
+    this.agentStreamCoalescer.flushFor(agentId);
+    for (const { item, turnId } of this.timelineStore.getRows(agentId)) {
+      if (item.type !== "tool_call" || item.status !== "running" || !turnId) continue;
+      this.recordAndDispatchTimelineItem(
+        agentId,
+        { ...item, status: "canceled", error: null },
+        agent.provider,
+        turnId,
       );
     }
   }
@@ -4126,6 +4135,7 @@ export class AgentManager {
     cancelReason: string,
   ): ManagedAgentClosed {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
+    this.runs.clearAgentRun(agent.id);
     this.agents.delete(agent.id);
     this.rowsOnTake.delete(agent.id);
     this.engineUsage.delete(agent.id);
@@ -4140,7 +4150,6 @@ export class AgentManager {
       reason: cancelReason,
       turnId,
     }));
-    this.runs.clearAgentRun(agent.id);
     return {
       ...agent,
       lifecycle: "closed",
@@ -4456,6 +4465,7 @@ export class AgentManager {
       }
     }
 
+    endUnfinishedToolCalls(historyEvents, agent.activeForegroundTurnId ?? agent.activeTurnId);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     await this.deleteCommittedTimeline(agent.id);
     this.timelineStore.delete(agent.id);
@@ -4474,11 +4484,10 @@ export class AgentManager {
       }
     }
     for (const event of historyEvents) {
-      const row = this.recordTimeline(
-        agent.id,
-        event.item,
-        event.timestamp ? { timestamp: event.timestamp } : undefined,
-      );
+      const row = this.recordTimeline(agent.id, event.item, {
+        timestamp: event.timestamp,
+        turnId: event.turnId,
+      });
       if (broadcastTimeline) {
         this.dispatchStream(agent.id, event, {
           seq: row.seq,
@@ -4524,6 +4533,8 @@ export class AgentManager {
       throw error;
     }
 
+    endUnfinishedToolCalls(historyEvents, agent.activeForegroundTurnId ?? agent.activeTurnId);
+
     // The replay is the timeline, so drop the rows a previous hydration committed.
     // Keeping them would leave getTimelineRows reading one copy per hydration.
     await this.deleteCommittedTimeline(agent.id);
@@ -4543,11 +4554,10 @@ export class AgentManager {
       }
     }
     for (const event of historyEvents) {
-      const row = this.recordTimeline(
-        agent.id,
-        event.item,
-        event.timestamp ? { timestamp: event.timestamp } : undefined,
-      );
+      const row = this.recordTimeline(agent.id, event.item, {
+        timestamp: event.timestamp,
+        turnId: event.turnId,
+      });
       if (deferredBroadcast) {
         timelineEvents.push({ event, row });
       } else if (broadcast) {

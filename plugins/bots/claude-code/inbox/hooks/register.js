@@ -15,7 +15,8 @@
 // Usage: the app's context meter and the chat's cost (the bots plugin's server/cc/usage.ts). After each turn
 // (session.measure), at start and after each compaction this mod posts Claude Code's own figures to /usage: the
 // context window and its fill, the session's cost (/cost's), the rate-limit windows and this process's turn tokens.
-// The compactor's $.model.complete calls are not in Claude Code's cost: their usage goes with each /job, priced there.
+// The compactor's $.model.complete calls are in Claude Code's cost but not in its turns' tokens: their usage goes with
+// each /job, with the model that ran.
 
 let conn = null
 async function engine($, method, path, body) {
@@ -71,7 +72,7 @@ async function run($, job) {
       timeoutMs: 5 * 60_000,
     })
     out = r.isAnswered
-      ? { id: job.id, text: r.text, usage: r.usage, model: job.model }
+      ? { id: job.id, text: r.text, usage: r.usage, model: r.model || job.model }
       : { id: job.id, error: r.reason + (r.error ? ' ' + r.error : ''), ...(typeof r.status === 'number' ? { status: r.status } : {}) }
   } catch (err) {
     out = { id: job.id, error: String((err && err.message) || err), status: 400 }
@@ -122,7 +123,7 @@ async function reportEstimate($) {
 // instructions the user did not write". What the engine types is the bot's own inbox (its owner, other bots, rooms),
 // so the hook gives the turn the text as typed: each block whose open and close tags carry the same 4-hex id becomes
 // its body again, `<\pasted_content` that Claude Code escaped inside it back to `<pasted_content`. Tags without the
-// pair (prose that mentions them) stay. Live check (Claude Code 2.1.334): the transcript gets the text as typed.
+// pair (prose that mentions them) stay. Live check (Claude Code 2.1.354): the transcript gets the text as typed.
 const PASTED_BLOCK = /\n*<pasted_content id="([0-9a-f]{4})">\n([\s\S]*?)\n?<\/pasted_content id="\1">\n?/g
 export function unwrapPasted(text) {
   if (typeof text !== 'string' || !text.includes('<pasted_content id="')) return text

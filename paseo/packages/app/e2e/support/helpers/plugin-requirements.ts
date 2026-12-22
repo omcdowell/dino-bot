@@ -11,7 +11,12 @@ import { openHostSection, selectSettingsHost } from "./settings";
 import { pluginRequirements } from "./plugin-fixture";
 
 export const test = base.extend<{
-  requirementHost: { serverId: string; port: number; directory: string; client: DaemonClient };
+  requirementHost: {
+    serverId: string;
+    port: number;
+    directory: string;
+    client: DaemonClient;
+  };
 }>({
   requirementHost: async ({ e2eWorker }, provide) => {
     void e2eWorker;
@@ -86,7 +91,10 @@ async function writeRequirements(directory: string, paseo: string) {
 
 export async function openRequirementHost(page: Page, host: { serverId: string; port: number }) {
   await gotoAppShell(page);
-  await addConnectedHostAndReload(page, { ...host, label: "Plugin requirements" });
+  await addConnectedHostAndReload(page, {
+    ...host,
+    label: "Plugin requirements",
+  });
   await openSettings(page);
   await selectSettingsHost(page, host.serverId);
   await openHostSection(page, host.serverId, "plugins");
@@ -106,14 +114,32 @@ export async function correctRequirementAndReload(page: Page, directory: string)
   await expect(page.getByText(/Your app is/)).toHaveCount(0);
 }
 
+/**
+ * A reload checks the new source before it stops the running plugin, and keeps the running
+ * version when the check fails (f1296773b0). The daemon mismatch shows on the rejected reload;
+ * the plugin shows as failed when it is started on that source, here by disabling and enabling it.
+ */
 export async function rejectDaemonMismatch(page: Page, directory: string) {
   await writeRequirements(directory, ">=100.0.0");
   await reloadRequirementsPlugin(page);
+  await expect(
+    page.getByText(/requirements-example was not reloaded \(the running version is kept\)/),
+  ).toBeVisible();
+  await expect(page.getByText(/Your daemon is 99.0.0/).first()).toBeVisible();
+  await expect(page.getByLabel("requirements-example running", { exact: true })).toBeVisible();
+
+  await page.getByRole("switch", { name: "requirements-example: Disable", exact: true }).click();
+  await page.getByRole("switch", { name: "requirements-example: Enable", exact: true }).click();
   await expect(page.getByLabel("requirements-example failed", { exact: true })).toBeVisible();
   await expect(page.getByText(/Your daemon is 99.0.0/).first()).toBeVisible();
 }
 
 async function reloadRequirementsPlugin(page: Page) {
-  await page.getByRole("button", { name: "Actions for requirements-example", exact: true }).click();
+  await page
+    .getByRole("button", {
+      name: "Actions for requirements-example",
+      exact: true,
+    })
+    .click();
   await page.getByRole("menuitem", { name: "Reload", exact: true }).click();
 }

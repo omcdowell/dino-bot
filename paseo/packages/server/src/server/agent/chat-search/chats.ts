@@ -32,14 +32,20 @@ export interface ChatSearchCandidate {
 }
 
 /**
- * The history a chat replays, for `historyKey`: its persisted session. The provider is left out on
- * purpose: a plugin bot's chats on different engines (Claude Code, Antigravity) persist the same
- * session, the bot, and replay the same log, so a hit in it belongs to one chat, not one per engine.
+ * The history a chat replays, for `historyKey`: where its messages are read from. A pi chat's
+ * history is its session file (`nativeHandle`); the session id alone does not name it, and two
+ * chats sharing an id would leave one chat's file unsearched. Without a file, the persisted
+ * session. The provider is left out on purpose: a plugin bot's chats on different engines (Claude
+ * Code, Antigravity) persist the same session, the bot, and replay the same log, so a hit in it
+ * belongs to one chat, not one per engine.
  */
 export function chatHistoryKey(
-  persistence: { provider: string; sessionId: string } | null | undefined,
+  persistence: { provider: string; sessionId: string; nativeHandle?: unknown } | null | undefined,
 ): string | null {
-  return persistence?.sessionId || null;
+  if (!persistence) return null;
+  if (typeof persistence.nativeHandle === "string" && persistence.nativeHandle)
+    return `file:${persistence.nativeHandle}`;
+  return persistence.sessionId || null;
 }
 
 export type ChatSearchMatch = "name" | "title" | "message";

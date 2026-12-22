@@ -3,7 +3,7 @@ import {
   buildDesktopDaemonTransportUrl,
   createDesktopDaemonTransportFactory,
 } from "./desktop-daemon-transport";
-import { createFakeLocalDaemonTransportRpc } from "./test-local-daemon-transport-rpc";
+import { createFakeLocalDaemonTransportRpc } from "@/test/local-daemon-transport-rpc";
 
 const LOCAL_URL = "paseo+desktop://socket?path=%2Ftmp%2Fpaseo.sock";
 

@@ -29,7 +29,8 @@
 #   3. every remote branch other than main is deleted (also the old src/* source branches)
 #   4. main is force-replaced by public/main
 #   5. checks on GitHub: main has one commit, no FRIEND-SETUP.md, install.sh is ours
-#   6. only with TAG=v<semver>: the tag is pushed (starts .github/workflows/release.yml), after
+#   6. only with TAG=v<semver>-rc.<n>: that candidate tag is pushed (starts .github/workflows/release.yml,
+#      which leaves a DRAFT Release for v<semver>; publishing the draft creates the version tag), after
 #      build/preflight-release.sh passed on this exact tree and no release run is going
 #
 # Env: REPO (default lib/product.json releaseRepo),
@@ -175,6 +176,6 @@ say "GitHub: main is one commit, no friend files, install.sh matches"
 if [ -n "${TAG:-}" ]; then
   git -C "$OUT/tree" tag "$TAG" main
   git -C "$OUT/tree" "${CRED[@]}" push -q origin "refs/tags/$TAG"
-  say "pushed tag $TAG: release.yml builds, signs and publishes. Watch it once: gh run watch --repo $REPO"
+  say "pushed candidate tag $TAG: release.yml builds, signs and makes a DRAFT Release for ${TAG%-rc.*}. Watch it once: gh run watch --repo $REPO; then check the draft's assets and publish it: gh release edit ${TAG%-rc.*} --draft=false --latest --repo $REPO"
 fi
 say "done. Visibility unchanged ($VIS). To go public (owner): gh repo edit $REPO --visibility public --accept-visibility-change-consequences"

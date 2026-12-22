@@ -149,7 +149,8 @@ function agyBench(): TurnBench {
   let n = 0;
   return {
     async turn(profile, message) {
-      const agent = await new FakeAgent({ meta: { antigravity: { systemPrompt: { append: true } } } }).listen();
+      // As agy 1.5.32: instructions in _meta, embedded resources taken (the view goes as one), slash commands scanned.
+      const agent = await new FakeAgent({ meta: { antigravity: { systemPrompt: { append: true } } }, embeddedContext: true, slashCommands: ["compact"] }).listen();
       const host = new AgyHost(join(TMP, `agy${++n}`));
       try {
         const e = await host.engine("kit", profile, {
@@ -160,7 +161,8 @@ function agyBench(): TurnBench {
         e.resume();
         await e.session.send({ id: `m${n}`, parts: [{ type: "text", text: message }] });
         await until(() => agent.prompts.length === 1, "agy's prompt", 15_000);
-        const text = agent.prompts[0]!.blocks.map((b) => b.text ?? "").join("");
+        // What agy's model reads: the blocks joined, resources as agy renders them.
+        const text = agent.requests[0]!;
         const meta = JSON.stringify(agent.newSessions[0]?._meta ?? {});
         await agent.say([answerTo(message)]);
         await agent.finish();

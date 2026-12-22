@@ -195,6 +195,15 @@ export interface SdkRuntimeDeps extends Pick<CcLaunchDeps, "script" | "viewCache
 /** interrupt's wait for the turn's end before it ends the session (and kills the running tool). */
 const STOP_MS = 4_000;
 
+/**
+ * close(): how long each Claude Code gets to end by itself once its input ends, then until what is left is killed.
+ * Together well under the time the daemon waits for a plugin's clean-up (2 s, plugins/runtime.ts): it starts the new
+ * instance then, whatever still runs.
+ */
+const CLOSE_TERM_MS = 500;
+const CLOSE_KILL_MS = 1_200;
+const CLOSE_POLL_MS = 50;
+
 export interface ProcessInfo {
   pid: number;
   ppid: number;
@@ -215,6 +224,20 @@ export function listProcesses(): Promise<ProcessInfo[]> {
     });
   });
 }
+
+/** The processes under `roots`, whatever the depth. */
+function childrenOf(list: ProcessInfo[], roots: number[]): number[] {
+  const seen = new Set(roots);
+  const out: number[] = [];
+  for (const parent of seen)
+    for (const p of list)
+      if (p.ppid === parent && !seen.has(p.pid)) {
+        seen.add(p.pid); // a Set's iteration goes on to what is added
+        out.push(p.pid);
+      }
+  return out;
+}
+const killProcess = (pid: number, signal: NodeJS.Signals) => void process.kill(pid, signal);
 
 /** What is kept to resume a bot's session: its id, and what it started with (a change starts a fresh one). */
 interface SavedSession {
@@ -241,6 +264,10 @@ export class SdkRuntime {
   /** Each bot's engine (its inbox journal and turn state), attached by the engine (CcDelivery.attach). */
   private readonly hosts = new Map<string, MemoryHost>();
   private readonly run;
+  /** Settings files of every session started here: how close finds its process, one a stop has just ended included. */
+  private readonly markers = new Set<string>();
+  /** Set once close is called: nothing starts from then on (a start under way stops before its process). */
+  private closing: Promise<void> | null = null;
   constructor(private readonly deps: SdkRuntimeDeps) {
     this.run = deps.run ?? runFile;
   }
@@ -254,8 +281,9 @@ export class SdkRuntime {
     return !!s && s.state !== "gone";
   }
 
-  /** Starts the bot's session unless one runs (one start per bot at a time). */
+  /** Starts the bot's session unless one runs (one start per bot at a time). Nothing once closed: the next instance does. */
   ensure(bot: string, opts: CcEnsureOpts): Promise<void> {
+    if (this.closing) return Promise.resolve();
     const pending = this.starting.get(bot);
     if (pending) return pending;
     if (this.running(bot)) return Promise.resolve();
@@ -349,6 +377,9 @@ export class SdkRuntime {
         if (line) this.warn(`cc ${bot} (sdk): ${line.slice(0, 500)}`);
       },
     };
+    // Closed while it was starting: no process. (query starts it at once, so nothing can come between.)
+    if (this.closing) return;
+    if (s.settings) this.markers.add(s.settings);
     s.q = sdk.query({ prompt: s.input, options });
     if (resume) opts.note?.(`cc ${bot}: resuming its Claude Code session ${resume}`);
     // Messages sent from now on wait in Claude Code's queue until it is ready: the session takes them.
@@ -530,7 +561,7 @@ export class SdkRuntime {
   async flush(bot: string): Promise<void> {
     const h = this.hosts.get(bot);
     const s = this.sessions.get(bot);
-    if (!h || h.closed || !s || s.state === "gone" || this.starting.has(bot) || this.flushing.has(bot)) return;
+    if (!h || h.closed || !s || s.state === "gone" || this.closing || this.starting.has(bot) || this.flushing.has(bot)) return;
     this.flushing.add(bot);
     try {
       const now = Date.now();
@@ -664,16 +695,8 @@ export class SdkRuntime {
     const list = await (this.deps.processes ?? listProcesses)();
     const cli = this.cliOf(s, list);
     if (!cli) return 0;
-    const tree: number[] = [];
-    const walk = (pid: number) => {
-      for (const p of list) {
-        if (p.ppid !== pid || tree.includes(p.pid)) continue;
-        tree.push(p.pid);
-        walk(p.pid);
-      }
-    };
-    walk(cli.pid);
-    const kill = this.deps.kill ?? ((pid: number, signal: NodeJS.Signals) => process.kill(pid, signal));
+    const tree = childrenOf(list, [cli.pid]);
+    const kill = this.deps.kill ?? killProcess;
     try {
       kill(cli.pid, "SIGKILL");
     } catch {}
@@ -730,8 +753,62 @@ export class SdkRuntime {
     return true;
   }
 
-  async close(): Promise<void> {
+  /**
+   * The plugin stops (a reload, a daemon stop): every session ends, and with it its Claude Code process and what that
+   * runs (a tool, a background command), as they end with the daemon's service. Resolves once they are gone, killed
+   * after CLOSE_KILL_MS at the latest: the next instance resumes the same sessions, one process each.
+   */
+  close(): Promise<void> {
+    return (this.closing ??= Promise.resolve().then(() => this.endAll()));
+  }
+
+  private async endAll(): Promise<void> {
+    const t0 = Date.now(); // before the first look at the processes: a busy computer takes its time over it
+    const list = this.deps.processes ?? listProcesses;
+    const starting = Promise.allSettled([...this.starting.values()]);
+    // Looked up before any ends: a command whose Claude Code is gone is no longer its child. By pid from here on: the
+    // next instance's processes have the same parent and settings files.
+    const before = await list().catch((error: Error) => {
+      this.warn(`cc: cannot list the processes: ${error.message}`);
+      return null;
+    });
+    const mine = (p: ProcessInfo) => p.ppid === process.pid && [...this.markers].some((m) => p.args.includes(m));
+    const clis = (before ?? []).filter(mine).map((p) => p.pid);
+    const all = new Set([...clis, ...childrenOf(before ?? [], clis)]);
     await Promise.all([...this.sessions.keys()].map((b) => this.stop(b)));
+
+    const kill = this.deps.kill ?? killProcess;
+    const signal = (pids: number[], s: NodeJS.Signals) => {
+      for (const pid of pids)
+        try {
+          kill(pid, s);
+        } catch {}
+    };
+    let termed = false;
+    let killed = false;
+    let now = before ?? [];
+    while (all.size) {
+      now = await list().catch(() => now);
+      const live = new Set(now.map((p) => p.pid));
+      for (const pid of childrenOf(now, [...all].filter((pid) => live.has(pid)))) all.add(pid); // started meanwhile
+      const left = [...all].filter((pid) => live.has(pid));
+      if (!left.length) break;
+      const ms = Date.now() - t0;
+      if (killed && ms >= CLOSE_KILL_MS + CLOSE_TERM_MS / 2) break;
+      if (!killed && ms >= CLOSE_KILL_MS) {
+        killed = termed = true;
+        this.warn(`cc: ${left.length} process(es) of the bots' Claude Code did not end in ${ms} ms; killed`);
+        signal(left, "SIGKILL");
+      }
+      // Claude Code gets CLOSE_TERM_MS to end by itself; its commands are told as soon as it is gone.
+      if (!termed && (ms >= CLOSE_TERM_MS || !clis.some((pid) => live.has(pid)))) {
+        termed = true;
+        signal(left, "SIGTERM");
+      }
+      await new Promise((r) => setTimeout(r, CLOSE_POLL_MS));
+    }
+    // A start under way writes the bot's files (start-bot.sh): the next instance's start comes after it, if it can.
+    await Promise.race([starting, new Promise((r) => setTimeout(r, Math.max(0, CLOSE_KILL_MS - (Date.now() - t0))))]);
   }
 
   /** The session as the engine's delivery (deliver.ts): messages as data, acks by id, status from Claude Code's frames. */

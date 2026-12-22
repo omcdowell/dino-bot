@@ -194,3 +194,37 @@ describe("draft persistence", () => {
     expect(written).toEqual(["new"]);
   });
 });
+
+/** OA3: an automatic OTA restart waits while a draft change has not reached disk. */
+describe("draft persistence: hasUnsavedWrites", () => {
+  it("is true from a change until it is written, and while a failed write waits to retry", async () => {
+    let nowMs = 0;
+    let scheduled: { callback: () => void } | null = null;
+    let failNext = false;
+    const storage: PersistStorage<DraftState> = {
+      getItem: () => null,
+      setItem: () =>
+        failNext ? ((failNext = false), Promise.reject(new Error("locked"))) : undefined,
+      removeItem: () => undefined,
+    };
+    const drafts = createDraftPersistStorage(storage, {
+      now: () => nowMs,
+      schedule: (callback) => (scheduled = { callback }),
+      cancel: () => {
+        scheduled = null;
+      },
+    });
+    expect(drafts.hasUnsavedWrites()).toBe(false);
+    await drafts.setItem("drafts", { state: { text: "a" } }); // first write goes at once
+    expect(drafts.hasUnsavedWrites()).toBe(false);
+    void drafts.setItem("drafts", { state: { text: "ab" } }); // within the interval: waits
+    expect(drafts.hasUnsavedWrites()).toBe(true);
+    failNext = true;
+    nowMs += DRAFT_PERSIST_INTERVAL_MS;
+    await drafts.flush();
+    expect(drafts.hasUnsavedWrites()).toBe(true); // failed, retry scheduled
+    expect(scheduled).not.toBeNull();
+    await drafts.flush();
+    expect(drafts.hasUnsavedWrites()).toBe(false);
+  });
+});

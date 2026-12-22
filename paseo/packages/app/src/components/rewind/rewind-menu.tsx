@@ -14,7 +14,11 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip";
-import { type RewindMode, useRewindCapabilities } from "./use-rewind-capabilities";
+import {
+  type RewindMode,
+  resolveRewindMenuItems,
+  useRewindCapabilities,
+} from "./use-rewind-capabilities";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
 
 export type { RewindMode };
@@ -116,7 +120,7 @@ export const RewindMenu = memo(function RewindMenu({
             >
               {({ hovered, open }) => (
                 <Undo2
-                  size={16}
+                  size={TRIGGER_ICON_SIZE}
                   color={hovered || open ? theme.colors.foreground : theme.colors.foregroundMuted}
                 />
               )}
@@ -148,7 +152,39 @@ export const RewindMenu = memo(function RewindMenu({
   );
 });
 
+const TRIGGER_ICON_SIZE = 16;
+
+/**
+ * The rewind trigger's place in a row, empty and not touchable, for a message that cannot be
+ * rewound yet (pending: no id). Same box as the trigger, and only when the agent can rewind, so
+ * nothing in the row moves when the real menu takes its place.
+ */
+export const RewindMenuSlot = memo(function RewindMenuSlot({
+  capabilities,
+}: {
+  capabilities: AgentCapabilityFlags;
+}) {
+  if (resolveRewindMenuItems(capabilities).length === 0) return null;
+  return (
+    <View
+      style={styles.triggerSlot}
+      pointerEvents="none"
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      testID="rewind-menu-slot"
+    >
+      <View style={styles.trigger}>
+        <View style={styles.iconSlot} />
+      </View>
+    </View>
+  );
+});
+
 const styles = StyleSheet.create((theme) => ({
+  iconSlot: {
+    width: TRIGGER_ICON_SIZE,
+    height: TRIGGER_ICON_SIZE,
+  },
   trigger: {
     padding: theme.spacing[1],
     paddingTop: theme.spacing[1],

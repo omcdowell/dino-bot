@@ -8,10 +8,12 @@
  *   `agy -p`). The summary runs on the engine's own login and its summary model (shared/engines.ts), outside any
  *   turn. Only valid for such engines: a Claude Code bot's `"engine"` is ignored (and refused when set from the app).
  * - `pi`: the host's pi CLI answers it (server/cc/pi-runner.ts) with the profile's compactor model verbatim, on the host's
- *   pi sign-in, so any model pi has (a cheap ChatGPT or local one) can write the summaries.
+ *   pi sign-in, so any model pi has (a cheap ChatGPT or local one) can write the summaries. Never a Claude model (pi is
+ *   no longer used for Anthropic, 22 Dec): those run the bot's own way (resolveRunner).
  *
  * Per bot: OptChat profile `config.json` `compactorRunner`. Global default: bots settings `compactorRunner` (Claude
- * Code bots only; an engine with its own completion uses it unless the bot itself says pi). Absent: automatic.
+ * Code bots only). Absent: automatic; for an engine with its own completion that is pi when the profile names a
+ * compactor of the bot's own (compactorChosen), else the engine.
  */
 export type CompactorRunner = "in-session" | "pi" | "engine";
 export const COMPACTOR_RUNNERS = ["in-session", "pi", "engine"] as const;
@@ -62,24 +64,51 @@ export function summaryRunners(
   return ["auto", ...botRunners(engine.summaries.runner === "engine")];
 }
 
-export type RunnerWhy = "bot" | "model" | "host" | "default";
+/**
+ * A profile config.json that names a compactor of the bot's own: one setup did not copy from the host. Setup and a new
+ * bot from the app write the host's compaction model with `setup: true` (lib/bots.mjs, server/manage.ts), and a later
+ * "Choose models" rewrites only those (server/onboarding.ts applyToBots).
+ */
+export function compactorChosen(raw: unknown): boolean {
+  const r = raw && typeof raw === "object" ? (raw as { compactor?: { provider?: unknown; model?: unknown } | null; setup?: unknown }) : null;
+  return !!r && r.setup !== true && typeof r.compactor?.provider === "string" && typeof r.compactor?.model === "string";
+}
+
+/** `anthropic`: a Claude compactor that would have gone to pi, kept on the bot's own Claude route instead (CR1). */
+export type RunnerWhy = "bot" | "model" | "host" | "default" | "anthropic";
 
 /**
  * The runner in effect. `ownEngine`: the bot's engine has its own completion (caps.complete).
- * - Own engine: the bot's own setting (pi or engine); else the engine. The host default does not apply.
+ * - Own engine: the bot's own setting (pi or engine); else pi when the bot's profile names a compactor of its own
+ *   (`compactorChosen`: config.json `compactor` without setup's `setup: true` marker; the owner, 9 Dec: "continue using
+ *   Sonnet for summaries across all bots"); else the engine (agy's Hydrogen-low: a fresh install, whose compactor is
+ *   setup's copy of the host default or none). The host default does not apply.
  * - Otherwise (Claude Code): the bot's own setting; else pi when the model is not one Claude Code can run (it used to
  *   fall back to Haiku silently); else the host default; else in-session.
+ * - Then (CR1): pi is never the runner of a Claude compactor (isClaudeCompactor): in-session on Claude Code, the
+ *   engine's Claude route on an engine with its own completion (why "anthropic").
  */
 export function resolveRunner(input: {
   bot: CompactorRunner | null;
   compactor: { provider?: unknown; model?: unknown } | null | undefined;
   host: CompactorRunner | null;
   ownEngine?: boolean;
+  /** The profile names a compactor of the bot's own (not setup's copy of the host default). */
+  compactorChosen?: boolean;
 }): { runner: CompactorRunner; why: RunnerWhy } {
+  const r = resolvePlain(input);
+  // The owner, 21-22 Dec: "pi is no longer used for Anthropic". A Claude compactor runs the way Anthropic already runs
+  // for the bot: Claude Code in its own session; an engine with its own completion on its Claude route (agy's own Claude
+  // models; for Codex, one Claude Code call on the SDK the Claude Code bots run on: server/cc/claude-complete.ts).
+  if (r.runner === "pi" && isClaudeCompactor(input.compactor)) return { runner: input.ownEngine === true ? "engine" : "in-session", why: "anthropic" };
+  return r;
+}
+
+function resolvePlain(input: Parameters<typeof resolveRunner>[0]): { runner: CompactorRunner; why: RunnerWhy } {
   const own = input.ownEngine === true;
   const bot = botRunner(input.bot, own);
   if (bot) return { runner: bot, why: "bot" };
-  if (own) return { runner: "engine", why: "default" };
+  if (own) return input.compactorChosen === true ? { runner: "pi", why: "model" } : { runner: "engine", why: "default" };
   if (!isClaudeCompactor(input.compactor)) return { runner: "pi", why: "model" };
   const host = botRunner(input.host, false);
   if (host) return { runner: host, why: "host" };

@@ -1,5 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
-import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
+import { useAudioEngineOptional } from "@/contexts/audio-engine-context";
 import { pluginSettingsKey } from "./settings/use-settings";
 import { useEffect } from "react";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
@@ -7,11 +7,8 @@ import { hostSupportsFeature, useHostFeature } from "@/runtime/host-features";
 import { getHostRuntimeStore, useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore } from "@/stores/session-store";
 import { pluginRegistry } from "./registry";
-import {
-  createHostClientForwarder,
-  restoreCachedPlugins,
-  syncLiveCatalog,
-} from "./plugin-cache-runtime";
+import { createHostClientForwarder } from "./host-client-forwarder";
+import { restoreCachedPlugins, syncLiveCatalog } from "./plugin-cache-runtime";
 
 export function PluginCatalogSync({
   serverId,
@@ -20,7 +17,7 @@ export function PluginCatalogSync({
   serverId: string;
   client: DaemonClient;
 }) {
-  const audio = useVoiceAudioEngineOptional();
+  const audio = useAudioEngineOptional();
   const connected = useHostRuntimeIsConnected(serverId);
   const supported = useHostPluginsSupport(serverId);
   const pushesEvents = useHostFeature(serverId, "pluginEvents");
@@ -112,7 +109,7 @@ function useHostPluginsSupport(serverId: string): boolean | null {
  * have no client yet), so plugin UI shows the last known state at once. Mount once per saved host.
  */
 export function PluginCacheRestore({ serverId }: { serverId: string }) {
-  const audio = useVoiceAudioEngineOptional();
+  const audio = useAudioEngineOptional();
   // The phone-home cache this replaces (paseo:plugin-home-cache:v1) is no longer read.
   useEffect(() => {
     void AsyncStorage.removeItem(`paseo:plugin-home-cache:v1:${serverId}`).catch(() => undefined);
@@ -122,9 +119,10 @@ export function PluginCacheRestore({ serverId }: { serverId: string }) {
     let cancelled = false;
     void restoreCachedPlugins({
       serverId,
-      client: createHostClientForwarder(
-        () => getHostRuntimeStore().getSnapshot(serverId)?.client ?? null,
-      ),
+      client: createHostClientForwarder({
+        getClient: () => getHostRuntimeStore().getSnapshot(serverId)?.client ?? null,
+        subscribe: (listener) => getHostRuntimeStore().subscribe(serverId, listener),
+      }),
       audio,
       registry: pluginRegistry,
       isCancelled: () => cancelled,

@@ -15,28 +15,6 @@ export function markPlugins(name: string, detail?: Record<string, number>): void
   }
 }
 
-const notConnected = () => Promise.reject(new Error("The host is not connected yet."));
-
-/**
- * A daemon client for cached installs: every call goes to the host's current client, so a cached
- * install keeps working when the host connects (or reconnects on another client). Until there is
- * a client, calls fail with "not connected".
- */
-export function createHostClientForwarder(getClient: () => DaemonClient | null): DaemonClient {
-  return new Proxy(
-    {},
-    {
-      get(_target, property) {
-        if (property === "then") return undefined;
-        const client = getClient();
-        if (!client) return notConnected;
-        const value: unknown = Reflect.get(client, property, client);
-        return typeof value === "function" ? value.bind(client) : value;
-      },
-    },
-  ) as DaemonClient;
-}
-
 /**
  * Installs the host's cached plugins when nothing is installed for it yet (start-up, before the
  * host answers). A cached bundle that fails to evaluate is forgotten, so the live catalog sends it.

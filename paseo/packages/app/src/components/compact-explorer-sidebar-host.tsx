@@ -13,6 +13,7 @@ import { useHostRuntimeClient, useHostRuntimeIsConnected } from "@/runtime/host-
 import { usePanelStore } from "@/stores/panel-store";
 import { useWorkspaceLayoutStore } from "@/stores/workspace-layout-store";
 import type { WorkspaceTabTarget } from "@/workspace-tabs/model";
+import type { ExplorerSidebarPresentation } from "@/workspace-tabs/explorer-sidebar";
 import { useWorkspaceCheckoutStatus } from "@/screens/workspace/use-workspace-checkout-status";
 import { openWorkspaceFileFromExplorer } from "@/screens/workspace/workspace-file-open-command";
 import { isWeb } from "@/constants/platform";
@@ -100,7 +101,8 @@ function useActiveCompactExplorerSidebarModel(
 interface CompactExplorerSidebarHostProps {
   children: ReactNode;
   enabled: boolean;
-  presentation: "overlay" | "dock";
+  /** "pane": wide layouts with pane splits own the explorer; this host stays inert around the routes. */
+  presentation: ExplorerSidebarPresentation;
 }
 
 export function CompactExplorerSidebarHost({
@@ -183,25 +185,18 @@ export function CompactExplorerSidebarHost({
     themedExplorer = <AppearanceStyleBoundary>{explorer}</AppearanceStyleBoundary>;
   }
 
-  if (presentation === "dock") {
-    return (
-      <View style={styles.row} onLayout={handleContainerLayout}>
-        <View style={styles.fill}>{children}</View>
-        {themedExplorer}
-      </View>
-    );
-  }
-
+  // One shape for every presentation, so the routes inside never remount when it changes (see
+  // ROUTES_KEEP_THEIR_PARENTS in app/_layout.tsx). The overlay explorer is absolutely positioned.
   return (
-    <>
+    <View style={styles.row} onLayout={presentation === "dock" ? handleContainerLayout : undefined}>
       <CompactExplorerOpenGestureSurface
-        enabled={enabled && Boolean(model?.workspaceRoot)}
+        enabled={presentation === "overlay" && enabled && Boolean(model?.workspaceRoot)}
         onOpenExplorer={handleOpenExplorer}
       >
         {children}
       </CompactExplorerOpenGestureSurface>
-      {themedExplorer}
-    </>
+      {presentation === "pane" ? null : themedExplorer}
+    </View>
   );
 }
 

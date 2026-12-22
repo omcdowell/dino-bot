@@ -15,6 +15,7 @@ import {
 import { useSessionStore } from "@/stores/session-store";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { createUserMessage } from "@/types/stream";
+import { formatMessageTimestamp } from "@/utils/time";
 import { PinnedMessages, resolvePinnedMeta } from "./pinned-messages";
 
 void testI18n;
@@ -530,5 +531,25 @@ describe("resolvePinnedMeta while a message is being retried (UT1)", () => {
 
   it("still says it waits for the connection when offline", () => {
     expect(resolvePinnedMeta(message, false, t)).toMatch(/^Will send when connected · /);
+  });
+});
+
+describe("resolvePinnedMeta time", () => {
+  const createdAt = Date.UTC(2026, 11, 19, 12, 10);
+  const message = {
+    key: "k",
+    clientMessageId: "id-time",
+    text: "hello",
+    createdAt,
+    state: "single" as const,
+    remote: false,
+    record: null,
+  };
+  const t = (key: string, options?: Record<string, unknown>) => String(testI18n.t(key, options));
+
+  // The pinned bubble's time sits where the settled row's timestamp goes; a different format
+  // ("12:10" pending, "12:10 PM" settled) made the row change width when the echo arrived.
+  it("writes the time as the settled row does", () => {
+    expect(resolvePinnedMeta(message, true, t)).toBe(formatMessageTimestamp(new Date(createdAt)));
   });
 });

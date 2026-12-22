@@ -23,6 +23,7 @@ import {
 import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { PairingTargetTracker } from "./pair-link-credentials";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 const FLEX_ONE_STYLE = { flex: 1 } as const;
 
@@ -311,6 +312,7 @@ export function AddHostModal({ visible, onClose, onCancel, onSaved }: AddHostMod
 }
 
 function AddHostModalContent({ visible, onClose, onCancel, onSaved }: AddHostModalProps) {
+  useOtaReloadHold("pairing", visible);
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const daemons = useHosts();

@@ -84,6 +84,16 @@ test('estimate follows the calibration import and the warning states tokens, sha
     warning(estimate(Array(10).fill(1000), MODEL_DEFAULTS['openrouter-free'].importPrice), MODEL_DEFAULTS['openrouter-free']),
     /free/,
   );
+  // GitHub Copilot: its agents spend AI credits by model; no chat model is unmetered.
+  const copilot = MODEL_DEFAULTS.copilot;
+  const c = estimate(Array(1000).fill(1000), copilot.importPrice);
+  const cost = warning(c, copilot);
+  // Out of credits pauses an import, and its owner looks again by itself (out-of-credits.test.ts, import-resume.test.ts).
+  assert.match(
+    cost,
+    /^That is about \$\d+\.\d\d of your GitHub Copilot credits\. It pauses if they run out and carries on after you add more\.$/m,
+  );
+  assert.doesNotMatch(cost, /included in your plan|requests/);
 });
 
 test('defaults table: every row complete, import model never pricier than compaction, overrides win', () => {
@@ -92,8 +102,8 @@ test('defaults table: every row complete, import model never pricier than compac
     for (const k of ['main', 'worker', 'importCompaction'] as const) assert.equal(r[k].provider, r.provider, `${s}.${k}`);
     if ('compaction' in r) assert.equal(r.compaction.provider, r.provider, `${s}.compaction`);
   }
-  // Ongoing compactor (owner, 15 Nov): Sonnet 5.5 medium on Claude, GPT-6.1 Sol low on ChatGPT, no default elsewhere.
-  const sonnet = { provider: 'anthropic', model: 'claude-sonnet-5-5', thinking: 'medium' };
+  // Ongoing compactor (owner, 15 Nov): Sonnet medium on Claude (today 5.6), GPT-6.1 Sol low on ChatGPT, no default elsewhere.
+  const sonnet = { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' };
   for (const s of ['claude-pro', 'claude-max', 'anthropic-api'] as const) assert.deepEqual(resolveModels(s).compaction, sonnet, s);
   assert.deepEqual(resolveModels('chatgpt').compaction, { provider: 'openai-codex', model: 'gpt-6.1-sol', thinking: 'low' });
   for (const s of SUBSCRIPTIONS.filter(s => !['claude-pro', 'claude-max', 'anthropic-api', 'chatgpt'].includes(s)))
@@ -102,10 +112,10 @@ test('defaults table: every row complete, import model never pricier than compac
   assert.equal(resolveModels('claude-max').importCompaction.model, 'claude-haiku-5-5');
   const own = { provider: 'anthropic', model: 'claude-haiku-4-5', thinking: 'off' as const };
   assert.deepEqual(resolveModels('claude-max', { importCompactor: own }).importCompaction, own);
-  const compactor = { provider: 'anthropic', model: 'claude-sonnet-5-5', thinking: 'medium' as const };
+  const compactor = { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' as const };
   assert.equal(importModelFor({ compactor }).model, 'claude-haiku-5-5');
   assert.deepEqual(importModelFor({ compactor, importCompactor: own }), own);
-  assert.equal(importModelFor({ compactor, subscription: 'copilot' }).model, 'gpt-5-mini');
+  assert.equal(importModelFor({ compactor, subscription: 'copilot' }).model, 'gpt-6-luna');
   assert.deepEqual(importModelFor({ compactor: { provider: 'nowhere', model: 'x', thinking: 'low' } }).model, 'x');
 });
 

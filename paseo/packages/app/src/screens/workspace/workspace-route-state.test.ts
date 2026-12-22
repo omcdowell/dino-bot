@@ -25,6 +25,7 @@ function resolve(input: {
   workspace?: WorkspaceDescriptor | null;
   connectionStatus?: "online" | "offline";
   hasHydratedWorkspaces?: boolean;
+  isReadingCache?: boolean;
   recovery?: WorkspaceRecoveryModel;
 }) {
   return resolveWorkspaceRouteState({
@@ -33,6 +34,7 @@ function resolve(input: {
     lastError: input.connectionStatus === "offline" ? "transport closed" : null,
     workspace: input.workspace ?? null,
     hasHydratedWorkspaces: input.hasHydratedWorkspaces ?? true,
+    isReadingCache: input.isReadingCache ?? false,
     recovery: input.recovery ?? { kind: "checking" },
   });
 }
@@ -57,6 +59,13 @@ describe("resolveWorkspaceRouteState", () => {
       hostName: "Laptop",
       connectionStatus: "offline",
       lastError: "transport closed",
+    });
+  });
+
+  it("loads, not unreachable, while the device's copy of the route is still being read", () => {
+    expect(resolve({ connectionStatus: "offline", isReadingCache: true })).toEqual({
+      kind: "loading",
+      hostName: "Laptop",
     });
   });
 

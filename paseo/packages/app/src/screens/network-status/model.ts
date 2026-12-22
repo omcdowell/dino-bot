@@ -357,3 +357,24 @@ export function findConnectionFault(
     params: { ...failing.params, host: host.label },
   };
 }
+
+/**
+ * The host's outage while it is not back online: its daemon row is neither ok nor degraded. Each
+ * reconnect attempt starts as "checking" (daemonConnecting, a fresh connect is not yet a fault),
+ * so findConnectionFault alone comes and goes between attempts. An outage already shown is held
+ * with this until the host is online again (useConnectionFault).
+ */
+export function findHostOutage(
+  status: NetworkStatus,
+  serverId: string | null,
+): ConnectionFault | null {
+  const host = status.hosts.find((entry) => entry.serverId === serverId);
+  const daemon = host?.rows.find((row) => row.id === "daemon");
+  if (!host || !daemon || daemon.state === "ok" || daemon.state === "degraded") return null;
+  return {
+    serverId: host.serverId,
+    link: "daemon",
+    reason: "daemonReconnecting",
+    params: { host: host.label },
+  };
+}

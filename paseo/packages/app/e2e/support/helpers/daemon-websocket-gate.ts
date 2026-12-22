@@ -51,11 +51,14 @@ interface HeldServerMessage {
   key: string;
   agentStreamFollowers: Array<string | Buffer>;
   blockedAgentId?: string;
+  /** Later messages that carry the same transition wait behind this one (see holdNextAgentUpdate). */
+  holdsLaterMatches?: (message: ClientRequest | null) => boolean;
 }
 
 interface PendingServerMessageHold {
   matches: (message: ClientRequest | null) => boolean;
   blockAgentStreamFollowers?: boolean;
+  holdLaterMatches?: boolean;
 }
 
 function readSessionMessage(message: string | Buffer): ClientRequest | null {
@@ -256,11 +259,33 @@ function agentStreamItemKey(type: string): string {
   return `agent-stream-item:${type}`;
 }
 
+function matchesAgentPatch(payload: unknown, agentUpdate: HeldAgentUpdate): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const patch = payload as { agentId?: unknown; set?: { status?: unknown } };
+  return patch.agentId === agentUpdate.agentId && patch.set?.status === agentUpdate.status;
+}
+
 function agentUpdateKey(agentId: string, status: string): string {
   return `agent-update:${agentId}:${status}`;
 }
 
+function matchesSyncHeads(payload: unknown, agentUpdate: HeldAgentUpdate): boolean {
+  if (!payload || typeof payload !== "object") return false;
+  const heads = (payload as { kind?: unknown; heads?: unknown }).heads;
+  if ((payload as { kind?: unknown }).kind !== "delta" || !Array.isArray(heads)) return false;
+  return heads.some(
+    (head: { id?: unknown; status?: unknown } | null) =>
+      head?.id === agentUpdate.agentId && head.status === agentUpdate.status,
+  );
+}
+
 function matchesAgentUpdate(message: ClientRequest | null, agentUpdate: HeldAgentUpdate): boolean {
+  // An app with agent_patches gets a status change as an agent_patch (changed fields only,
+  // ca655bdc93) rather than another full agent_update; both carry the same transition.
+  if (message?.type === "agent_patch") return matchesAgentPatch(message.payload, agentUpdate);
+  // An app with sync cursors also gets the agent's new head in a sync.heads delta (cd0933465b),
+  // which the app applies as the same snapshot.
+  if (message?.type === "sync.heads") return matchesSyncHeads(message.payload, agentUpdate);
   if (message?.type !== "agent_update") return false;
   const payload = message.payload;
   if (
@@ -407,6 +432,11 @@ export async function installDaemonWebSocketGate(page: Page) {
       if (!suppressed) blocked.agentStreamFollowers.push(input.message);
       return true;
     }
+    const carrier = heldServerMessages.find((held) => held.holdsLaterMatches?.(input.parsed));
+    if (carrier) {
+      if (!suppressed) carrier.agentStreamFollowers.push(input.message);
+      return true;
+    }
     const matchedHold = Array.from(pendingServerMessageHolds).find(([, hold]) =>
       hold.matches(input.parsed),
     );
@@ -422,6 +452,7 @@ export async function installDaemonWebSocketGate(page: Page) {
         hold.blockAgentStreamFollowers || readAgentStreamEventType(input.parsed) === "turn_started"
           ? (agentId ?? undefined)
           : undefined,
+      ...(hold.holdLaterMatches ? { holdsLaterMatches: hold.matches } : {}),
     });
     for (const resolve of heldServerMessageWaiters) resolve();
     heldServerMessageWaiters.clear();
@@ -573,6 +604,12 @@ export async function installDaemonWebSocketGate(page: Page) {
       resolveHeldFileRead = null;
       for (const forward of forwards) forward();
     },
+    /** Drops the held reads, for a connection that is already gone, and stops holding new ones. */
+    discardHeldFileReads(): void {
+      heldFileReads = [];
+      fileReadPathToHold = null;
+      resolveHeldFileRead = null;
+    },
     holdNextReadyFileUpdate(path: string): void {
       readyFileUpdatePathToHold = path;
       heldReadyFileUpdate = null;
@@ -651,10 +688,16 @@ export async function installDaemonWebSocketGate(page: Page) {
         matches: (message) => message?.type === type,
       });
     },
+    /**
+     * Holds the agent's next change to `status`, in whichever message carries it first
+     * (agent_update, agent_patch or sync.heads); the other carriers of that change wait behind
+     * it and are released with it.
+     */
     holdNextAgentUpdate(agentId: string, status: string): void {
       const heldAgentUpdate = { agentId, status };
       pendingServerMessageHolds.set(agentUpdateKey(agentId, status), {
         matches: (message) => matchesAgentUpdate(message, heldAgentUpdate),
+        holdLaterMatches: true,
       });
     },
     holdNextAgentStreamEvent(type: string): void {

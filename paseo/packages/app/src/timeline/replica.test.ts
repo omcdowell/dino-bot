@@ -338,6 +338,31 @@ describe("viewed timeline persistence", () => {
     expect(replica.readCursor(AGENT_ID)).toEqual({ epoch: "epoch-1", endSeq: 4 });
   });
 
+  it("keeps a finished reply in history when a later preparation finds its own painted rows", async () => {
+    // A cold start prepares the chat twice (route, then the viewed owner). The second pass found
+    // the first pass's painted rows and treated them as a live head: the cached reply moved into
+    // the head, so plugins saw it as streaming and the daemon's idle state never settled it.
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => cachedTimeline(),
+        commitTimeline: () => undefined,
+      },
+      prepareAgent: async () => undefined,
+    });
+
+    await replica.prepare(AGENT_ID);
+    await replica.prepare(AGENT_ID);
+
+    const session = useSessionStore.getState().sessions[SERVER_ID];
+    expect(selectAgentTimelineState(session, AGENT_ID)).toEqual({
+      status: "painted",
+      items: cachedTimeline().items,
+    });
+    expect(session?.agentStreamHead.get(AGENT_ID)).toBeUndefined();
+  });
+
   it("reconciles cached rows with a non-authoritative timeline painted during preparation", async () => {
     useSessionStore.getState().initializeSession(SERVER_ID, null);
     let release!: (value: CachedTimeline) => void;
@@ -903,5 +928,59 @@ describe("turn-end assistant text check", () => {
     await showAndSettle(owner, AGENT_ID);
     expect(tailFetches()).toBe(0);
     owner.dispose();
+  });
+});
+
+describe("chat on screen at unload (offline-save gap 2)", () => {
+  function replicaWith(hasStored: boolean | undefined) {
+    const commits: CachedTimeline[] = [];
+    const replica = createTimelineReplica({
+      serverId: SERVER_ID,
+      storage: {
+        readTimeline: async () => undefined,
+        commitTimeline: (_serverId, _agentId, timeline) => commits.push(timeline),
+        hasStoredTimeline: () => hasStored,
+      },
+      prepareAgent: async () => undefined,
+    });
+    return { replica, commits };
+  }
+
+  it("a synced chat is handed over with its range", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    applySynced(AGENT_ID, 7);
+    const { replica, commits } = replicaWith(true);
+    replica.saveForUnload(AGENT_ID);
+    expect(commits).toHaveLength(1);
+    expect(commits[0]?.range).toMatchObject({ epoch: "epoch-1", endSeq: 7 });
+  });
+
+  it("live rows painted before the timeline synced are kept display-only when the device has no copy", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+      head: [item("live", "painted before sync", 3)],
+    });
+    const { replica, commits } = replicaWith(false);
+    replica.saveForUnload(AGENT_ID);
+    expect(commits).toEqual([
+      {
+        agentId: AGENT_ID,
+        items: [expect.objectContaining({ text: "painted before sync" })],
+        range: null,
+        hasOlder: false,
+      },
+    ]);
+  });
+
+  it("never replaces a stored copy (or an unknown one) with a display-only chat", () => {
+    useSessionStore.getState().initializeSession(SERVER_ID, null);
+    useSessionStore.getState().setAgentStreamState(SERVER_ID, AGENT_ID, {
+      tail: [item("cached", "cached", 4)],
+    });
+    for (const hasStored of [true, undefined]) {
+      const { replica, commits } = replicaWith(hasStored);
+      replica.saveForUnload(AGENT_ID);
+      expect(commits).toEqual([]);
+    }
   });
 });

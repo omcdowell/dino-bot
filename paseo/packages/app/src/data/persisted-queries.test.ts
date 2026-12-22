@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { QueryClient } from "@tanstack/react-query";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PersistedQueryClient } from "@/plugins/plugin-cache";
 import { createPersistedQueries, type PersistedQueriesStorage } from "./persisted-queries";
 
@@ -127,5 +127,75 @@ describe("persisted queries (the app's own device cache)", () => {
       undefined,
     );
     expect(client.getQueryCache().getAll()).toEqual([]);
+  });
+});
+
+describe("persisted queries write timing (offline-save)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  const KEY = ["usage", "host-a", "reports"];
+
+  it("writes a query with no saved copy on the next tick, later changes after the debounce", async () => {
+    const { storage, items } = memoryStorage();
+    const client = new PersistedQueryClient();
+    const persisted = createPersistedQueries(storage, { debounceMs: 2_000 });
+    persisted.track(client);
+    client.getQueryCache().build(client, { queryKey: KEY, meta: { persist: true } });
+    client.setQueryData(KEY, REPORTS);
+    await vi.advanceTimersByTimeAsync(5);
+    expect(items.size).toBe(1);
+
+    const setItem = vi.spyOn(storage, "setItem");
+    client.setQueryData(KEY, [...REPORTS, { id: "fixture:account-2", fetchedAt: "x" }]);
+    await vi.advanceTimersByTimeAsync(1_900);
+    expect(setItem).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(200);
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+
+  it("a query restored from the device is batched, not rewritten at once", async () => {
+    const { storage } = memoryStorage();
+    const before = new PersistedQueryClient();
+    const first = createPersistedQueries(storage, { debounceMs: 2_000 });
+    first.track(before);
+    before.getQueryCache().build(before, { queryKey: KEY, meta: { persist: true } });
+    before.setQueryData(KEY, REPORTS);
+    await first.flush();
+    await vi.advanceTimersByTimeAsync(5);
+
+    const client = new PersistedQueryClient();
+    const persisted = createPersistedQueries(storage, { debounceMs: 2_000 });
+    await persisted.restore(client);
+    persisted.track(client);
+    const setItem = vi.spyOn(storage, "setItem");
+    client.setQueryData(KEY, []);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(setItem).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(setItem).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("persisted queries flush at page hide (offline-save)", () => {
+  it("writes a batched change before flush returns", async () => {
+    vi.useFakeTimers();
+    const { storage } = memoryStorage();
+    const client = new PersistedQueryClient();
+    const persisted = createPersistedQueries(storage, { debounceMs: 2_000 });
+    persisted.track(client);
+    const key = ["usage", "host-a", "reports"];
+    client.getQueryCache().build(client, { queryKey: key, meta: { persist: true } });
+    client.setQueryData(key, REPORTS);
+    await vi.advanceTimersByTimeAsync(5);
+    client.setQueryData(key, []);
+    const setItem = vi.spyOn(storage, "setItem");
+    void persisted.flush();
+    expect(setItem).toHaveBeenCalledTimes(1);
+    vi.useRealTimers();
   });
 });

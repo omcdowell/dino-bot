@@ -41,6 +41,32 @@ export interface FakeAgentOptions {
   ignoreCancel?: boolean;
   /** initialize fails with this error. */
   initError?: { code: number; message: string };
+  /** promptCapabilities.embeddedContext (agy 1.5 offers it): `resource` blocks in a prompt. */
+  embeddedContext?: boolean;
+  /**
+   * As agy 1.5.32 (hydrate_slash_commands): every whitespace-delimited `/<name>` in any TEXT block of a prompt that
+   * names one of these commands is appended to the request the model gets (seen: `…</chat>\n\nhi/compact`). Resource
+   * blocks are not scanned; agy renders them as `Content of <uri>:\n<text>`.
+   */
+  slashCommands?: string[];
+  /** As agy: each prompt's usage on its own answer, the one a steer supersedes too (Bitzer's audit, 18 Dec). */
+  supersededUsage?: Record<string, number>;
+}
+
+/** The request agy's model gets for a prompt's blocks (FakeAgent.requests), per FakeAgentOptions.slashCommands. */
+export function agyRequest(blocks: Array<Record<string, unknown>>, commands: readonly string[] = []): string {
+  let body = "";
+  const hits: string[] = [];
+  for (const b of blocks) {
+    if (b.type === "text" && typeof b.text === "string") {
+      body += b.text;
+      for (const m of b.text.matchAll(/(?:^|\s)\/([A-Za-z0-9_-]+)(?=\s|$)/g)) if (commands.includes(m[1]!)) hits.push(`/${m[1]}`);
+    } else if (b.type === "resource") {
+      const r = (b.resource ?? {}) as { uri?: string; text?: string };
+      body += `Content of ${r.uri}:\n${r.text ?? ""}`;
+    }
+  }
+  return body + hits.join("");
 }
 
 export const FAKE_MODELS: FakeModel[] = [
@@ -53,6 +79,8 @@ type Sess = { id: string; model: string; effort: string | null; params: Record<s
 
 export class FakeConn {
   pid = 0;
+  /** The PASEO_AGENT_ID this agent process was started with (what its tools, e.g. bot-dm, see). */
+  agentId: string | null = null;
   private next = 1;
   private readonly waiting = new Map<number, (v: { result?: unknown; error?: unknown }) => void>();
   readonly sessions = new Map<string, Sess>();
@@ -87,7 +115,7 @@ export class FakeConn {
     ];
   }
   receive(line: string) {
-    let msg: { $?: string; pid?: number; key?: string; id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
+    let msg: { $?: string; pid?: number; key?: string; agentId?: string | null; id?: number; method?: string; params?: Record<string, unknown>; result?: unknown; error?: unknown };
     try {
       msg = JSON.parse(line);
     } catch {
@@ -104,6 +132,7 @@ export class FakeConn {
     }
     if (msg.$ === "hello") {
       this.pid = msg.pid ?? 0;
+      this.agentId = msg.agentId ?? null;
       return;
     }
     if (msg.$) {
@@ -129,7 +158,7 @@ export class FakeConn {
           agentCapabilities: {
             ...(o.meta !== undefined ? { _meta: o.meta } : {}),
             mcpCapabilities: { http: !!o.http },
-            promptCapabilities: { image: !!o.image },
+            promptCapabilities: { image: !!o.image, ...(o.embeddedContext ? { embeddedContext: true } : {}) },
             ...(o.close || o.dirs ? { sessionCapabilities: { ...(o.close ? { close: {} } : {}), ...(o.dirs ? { additionalDirectories: {} } : {}) } } : {}),
           },
         });
@@ -155,12 +184,13 @@ export class FakeConn {
         this.agent.prompts.push({ sessionId: String(p.sessionId), blocks });
         const texts = blocks.filter((b) => b.type === "text");
         this.agent.received.push(texts.at(-1)?.text ?? "");
+        this.agent.requests.push(agyRequest(blocks, o.slashCommands));
         // As agy: a prompt to a session whose prompt runs steers that turn. The earlier prompt is answered at once
         // (end_turn) and the turn goes on under this one.
         const was = this.agent.current;
         if (was && was.conn === this && was.sessionId === p.sessionId && was.promptId !== null) {
           this.agent.superseded.push(was.promptId);
-          this.write({ jsonrpc: "2.0", id: was.promptId, result: { stopReason: "end_turn" } });
+          this.write({ jsonrpc: "2.0", id: was.promptId, result: { stopReason: "end_turn", ...(o.supersededUsage ? { usage: o.supersededUsage } : {}) } });
         }
         this.agent.current = { conn: this, sessionId: String(p.sessionId), promptId: msg.id! };
         return;
@@ -186,6 +216,8 @@ export class FakeConn {
 export class FakeAgent {
   readonly conns: FakeConn[] = [];
   readonly received: string[] = [];
+  /** Each prompt as agy's model gets it (agyRequest): the blocks joined, with the slash commands agy found appended. */
+  readonly requests: string[] = [];
   readonly prompts: Array<{ sessionId: string; blocks: Array<{ type: string; text?: string }> }> = [];
   readonly newSessions: Array<Record<string, unknown>> = [];
   readonly configSets: Array<[string, string]> = [];

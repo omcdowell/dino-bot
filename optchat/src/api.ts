@@ -2,7 +2,7 @@
 // Everything else in src/ is internal (package.json `exports`). Only modules that do not import pi's packages may be
 // re-exported here: the daemon's plugin compiler follows type imports too, and pi's type graph does not load there.
 export { bytes, cap, Memory, NODE, tag, type Compression, type Kind } from './memory.ts';
-export { CompactorError } from './provider-error.ts';
+export { classify, CompactorError } from './provider-error.ts';
 export { compactorPrompt } from './prompts.ts';
 export { readSettings } from './settings.ts';
 export { previousExchange, previousExchangeText, type PreviousExchange } from './previous-exchange.ts';
@@ -29,4 +29,12 @@ export { exportBrowser } from './browser.ts';
 export { lockProfile } from './lock.ts';
 export { memoryDirectory } from './import/active.ts';
 export { pendingImport } from './import/job.ts';
-export { backgroundState, discardBackground, finishBackground, runBackground, startBackground } from './import/auto.ts';
+export {
+  backgroundRunner,
+  backgroundState,
+  failBackground,
+  finishBackground,
+  importStep,
+  runBackground,
+  startBackground,
+} from './import/auto.ts';

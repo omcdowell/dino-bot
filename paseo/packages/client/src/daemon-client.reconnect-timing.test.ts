@@ -195,11 +195,9 @@ test("a dropped socket gives one drop record from dead to ui, backoff included",
   first.dies(1006, "");
   const id = timing.currentId;
   expect(id).not.toBeNull();
-  // The client waits its backoff, then builds the next socket.
-  await vi.waitFor(async () => {
-    await vi.advanceTimersByTimeAsync(50);
-    expect(sockets).toHaveLength(2);
-  });
+  // The first attempt after a drop goes at once: no backoff.
+  await vi.advanceTimersByTimeAsync(0);
+  expect(sockets).toHaveLength(2);
   const second = sockets[1]!;
   await vi.advanceTimersByTimeAsync(120);
   second.open();
@@ -215,8 +213,8 @@ test("a dropped socket gives one drop record from dead to ui, backoff included",
   expect(record.id).toBe(id);
   expect(record).toMatchObject({ trigger: "drop", outcome: "ok", attempts: 1, uiChats: 3 });
   expect(record.deadBy).toBeDefined();
-  // The backoff the client chose decides when the attempt starts; every later phase follows it.
   const attempt = record.ph.attempt!;
+  expect(attempt).toBe(0);
   expect(record.ph).toEqual({
     dead: 0,
     attempt,
@@ -226,8 +224,7 @@ test("a dropped socket gives one drop record from dead to ui, backoff included",
     data: attempt + 160,
     ui: attempt + 360,
   });
-  expect(record.backoffMs).toBeGreaterThan(0);
-  expect(record.backoffMs).toBeLessThanOrEqual(attempt);
+  expect(record.backoffMs ?? 0).toBe(0);
   expect(record.tries).toEqual([{ s: attempt, ws: attempt + 120, o: attempt + 120 }]);
 });
 

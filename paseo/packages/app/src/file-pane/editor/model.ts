@@ -3,14 +3,21 @@ import type { FileVersion, FileWriteResult } from "@getpaseo/protocol/messages";
 export type FileEditorStatus = "clean" | "dirty" | "saving" | "conflict" | "error";
 export type FileLineSeparator = "\n" | "\r\n" | "\r";
 
+/** The daemon refuses to write over a larger file, as it does over a binary one. */
+export const MAX_EDITABLE_FILE_BYTES = 1024 * 1024;
+
 export interface FileEditorSnapshot {
   status: FileEditorStatus;
   content: string;
   lineSeparator: FileLineSeparator;
   modified: boolean;
   version: FileVersion;
+  /** The newest state of the file on disk that is known. A failed read does not change it. */
   observedVersion: FileVersion;
+  observedText: boolean;
   error: string | null;
+  /** Why the newest read failed; null once the state on disk is known again. */
+  checkError: string | null;
 }
 
 export type FileConflictCallout =
@@ -34,7 +41,16 @@ export interface FileEditorSession {
 
 export type FileEditorObservation =
   | { status: "ready"; file: FileEditorFile }
-  | Extract<FileVersion, { status: "missing" | "error" }>;
+  | { status: "notText"; version: ReadyFileVersion }
+  | FailedFileCheck
+  | Extract<FileVersion, { status: "missing" }>;
+
+type ReadyFileVersion = Extract<FileVersion, { status: "ready" }>;
+
+/** The file could not be read, which says nothing about what is on disk. */
+type FailedFileCheck = Extract<FileVersion, { status: "error" }>;
+
+type KnownFileObservation = Exclude<FileEditorObservation, FailedFileCheck>;
 
 export interface FileObservationSource {
   subscribe(listener: () => void): () => void;
@@ -42,7 +58,7 @@ export interface FileObservationSource {
   refresh(): void;
 }
 
-type ObservedDiskState = FileEditorObservation | { status: "unsettled"; version: FileVersion };
+type ObservedDiskState = KnownFileObservation | { status: "unsettled"; version: FileVersion };
 
 export interface FileEditorClock {
   setTimeout(callback: () => void, delayMs: number): ReturnType<typeof setTimeout>;
@@ -66,7 +82,7 @@ export class FileEditorModel {
   private autosave: ReturnType<typeof setTimeout> | null = null;
   private saveSequence = 0;
   private disposed = false;
-  private observedWhileSaving: FileEditorObservation | null = null;
+  private observedWhileSaving: KnownFileObservation | null = null;
   private observed: ObservedDiskState;
   private lastReceivedObservation: FileEditorObservation | null = null;
   private refreshObservation: (() => void) | null = null;
@@ -92,7 +108,9 @@ export class FileEditorModel {
       modified: false,
       version: input.file.version,
       observedVersion: input.file.version,
+      observedText: true,
       error: null,
+      checkError: null,
     };
   }
 
@@ -137,7 +155,7 @@ export class FileEditorModel {
     if (this.disposed || (this.snapshot.status !== "dirty" && this.snapshot.status !== "error")) {
       return;
     }
-    if (this.snapshot.observedVersion.status !== "ready") {
+    if (this.snapshot.observedVersion.status !== "ready" || !this.snapshot.observedText) {
       this.enterConflict(this.snapshot.observedVersion);
       return;
     }
@@ -147,9 +165,29 @@ export class FileEditorModel {
   receiveFileObservation(observation: FileEditorObservation): void {
     if (this.disposed || observation === this.lastReceivedObservation) return;
     this.lastReceivedObservation = observation;
+    if (observation.status === "error") {
+      // Keep the last known state: a conflict stays, and a save is still checked against the
+      // last version read, so the daemon refuses it if the file has changed since.
+      this.reloadRequested = false;
+      this.setSnapshot({ ...this.snapshot, checkError: observation.error });
+      return;
+    }
     const version = observationVersion(observation);
     this.observed = observation;
-    this.setSnapshot({ ...this.snapshot, observedVersion: version });
+    this.setSnapshot({
+      ...this.snapshot,
+      observedVersion: version,
+      observedText: observation.status !== "notText",
+      checkError: null,
+    });
+    if (
+      observation.status === "notText" &&
+      (this.snapshot.status === "clean" ||
+        (this.reloadRequested && this.snapshot.status !== "saving"))
+    ) {
+      this.dropText();
+      return;
+    }
     if (this.snapshot.status === "saving") {
       this.observedWhileSaving = observation;
       return;
@@ -177,12 +215,16 @@ export class FileEditorModel {
 
   async overwrite(): Promise<void> {
     if (this.disposed || this.snapshot.status !== "conflict") return;
-    if (this.snapshot.observedVersion.status !== "ready") return;
+    if (this.snapshot.observedVersion.status !== "ready" || !canOverwrite(this.snapshot)) return;
     await this.performWrite(this.snapshot.observedVersion);
   }
 
   async reload(): Promise<void> {
     if (this.disposed) return;
+    if (this.observed.status === "notText") {
+      this.dropText();
+      return;
+    }
     if (this.observed.status !== "ready") {
       this.reloadRequested = true;
       this.refreshObservation?.();
@@ -256,7 +298,7 @@ export class FileEditorModel {
       modifiedAt: result.modifiedAt,
       revision: result.revision,
     };
-    const pending = this.takeObservedWhileSaving();
+    const pending = this.takeObservedWhileSaving(expectedVersion);
     this.persistedContent = content;
     if (pending && !observationMatchesWrite(pending, content, hasBom)) {
       const pendingVersion = observationVersion(pending);
@@ -268,6 +310,7 @@ export class FileEditorModel {
         version: writtenVersion,
         observedVersion: pendingVersion,
         error: null,
+        checkError: null,
       });
       return;
     }
@@ -281,6 +324,7 @@ export class FileEditorModel {
       version: settledVersion,
       observedVersion: settledVersion,
       error: null,
+      checkError: null,
     });
     if (modified) this.scheduleAutosave();
   }
@@ -298,13 +342,36 @@ export class FileEditorModel {
       modified: false,
       version: file.version,
       observedVersion: file.version,
+      observedText: true,
       error: null,
+      checkError: null,
     });
   }
 
-  private takeObservedWhileSaving(): FileEditorObservation | null {
+  /** The file has no text to show, so the pane closes the editor. */
+  private dropText(): void {
+    this.clearAutosave();
+    this.reloadRequested = false;
+    this.saveSequence += 1;
+    this.setSnapshot({
+      ...this.snapshot,
+      status: "clean",
+      content: this.persistedContent,
+      modified: false,
+      error: null,
+      checkError: null,
+    });
+  }
+
+  private takeObservedWhileSaving(
+    replacedVersion: Extract<FileVersion, { status: "ready" }>,
+  ): KnownFileObservation | null {
     const observation = this.observedWhileSaving;
     this.observedWhileSaving = null;
+    // A read of the text this save replaced finished late. It is not a change after the save.
+    if (observation?.status === "ready" && sameVersion(observation.file.version, replacedVersion)) {
+      return null;
+    }
     return observation;
   }
 
@@ -316,6 +383,7 @@ export class FileEditorModel {
       modified: this.snapshot.content !== this.persistedContent,
       observedVersion: version,
       error: version.status === "error" ? version.error : null,
+      checkError: null,
     });
   }
 
@@ -359,10 +427,12 @@ export class FileEditorModel {
 }
 
 export function getFileConflictCallout(snapshot: FileEditorSnapshot): FileConflictCallout | null {
-  if (snapshot.status !== "conflict") return null;
+  if (snapshot.status !== "conflict") {
+    return snapshot.checkError === null ? null : { kind: "checkFailed" };
+  }
   switch (snapshot.observedVersion.status) {
     case "ready":
-      return { kind: "changed", canOverwrite: snapshot.modified };
+      return { kind: "changed", canOverwrite: canOverwrite(snapshot) };
     case "missing":
       return { kind: "deleted" };
     case "error":
@@ -370,6 +440,12 @@ export function getFileConflictCallout(snapshot: FileEditorSnapshot): FileConfli
     default:
       return assertNever(snapshot.observedVersion);
   }
+}
+
+function canOverwrite(snapshot: FileEditorSnapshot): boolean {
+  const { observedVersion, observedText, modified } = snapshot;
+  if (observedVersion.status !== "ready" || !observedText) return false;
+  return modified && observedVersion.size <= MAX_EDITABLE_FILE_BYTES;
 }
 
 function assertNever(value: never): never {
@@ -385,12 +461,23 @@ function detectLineSeparator(content: string): FileLineSeparator {
   return "\n";
 }
 
-function observationVersion(observation: FileEditorObservation): FileVersion {
-  return observation.status === "ready" ? observation.file.version : observation;
+function sameVersion(
+  left: Extract<FileVersion, { status: "ready" }>,
+  right: Extract<FileVersion, { status: "ready" }>,
+): boolean {
+  if (left.revision !== undefined && right.revision !== undefined) {
+    return left.revision === right.revision;
+  }
+  return left.modifiedAt === right.modifiedAt && left.size === right.size;
+}
+
+function observationVersion(observation: KnownFileObservation): FileVersion {
+  if (observation.status === "ready") return observation.file.version;
+  return observation.status === "missing" ? observation : observation.version;
 }
 
 function observationMatchesWrite(
-  observation: FileEditorObservation,
+  observation: KnownFileObservation,
   content: string,
   hasBom: boolean,
 ): boolean {

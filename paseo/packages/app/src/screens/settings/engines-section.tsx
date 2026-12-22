@@ -16,6 +16,7 @@ import {
   claudeCodeViaProxy,
   claudeCodeSummary,
   ENGINES_RPC,
+  isBotsPluginMissingError,
   isEnginesUnsupportedError,
   piSignInStatus,
   piSummary,
@@ -58,7 +59,10 @@ export function EnginesSection({
     } catch (e) {
       // An older daemon: the Bot sign-ins list (it reports availability itself).
       if (isEnginesUnsupportedError(e)) setMode("legacy");
-      else setError((e as Error).message);
+      else if (isBotsPluginMissingError(e)) {
+        setMode("hidden");
+        onAvailabilityChange?.(false);
+      } else setError((e as Error).message);
     }
   }, [serverId, onAvailabilityChange]);
   // Again whenever the screen is shown (back from a sign-in or an install).
@@ -473,8 +477,8 @@ function ClaudeCodeCardView({
         testID="engine-claude-status"
       />
       <Text style={styles.blurb}>
-        Runs your bots on Claude Code on your computer, with OptChat memory. Uses your Claude
-        plan, not extra usage.
+        Runs your bots on Claude Code on your computer, with OptChat memory. Uses your Claude plan,
+        not extra usage.
       </Text>
       {card.warning ? <Text style={[styles.blurb, styles.warn]}>{card.warning}</Text> : null}
       {state === "error" && card.error ? (

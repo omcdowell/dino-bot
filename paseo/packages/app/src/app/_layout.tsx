@@ -73,7 +73,7 @@ import { SessionProvider } from "@/contexts/session-context";
 import { startDesktopPowerResume } from "@/desktop/electron/power-resume";
 import { SidebarCalloutProvider } from "@/contexts/sidebar-callout-context";
 import { ToastProvider } from "@/contexts/toast-context";
-import { VoiceProvider } from "@/contexts/voice-context";
+import { AudioEngineProvider } from "@/contexts/audio-engine-context";
 import {
   resolveStartupBlocker,
   resolveStartupNavigationReady,
@@ -140,6 +140,9 @@ import { isApnsPluginPush } from "@/push-notifications/internal/push-config";
 import { navigateToAgent } from "@/utils/navigate-to-agent";
 import { PluginCacheRestore, PluginCatalogSync } from "@/plugins";
 import { MobileHomeSync } from "@/plugins/mobile-home-runtime";
+import { pluginCache } from "@/plugins/plugin-cache-runtime";
+import { persistedQueries } from "@/data/query-client";
+import { onPageHide } from "@/runtime/page-hide";
 import {
   ensureOsNotificationPermission,
   WEB_NOTIFICATION_CLICK_EVENT,
@@ -411,8 +414,34 @@ async function shouldStartBuiltInDaemon(): Promise<boolean> {
 function HostRuntimeBootstrapProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     const store = getHostRuntimeStore();
-    return bindHostRuntimeAppState(store, AppState);
+    return bindHostRuntimeAppState(
+      {
+        setAppVisible: (visible) => {
+          store.setAppVisible(visible);
+          // The query caches batch their writes (runtime/save-schedule.ts) and a hidden app may be
+          // closed next: write what is pending now, as the replica cache does in setAppVisible.
+          if (!visible) {
+            void pluginCache.flush();
+            void persistedQueries.flush();
+          }
+        },
+      },
+      AppState,
+    );
   }, []);
+
+  // Web: a reload or a closed tab does not always reach AppState, and IndexedDB drops writes made
+  // while the page unloads. Everything a screen showed is saved synchronously here instead: the
+  // replica cache to its unload journal, the query caches to localStorage.
+  useEffect(
+    () =>
+      onPageHide(() => {
+        getHostRuntimeStore().saveBeforeUnload();
+        void pluginCache.flush();
+        void persistedQueries.flush();
+      }),
+    [],
+  );
 
   useEffect(() => startOutboxRuntime(getHostRuntimeStore()), []);
   useEffect(() => registerServiceWorker(), []);
@@ -623,20 +652,19 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
           {themedSidebarChrome}
         </WindowChromeRegion>
       ) : null}
-      {usesCompactExplorerHost ? (
-        <CompactExplorerSidebarHost
-          enabled={chromeEnabled}
-          presentation={explorerSidebarPresentation === "dock" ? "dock" : "overlay"}
+      {/* The same elements around the routes at every width: see ROUTES_KEEP_THEIR_PARENTS. */}
+      <CompactExplorerSidebarHost
+        enabled={chromeEnabled && usesCompactExplorerHost}
+        presentation={explorerSidebarPresentation}
+      >
+        <WindowChromeRegion
+          corners={
+            chromeEnabled && usesCompactExplorerHost ? "both" : appChromeLayout.contentCorners
+          }
         >
-          <WindowChromeRegion corners={chromeEnabled ? "both" : appChromeLayout.contentCorners}>
-            <View style={flexStyle}>{children}</View>
-          </WindowChromeRegion>
-        </CompactExplorerSidebarHost>
-      ) : (
-        <WindowChromeRegion corners={appChromeLayout.contentCorners}>
           <View style={flexStyle}>{children}</View>
         </WindowChromeRegion>
-      )}
+      </CompactExplorerSidebarHost>
     </View>
   );
 
@@ -684,10 +712,10 @@ function AppContainer({ children, chromeEnabled: chromeEnabledOverride }: AppCon
     </View>
   );
 
-  const content = isCompactLayout ? (
-    <MobileGestureWrapper chromeEnabled={chromeEnabled}>{surface}</MobileGestureWrapper>
-  ) : (
-    surface
+  const content = (
+    <MobileGestureWrapper enabled={chromeEnabled && isCompactLayout}>
+      {surface}
+    </MobileGestureWrapper>
   );
 
   return <CommandCenterProvider>{content}</CommandCenterProvider>;
@@ -714,14 +742,15 @@ function SidebarChrome({
   );
 }
 
-function MobileGestureWrapper({
-  children,
-  chromeEnabled,
-}: {
-  children: ReactNode;
-  chromeEnabled: boolean;
-}) {
-  const leftEdgeGesture = useLeftEdgeSwipeGesture(chromeEnabled);
+/**
+ * ROUTES_KEEP_THEIR_PARENTS: the router's children sit under the same elements at every width, so
+ * crossing the compact breakpoint (a window resize, a tablet rotation) never remounts them. A
+ * remounted host stack starts again at its index route, which sends you somewhere else: an open
+ * plugin screen became the host's Plugins settings page. Compact-only chrome is switched on and off
+ * in place (a disabled gesture, an inert explorer host), never added around the routes.
+ */
+function MobileGestureWrapper({ children, enabled }: { children: ReactNode; enabled: boolean }) {
+  const leftEdgeGesture = useLeftEdgeSwipeGesture(enabled);
 
   return (
     <GestureDetector gesture={leftEdgeGesture} touchAction={MOBILE_WEB_GESTURE_TOUCH_ACTION}>
@@ -733,18 +762,20 @@ function MobileGestureWrapper({
 }
 
 function ProvidersWrapper({ children }: { children: ReactNode }) {
+  // Host sessions (and the plugin cache restore under them) start before the appearance settings
+  // load: they draw nothing, and the cached screens are ready sooner when the screens mount.
   return (
-    <AppearanceProvider>
-      <VoiceProvider>
+    <AudioEngineProvider>
+      <HostSessionManager />
+      <AppearanceProvider>
         <DesktopWindowControlsSync />
         <OfferLinkListener />
-        <HostSessionManager />
         <FaviconStatusSync />
         {/* Writes the phone-home record that the cold-start redirect reads (paseo:mobile-home). */}
         <MobileHomeSync />
         {children}
-      </VoiceProvider>
-    </AppearanceProvider>
+      </AppearanceProvider>
+    </AudioEngineProvider>
   );
 }
 

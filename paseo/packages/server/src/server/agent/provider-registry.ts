@@ -26,7 +26,6 @@ import {
 import { normalizeAgentModelDefinition } from "./agent-sdk-types.js";
 import { runProviderRefreshActivity } from "./provider-refresh-deadline.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
-import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
@@ -34,8 +33,6 @@ import type {
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
-import { MockLoadTestAgentClient } from "./providers/mock-load-test-agent.js";
-import { MockSlowProviderClient } from "./providers/mock-slow-provider.js";
 import { ToolPolicyUnsupportedError, mergeProviderOptions } from "./provider-options.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
@@ -90,13 +87,16 @@ export interface BuildProviderRegistryOptions {
   runtimeSettings?: AgentProviderRuntimeSettingsMap;
   providerOverrides?: Record<string, ProviderOverride>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  managedProcesses?: ManagedProcessRegistry;
-  isDev?: boolean;
+  /**
+   * Factories for the dev-only providers (DEV_AGENT_PROVIDER_DEFINITIONS). Absent in
+   * production, so those providers are neither listed nor loaded.
+   */
+  devProviders?: DevProviderFactories;
 }
 
 interface ProviderClientFactoryOptions extends Pick<
   BuildProviderRegistryOptions,
-  "workspaceGitService" | "managedProcesses"
+  "workspaceGitService"
 > {
   customProvider?: {
     id: string;
@@ -105,11 +105,19 @@ interface ProviderClientFactoryOptions extends Pick<
   };
 }
 
-type ProviderClientFactory = (
+export type ProviderClientFactory = (
   logger: Logger,
   runtimeSettings?: ProviderRuntimeSettings,
   options?: ProviderClientFactoryOptions,
 ) => AgentClient;
+
+export type DevProviderFactories = Record<string, ProviderClientFactory>;
+
+/** The mock providers, loaded on demand so a production daemon never imports them. */
+export async function loadMockProviderFactories(): Promise<DevProviderFactories> {
+  const { MOCK_PROVIDER_FACTORIES } = await import("./providers/mock-providers.js");
+  return MOCK_PROVIDER_FACTORIES;
+}
 
 interface ResolvedProvider {
   definition: AgentProviderDefinition;
@@ -143,12 +151,13 @@ const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
       logger,
       runtimeSettings,
     }),
-  mock: (logger) => new MockLoadTestAgentClient(logger),
-  "mock-slow": () => new MockSlowProviderClient(),
 };
 
-function getProviderClientFactory(provider: string): ProviderClientFactory {
-  const factory = PROVIDER_CLIENT_FACTORIES[provider];
+function getProviderClientFactory(
+  provider: string,
+  devProviders: DevProviderFactories | undefined,
+): ProviderClientFactory {
+  const factory = PROVIDER_CLIENT_FACTORIES[provider] ?? devProviders?.[provider];
   if (!factory) {
     throw new Error(`No provider client factory registered for '${provider}'`);
   }
@@ -686,18 +695,21 @@ function resolveRegisteredProvider(input: RegisteredProvider): ResolvedProvider 
 function buildResolvedBuiltinProviders(
   providerOverrides: Record<string, ProviderOverride>,
   runtimeSettings: AgentProviderRuntimeSettingsMap | undefined,
-  options: Pick<BuildProviderRegistryOptions, "workspaceGitService" | "managedProcesses">,
-  isDev: boolean,
+  options: Pick<BuildProviderRegistryOptions, "workspaceGitService" | "devProviders">,
 ): Map<string, ResolvedProvider> {
   const resolvedProviders = new Map<string, ResolvedProvider>();
+  const { devProviders } = options;
 
-  const definitions = isDev
-    ? [...AGENT_PROVIDER_DEFINITIONS, ...DEV_AGENT_PROVIDER_DEFINITIONS]
+  const definitions = devProviders
+    ? [
+        ...AGENT_PROVIDER_DEFINITIONS,
+        ...DEV_AGENT_PROVIDER_DEFINITIONS.filter((definition) => definition.id in devProviders),
+      ]
     : AGENT_PROVIDER_DEFINITIONS;
 
   for (const definition of definitions) {
     const override = providerOverrides[definition.id];
-    const factory = getProviderClientFactory(definition.id);
+    const factory = getProviderClientFactory(definition.id, devProviders);
     resolvedProviders.set(
       definition.id,
       resolveRegisteredProvider({
@@ -707,7 +719,6 @@ function buildResolvedBuiltinProviders(
         createClient: (logger, settings) =>
           factory(logger, settings, {
             workspaceGitService: options.workspaceGitService,
-            managedProcesses: options.managedProcesses,
           }),
         contract: PROVIDER_CONTRACTS[definition.id] ?? UNSUPPORTED_PROVIDER_CONTRACT,
       }),
@@ -721,7 +732,7 @@ function addDerivedProviders(
   logger: Logger,
   resolvedProviders: Map<string, ResolvedProvider>,
   providerOverrides: Record<string, ProviderOverride>,
-  options: Pick<BuildProviderRegistryOptions, "managedProcesses">,
+  devProviders: DevProviderFactories | undefined,
 ): void {
   for (const [providerId, override] of Object.entries(providerOverrides)) {
     if (resolvedProviders.has(providerId) || BUILTIN_PROVIDER_IDS.includes(providerId)) {
@@ -750,7 +761,7 @@ function addDerivedProviders(
       toRuntimeSettings(override),
     );
     const baseDefinition = baseProvider.definition;
-    const baseFactory = getProviderClientFactory(baseProviderId);
+    const baseFactory = getProviderClientFactory(baseProviderId, devProviders);
     const providerOptions = configuredProviderOptions(override) ?? baseProvider.providerOptions;
 
     resolvedProviders.set(providerId, {
@@ -762,9 +773,8 @@ function addDerivedProviders(
       enabled: override.enabled !== false,
       derivedFromProviderId: baseProviderId,
       providerOptions,
-      createBaseClient: (logger) =>
-        baseFactory(logger, mergedRuntimeSettings, {
-          managedProcesses: options.managedProcesses,
+      createBaseClient: (clientLogger) =>
+        baseFactory(clientLogger, mergedRuntimeSettings, {
           customProvider: {
             id: providerId,
             label: override.label ?? providerId,
@@ -782,15 +792,10 @@ export function buildProviderRegistry(
 ): Record<AgentProvider, ProviderDefinition> {
   const runtimeSettings = options?.runtimeSettings;
   const providerOverrides = options?.providerOverrides ?? {};
-  const resolvedProviders = buildResolvedBuiltinProviders(
-    providerOverrides,
-    runtimeSettings,
-    {
-      workspaceGitService: options?.workspaceGitService,
-      managedProcesses: options?.managedProcesses,
-    },
-    options?.isDev === true,
-  );
+  const resolvedProviders = buildResolvedBuiltinProviders(providerOverrides, runtimeSettings, {
+    workspaceGitService: options?.workspaceGitService,
+    devProviders: options?.devProviders,
+  });
   for (const [provider, definition] of Object.entries(options?.pluginProviders ?? {})) {
     if (resolvedProviders.has(provider)) {
       throw new Error(`Plugin provider '${provider}' conflicts with a built-in provider`);
@@ -813,9 +818,7 @@ export function buildProviderRegistry(
       }),
     );
   }
-  addDerivedProviders(logger, resolvedProviders, providerOverrides, {
-    managedProcesses: options?.managedProcesses,
-  });
+  addDerivedProviders(logger, resolvedProviders, providerOverrides, options?.devProviders);
 
   return Object.fromEntries(
     [...resolvedProviders.entries()].map(([provider, resolved]) => [

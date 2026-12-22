@@ -10,12 +10,12 @@ import type { ModelChoice } from './compactor.ts';
  * - compaction: the ongoing memory compactor (one short call per message and per merge). Only the common sign-ins
  *   have one (the owner, 15 Nov: "default compactor model should be sonnet 5.5 medium if claude, sol 6.1 low if
  *   chatgpt. anything else is not common enough to need defaults we can just let the user choose"): Claude (login or
- *   API key) Sonnet 5.5 medium, ChatGPT (Codex login) GPT-6.1 Sol low. Elsewhere none: setup asks the user to pick.
+ *   API key) Sonnet medium, today 5.6, ChatGPT (Codex login) GPT-6.1 Sol low. Elsewhere none: setup asks the user to pick.
  * - importCompaction: the one-off compactor for the first import of old chats. It makes ~9 calls per imported
  *   message, so it is the cheapest model that still writes a usable 512-byte summary line.
  *
- * Prices are USD per million tokens, copied from pi-ai 1.0.2's model list (models.generated.js), used only for
- * the import estimate. Subscription logins (Claude, ChatGPT, Copilot) are not billed per token; for those the
+ * Prices are USD per million tokens, copied from the model list of the pi we ship (pi-ai 1.11.0), used only for
+ * the import estimate. test/pi-models.test.mjs (root suite) fails when a model here is not in that list. Subscription logins (Claude, ChatGPT, Copilot) are not billed per token; for those the
  * estimate shows the API-equivalent value and a share of the plan's weekly allowance (see `weeklyUsd`).
  */
 export interface Price {
@@ -35,8 +35,8 @@ export interface Defaults {
   importCompaction: ModelChoice;
   /** Price of importCompaction, for the estimate. */
   importPrice: Price;
-  /** Billing: tokens are paid per token (api), drawn from a plan allowance (plan), per request (requests), or free. */
-  billing: 'api' | 'plan' | 'requests' | 'free';
+  /** Billing: tokens are paid per token (api), drawn from a plan's limits (plan) or its paid credits (credits), or free. */
+  billing: 'api' | 'plan' | 'credits' | 'free';
   /**
    * Rough API-equivalent USD a plan allows per week, for the "~Y% of your weekly limit" line. A GUESS: providers
    * do not publish token limits. Undefined means the warning gives tokens and dollars only.
@@ -48,20 +48,20 @@ export interface Defaults {
 const m = (provider: string, model: string, thinking: ModelChoice['thinking'] = 'medium'): ModelChoice => ({ provider, model, thinking });
 /**
  * The import compactor on Anthropic sign-ins (the owner's rec 23, 27 Oct): the latest Haiku. One constant: flip it
- * back to 'claude-haiku-4-5' if a sign-in lacks 5.5. pi-ai 1.0.2 has no 5.5 price yet, so the estimate uses
- * Haiku 4.5's price (HAIKU) as a stand-in.
+ * back to 'claude-haiku-4-5' if a sign-in lacks 5.5. HAIKU is its price up to 100k input tokens a request (an
+ * import call sends about 10k); above that pi-ai lists five times as much.
  */
 export const ANTHROPIC_IMPORT_MODEL = 'claude-haiku-5-5';
-const HAIKU: Price = { input: 1, output: 5, cacheRead: 0.1, cacheWrite: 1.25 };
+const HAIKU: Price = { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 };
 const FREE: Price = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
 
 export const MODEL_DEFAULTS = {
   'claude-pro': {
     label: 'Claude Pro (Claude login)',
     provider: 'anthropic',
-    main: m('anthropic', 'claude-sonnet-5-5'),
-    worker: m('anthropic', 'claude-sonnet-5-5'),
-    compaction: m('anthropic', 'claude-sonnet-5-5', 'medium'),
+    main: m('anthropic', 'claude-sonnet-5-6'),
+    worker: m('anthropic', 'claude-sonnet-5-6'),
+    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'plan',
@@ -71,9 +71,9 @@ export const MODEL_DEFAULTS = {
   'claude-max': {
     label: 'Claude Max (Claude login)',
     provider: 'anthropic',
-    main: m('anthropic', 'claude-opus-5-5'),
-    worker: m('anthropic', 'claude-sonnet-5-5'),
-    compaction: m('anthropic', 'claude-sonnet-5-5', 'medium'),
+    main: m('anthropic', 'claude-opus-5-6'),
+    worker: m('anthropic', 'claude-sonnet-5-6'),
+    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'plan',
@@ -83,9 +83,9 @@ export const MODEL_DEFAULTS = {
   'anthropic-api': {
     label: 'Anthropic API key',
     provider: 'anthropic',
-    main: m('anthropic', 'claude-sonnet-5-5'),
-    worker: m('anthropic', 'claude-sonnet-5-5'),
-    compaction: m('anthropic', 'claude-sonnet-5-5', 'medium'),
+    main: m('anthropic', 'claude-sonnet-5-6'),
+    worker: m('anthropic', 'claude-sonnet-5-6'),
+    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'api',
@@ -114,20 +114,21 @@ export const MODEL_DEFAULTS = {
   copilot: {
     label: 'GitHub Copilot',
     provider: 'github-copilot',
+    // pi 1.11.0 lists no 5.6 model for Copilot.
     main: m('github-copilot', 'claude-sonnet-5.5'),
     worker: m('github-copilot', 'claude-sonnet-5.5'),
-    importCompaction: m('github-copilot', 'gpt-5-mini', 'low'),
-    importPrice: { input: 0.25, output: 2, cacheRead: 0.025, cacheWrite: 0 },
-    billing: 'requests',
-    note: 'gpt-5-mini is a 0x (included) model on paid Copilot plans; check before changing it.',
+    importCompaction: m('github-copilot', 'gpt-6-luna', 'low'),
+    importPrice: { input: 0.1, output: 0.5, cacheRead: 0.01, cacheWrite: 0.125 },
+    billing: 'credits',
+    note: 'gpt-6-luna is the cheapest model pi lists for Copilot now that gpt-5-mini is gone. Copilot agents spend AI credits ($0.01 each) at a rate set by the model.',
   },
   openrouter: {
     label: 'OpenRouter',
     provider: 'openrouter',
-    main: m('openrouter', 'anthropic/claude-sonnet-5.5'),
-    worker: m('openrouter', 'anthropic/claude-sonnet-5.5'),
+    main: m('openrouter', 'anthropic/claude-sonnet-5.6'),
+    worker: m('openrouter', 'anthropic/claude-sonnet-5.6'),
     importCompaction: m('openrouter', 'google/gemini-3.8-flash', 'off'),
-    importPrice: { input: 0.75, output: 3.75, cacheRead: 0.075, cacheWrite: 0 },
+    importPrice: { input: 0.825, output: 4.125, cacheRead: 0.0825, cacheWrite: 0.041667 },
     billing: 'api',
   },
   google: {
@@ -144,7 +145,7 @@ export const MODEL_DEFAULTS = {
     provider: 'openrouter',
     main: m('openrouter', 'nvidia/nemotron-3-ultra-550b-a55b:free'),
     worker: m('openrouter', 'nvidia/nemotron-3-ultra-550b-a55b:free'),
-    importCompaction: m('openrouter', 'qwen/qwen3.8-27b:free', 'off'),
+    importCompaction: m('openrouter', 'nvidia/nemotron-3.5-lightning:free', 'off'),
     importPrice: FREE,
     billing: 'free',
     note: 'Free models are rate limited (tens of requests a minute, a daily cap): an import runs for days, pausing at each limit.',
@@ -152,8 +153,8 @@ export const MODEL_DEFAULTS = {
   'opencode-free': {
     label: 'Free (OpenCode Zen free models)',
     provider: 'opencode',
-    main: m('opencode', 'nemotron-3-ultra-free'),
-    worker: m('opencode', 'nemotron-3-ultra-free'),
+    main: m('opencode', 'nemotron-3.5-super-vl-free'),
+    worker: m('opencode', 'nemotron-3.5-super-vl-free'),
     importCompaction: m('opencode', 'nemotron-3.5-lightning-free', 'off'),
     importPrice: FREE,
     billing: 'free',

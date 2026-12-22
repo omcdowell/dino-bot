@@ -141,7 +141,7 @@ export function summariesLine(engine: EngineMenuEntry): string {
 export function summariesInfo(
   engine: EngineMenuEntry,
   chat: ChatRun | null,
-): { engine: string; label: string; how: string; choices: Array<"auto" | CompactorRunner>; model: string | null } | null {
+): { engine: string; label: string; how: string; choices: Array<"auto" | CompactorRunner>; model: string | null; claude?: string } | null {
   if (!engine.runners) return null;
   const own = engine.summaries.runner === "engine";
   const fixed = own ? engine.summaries.model : undefined;
@@ -152,6 +152,7 @@ export function summariesInfo(
     how: engine.summaries.how,
     choices: engine.runners,
     model: fixed ? `${fixed.id} · ${fixed.level}` : model ? `${model}${chat?.thinkingOptionId ? ` · ${chat.thinkingOptionId}` : ""}` : null,
+    ...(own && engine.summaries.claude ? { claude: engine.summaries.claude } : {}),
   };
 }
 

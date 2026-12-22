@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-// Generates src/licences/licences.generated.json for Settings -> About -> Licences (release/app):
+// Generates src/licences/licences.generated.txt (JSON) for Settings -> About -> Licences (release/app).
+// It ships as a text asset (src/on-demand/text-asset), read when the screen opens, not in the JS bundle:
 //   - the product notice (the repo NOTICE: DinoBot, Copyright 2026 omcdowell, modified Paseo,
 //     brand assets not licensed), shown first in the public build,
 //   - the app's own licence (the repo LICENSE: Apache-2.0, Copyright (c) 2025-present Mohamed Boudra),
@@ -17,7 +18,7 @@ import { fileURLToPath } from "node:url";
 
 const APP = join(dirname(fileURLToPath(import.meta.url)), "..");
 const REPO = join(APP, "..", "..");
-const OUT = join(APP, "src", "licences", "licences.generated.json");
+const OUT = join(APP, "src", "licences", "licences.generated.txt");
 
 /** Parts that are not npm dependencies of the app but ship with the product (the host software). */
 const EXTRA = [

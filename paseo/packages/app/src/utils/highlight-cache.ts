@@ -1,4 +1,8 @@
-import { highlightCode, type HighlightToken } from "@getpaseo/highlight";
+import {
+  highlightCodeIncremental,
+  type CodeHighlight,
+  type HighlightToken,
+} from "@getpaseo/highlight";
 
 // Shared, theme-independent tokenization + cache for syntax highlighting.
 // Used by markdown code blocks, file preview, and tool-call detail blocks
@@ -44,6 +48,31 @@ class LRUCache<K, V> {
 
 const tokenizationCache = new LRUCache<string, HighlightToken[][]>(200);
 
+// The last few highlights, kept resumable. A streaming code fence asks for its code again with
+// every chunk; each new text extends an earlier one, so it resumes from that highlight instead of
+// starting over.
+interface HighlightSession {
+  ext: string;
+  highlight: CodeHighlight;
+}
+const MAX_SESSIONS = 8;
+const sessions: HighlightSession[] = [];
+
+function highlightResuming(code: string, ext: string): HighlightToken[][] {
+  let index = -1;
+  for (let i = sessions.length - 1; i >= 0; i--) {
+    if (sessions[i].ext === ext && code.startsWith(sessions[i].highlight.code)) {
+      index = i;
+      break;
+    }
+  }
+  const previous = index >= 0 ? sessions.splice(index, 1)[0].highlight : null;
+  const highlight = highlightCodeIncremental(code, `x.${ext}`, previous);
+  sessions.push({ ext, highlight });
+  if (sessions.length > MAX_SESSIONS) sessions.shift();
+  return highlight.lines;
+}
+
 // Tokenize `code` to per-line tokens, cached. Returns null when the language is
 // unsupported, the input is over the size cap, or parsing throws — callers then
 // render plain text.
@@ -55,7 +84,7 @@ export function tokenizeToLines(code: string, ext: string | null): HighlightToke
   if (cached) return cached;
   let lines: HighlightToken[][];
   try {
-    lines = highlightCode(code, `x.${ext}`);
+    lines = highlightResuming(code, ext);
   } catch {
     return null;
   }

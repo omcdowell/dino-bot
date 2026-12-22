@@ -307,8 +307,8 @@ describe("PluginRegistry: phone-home device cache", () => {
   });
 
   it("restores the cached home with a host forwarder before the host has a client", async () => {
-    const { createHostClientForwarder, restoreCachedPlugins } =
-      await import("./plugin-cache-runtime");
+    const { restoreCachedPlugins } = await import("./plugin-cache-runtime");
+    const { createHostClientForwarder } = await import("./host-client-forwarder");
     const entry = {
       id: "bots",
       clientBundle: bundle("one"),
@@ -323,9 +323,17 @@ describe("PluginRegistry: phone-home device cache", () => {
       forget: async () => {},
     };
 
+    let hostClient: DaemonClient | null = null;
+    const listeners = new Set<() => void>();
     const restored = await restoreCachedPlugins({
       serverId: "host-a",
-      client: createHostClientForwarder(() => null),
+      client: createHostClientForwarder({
+        getClient: () => hostClient,
+        subscribe: (listener) => {
+          listeners.add(listener);
+          return () => listeners.delete(listener);
+        },
+      }),
       audio,
       isCancelled: () => false,
       cache,
@@ -336,7 +344,13 @@ describe("PluginRegistry: phone-home device cache", () => {
     expect(restored).toBe(true);
     expect(cached?.source).toBe("cache");
     expect(cached?.queryClient.getQueryData(["bots", "list"])).toEqual(["flint"]);
-    await expect(cached?.invoke("bots.list", {})).rejects.toThrow("not connected");
+    // A call made before the host connects waits for its client instead of failing.
+    const answer = cached?.invoke("bots.list", {});
+    hostClient = {
+      invokePluginRpc: async (pluginId: string, method: string) => `${pluginId}.${method}`,
+    } as unknown as DaemonClient;
+    for (const listener of Array.from(listeners)) listener();
+    await expect(answer).resolves.toBe("bots.bots.list");
     expect(pluginRegistry.hasCatalog("host-a")).toBe(true);
   });
 });

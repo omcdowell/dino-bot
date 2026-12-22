@@ -5,7 +5,7 @@ import { strict as assert } from "node:assert";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { after, describe, it } from "node:test";
+import { after, afterEach, beforeEach, describe, it, mock } from "node:test";
 import type { ProviderEvent } from "@getpaseo/plugin/server/provider";
 import { CcHost } from "../server/cc/engine";
 import { createCcProvider } from "../server/cc/provider";
@@ -37,11 +37,15 @@ function viewMod() {
   return { step: hooks.get("turn.step")!, calls, $ };
 }
 
-/** Runs the mod's turn.step over a response made of `chunks` (a number waits that many ms); returns what it yielded. */
+/**
+ * Runs the mod's turn.step over a response made of `chunks` (a number moves the clock on that many ms); returns what
+ * it yielded. The view-mod cases run on a mock clock (Date only): the mod's 250 ms throttle then sees exactly the
+ * gaps the chunks script, not however long a loaded host took between two chunks.
+ */
 async function runStep(step: Function, $: unknown, e: object, chunks: Array<object | number>, result: object) {
   async function* next() {
     for (const c of chunks) {
-      if (typeof c === "number") await tick(c);
+      if (typeof c === "number") mock.timers.tick(c);
       else yield c;
     }
     return result;
@@ -56,6 +60,8 @@ async function runStep(step: Function, $: unknown, e: object, chunks: Array<obje
 }
 
 describe("view mod: a step's thinking", () => {
+  beforeEach(() => mock.timers.enable({ apis: ["Date"] }));
+  afterEach(() => mock.timers.reset());
   it("goes to the engine before the answer, the whole block each time; chunks pass on unchanged", async () => {
     const { step, calls, $ } = viewMod();
     const chunks = [

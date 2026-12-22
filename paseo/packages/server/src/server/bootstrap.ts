@@ -144,6 +144,7 @@ import {
 } from "./agent/tools/paseo-tools.js";
 import type { PaseoToolRuntimeContext } from "./agent/tools/types.js";
 import { createAgentProviderRuntime } from "./agent/provider-runtime.js";
+import { loadMockProviderFactories, type DevProviderFactories } from "./agent/provider-registry.js";
 import { bootstrapWorkspaceRegistries } from "./workspace-registry-bootstrap.js";
 import { WorkspaceReconciliationService } from "./workspace-reconciliation-service.js";
 import {
@@ -205,12 +206,6 @@ import { WorkspaceScriptRuntimeStore } from "./workspace-script-runtime-store.js
 import { createWorkspaceScriptsService } from "./session/workspace-scripts/workspace-scripts-service.js";
 import { assertWorkspaceAutomationAllowedForWorkspace } from "./workspace-automation-gate.js";
 import { spawnWorkspaceScript } from "./worktree-bootstrap.js";
-import {
-  createManagedProcessRegistry,
-  createSystemManagedProcessTable,
-  type ManagedProcessRegistry,
-} from "./managed-processes/managed-processes.js";
-import { terminateWithTreeKill } from "../utils/tree-kill.js";
 import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
@@ -470,7 +465,6 @@ export interface PaseoDaemonConfig {
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
   pushNotificationSender?: PushNotificationSender;
-  managedProcesses?: ManagedProcessRegistry;
   configReload?: {
     env: NodeJS.ProcessEnv;
     cli?: CliConfigOverrides;
@@ -512,30 +506,11 @@ function resolveBuiltinPluginLoader(dependencies: PaseoDaemonDependencies): Buil
   return dependencies.builtinPlugins ?? new BuiltinPluginLoader();
 }
 
-function createBootstrapManagedProcessRegistry(
-  config: Pick<PaseoDaemonConfig, "paseoHome" | "managedProcesses">,
-  logger: Logger,
-): ManagedProcessRegistry {
-  if (config.managedProcesses) {
-    return config.managedProcesses;
-  }
-
-  return createManagedProcessRegistry({
-    paseoHome: config.paseoHome,
-    processTable: createSystemManagedProcessTable(),
-    terminateProcess: terminateWithTreeKill,
-    logger,
-  });
-}
-
-async function reconcileManagedProcessLedger(
-  managedProcesses: ManagedProcessRegistry,
-  logger: Logger,
-): Promise<void> {
-  const reapResult = await managedProcesses.reapStale();
-  if (reapResult.checked > 0 || reapResult.errors.length > 0) {
-    logger.info(reapResult, "Managed helper process ledger reconciled");
-  }
+/** The dev-only provider factories; loaded only when they are on, so production never imports the mocks. */
+async function loadDevProviders(
+  config: Pick<PaseoDaemonConfig, "isDev">,
+): Promise<DevProviderFactories | undefined> {
+  return config.isDev === true ? await loadMockProviderFactories() : undefined;
 }
 
 function mountWebUi(app: express.Application, config: PaseoDaemonConfig, logger: Logger): void {
@@ -658,13 +633,6 @@ export async function createPaseoDaemon(
 
   const serverId = getOrCreateServerId(config.paseoHome, { logger });
   const daemonKeyPair = await loadOrCreateDaemonKeyPair(config.paseoHome, logger);
-  const managedProcesses = createBootstrapManagedProcessRegistry(config, logger);
-  // Reconcile the helper-process ledger in the background so it never blocks the
-  // daemon from coming up; terminating a live leftover can take a few seconds.
-  // Best-effort, so a failure is logged here rather than crashing startup.
-  void reconcileManagedProcessLedger(managedProcesses, logger).catch((error) => {
-    logger.warn({ err: error }, "Failed to reconcile managed helper process ledger");
-  });
   let relayRuntime: RelayRuntime | null = null;
 
   const staticDir = config.staticDir;
@@ -966,8 +934,7 @@ export async function createPaseoDaemon(
       runtimeSettings: config.agentProviderSettings,
       providerOverrides: config.providerOverrides,
       workspaceGitService,
-      managedProcesses,
-      isDev: config.isDev === true,
+      devProviders: await loadDevProviders(config),
       extraClients: config.agentClients,
     },
   });

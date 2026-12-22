@@ -10,6 +10,7 @@ import { isFdroidBuild } from "@/constants/build-profile";
 import { isNative } from "@/constants/platform";
 import { RELEASE_POLICY } from "@/constants/flavour";
 import type { Theme } from "@/styles/theme";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 /** Relay pairing off (public flavour): the pasted link is a direct Tailscale offer, not a relay. */
 const PASTE_LINK_TAILNET_DESCRIPTION = "From your computer's setup. Connects through Tailscale.";
@@ -60,6 +61,7 @@ export function AddHostMethodModal({
   onScanQr,
   onPasteLink,
 }: AddHostMethodModalProps) {
+  useOtaReloadHold("pairing", visible);
   const { t } = useTranslation();
   const header = useMemo<SheetHeader>(() => ({ title: t("pairing.connectionMethods.title") }), [t]);
 

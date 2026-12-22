@@ -1,3 +1,4 @@
+import { highlightCode } from "@getpaseo/highlight";
 import { describe, expect, it } from "vitest";
 import {
   extensionFromPath,
@@ -49,6 +50,28 @@ describe("tokenizeToLines", () => {
     const first = tokenizeToLines("const cached = true;", "ts");
     const second = tokenizeToLines("const cached = true;", "ts");
     expect(first).toBe(second);
+  });
+});
+
+describe("tokenizeToLines while a code fence streams", () => {
+  const source = Array.from(
+    { length: 60 },
+    (_, i) =>
+      `export function step${i}(value: number): string {\n  return \`#\${value + ${i}}\`; // ${i}\n}`,
+  ).join("\n");
+
+  it("matches a full highlight at every chunk and keeps the tokens of finished lines", () => {
+    let previous: ReturnType<typeof tokenizeToLines> = null;
+    for (let end = 50; end < source.length + 50; end += 50) {
+      const code = source.slice(0, Math.min(end, source.length));
+      const lines = tokenizeToLines(code, "ts");
+      expect(lines).toEqual(highlightCode(code, "x.ts"));
+      if (previous && lines) {
+        // The first line was finished long ago: the same token array is reused.
+        expect(lines[0]).toBe(previous[0]);
+      }
+      previous = lines;
+    }
   });
 });
 

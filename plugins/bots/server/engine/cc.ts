@@ -153,7 +153,7 @@ export function ccSession(bot: string, engine: CcEngine, launch: Pick<CcLaunch, 
         emit({ type: "usage", turn, usage: { kind: "turn", raw: e.usage } });
         return;
       case "extra-usage":
-        emit({ type: "usage", turn, usage: { kind: "compaction", costUsd: e.costUsd, model: e.model, raw: e.tokens } });
+        emit({ type: "usage", turn, usage: { kind: "compaction", costUsd: e.costUsd, model: e.model, engine: e.engine, ...(e.inRun ? { inRun: true } : {}), raw: e.tokens } });
         return;
       case "rate-limits":
         emit({ type: "usage", turn, usage: { kind: "turn", rateLimits: e.rateLimits } });

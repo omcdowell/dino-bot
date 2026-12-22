@@ -6,7 +6,6 @@ import { openCommandCenter } from "./command-center";
 import { expectAppRoute } from "./route-assertions";
 import type { SeededWorkspace } from "./seed-client";
 import { getServerId } from "./server-id";
-import { expectTerminalTabOpen } from "./workspace-tabs";
 
 function action(panel: Locator, title: string): Locator {
   const escapedTitle = title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -38,8 +37,9 @@ export async function expectDefaultWorkspaceActions(panel: Locator): Promise<voi
   await expect(panel.getByText("Workspace actions", { exact: true })).toBeVisible({
     timeout: 30_000,
   });
-  await expect(action(panel, "New agent")).toBeVisible();
+  // 1bbbca1a74 removed the New agent, New terminal, Home and Add project entries.
   await expect(action(panel, "Commit")).toBeVisible();
+  await expect(action(panel, "New agent")).toHaveCount(0);
   await expect(action(panel, "Push")).toHaveCount(0);
   await expect(action(panel, "New terminal")).toHaveCount(0);
   await expect(action(panel, "Split pane right")).toHaveCount(0);
@@ -52,17 +52,20 @@ export async function expectWorkspaceActionsAvailableThroughSearch(panel: Locato
   await input.fill("push");
   await expect(action(panel, "Push")).toBeVisible();
 
-  await input.fill("home");
-  await expect(action(panel, "Home")).toBeVisible();
+  await input.fill("schedules");
+  await expect(action(panel, "Schedules")).toBeVisible();
 
   await input.fill("git");
   await expect.poll(() => panel.getByRole("button").count()).toBeGreaterThan(1);
 }
 
-export async function createTerminalFromCommandCenter(page: Page, panel: Locator): Promise<void> {
-  await panel.getByTestId("command-center-input").fill("terminal");
+/** Terminals went in 1bbbca1a74; Open Files is the kept action that dispatches into the workspace. */
+export async function openFilesFromCommandCenter(page: Page, panel: Locator): Promise<void> {
+  const explorer = page.getByTestId("workspace-explorer-sidebar");
+  await expect(explorer).toHaveCount(0);
+  await panel.getByTestId("command-center-input").fill("open files");
   await page.keyboard.press("Enter");
-  await expectTerminalTabOpen(page);
+  await expect(explorer).toBeVisible();
 }
 
 export async function runWorkspaceActionFromCommandCenter(

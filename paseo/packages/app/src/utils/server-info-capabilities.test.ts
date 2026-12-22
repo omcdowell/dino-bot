@@ -22,7 +22,7 @@ describe("server-info-capabilities", () => {
     expect(getServerCapabilities({ serverInfo })).toBeNull();
   });
 
-  it("returns the matching voice capability state by mode", () => {
+  it("returns the dictation capability state", () => {
     const capabilities: ServerCapabilities = {
       voice: {
         dictation: {
@@ -43,12 +43,6 @@ describe("server-info-capabilities", () => {
         mode: "dictation",
       }),
     ).toEqual(capabilities.voice?.dictation);
-    expect(
-      getVoiceReadinessState({
-        serverInfo,
-        mode: "voice",
-      }),
-    ).toEqual(capabilities.voice?.voice);
   });
 
   it("returns null when capability is enabled and has no reason", () => {

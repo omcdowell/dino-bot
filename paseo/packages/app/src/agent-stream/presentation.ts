@@ -1,7 +1,12 @@
 import type { AssistantMessageItem, StreamItem, UserMessageItem } from "@/types/stream";
 import type { TimelineItemTransform } from "@/plugins/timeline/model";
 import { projectPluginTimelineItems } from "@/plugins/timeline/projection";
-import { splitMarkdownBlocks } from "@/utils/split-markdown-blocks";
+import {
+  hasLinkReferenceRole,
+  placeLinkReferenceDefinitions,
+  splitMarkdownBlockParts,
+  type MarkdownBlockPart,
+} from "@/utils/split-markdown-blocks";
 import {
   prepareToolCallHistory,
   projectToolCallDetailLevel,
@@ -15,6 +20,20 @@ interface PresentationInput {
   transform: TimelineItemTransform | undefined;
   level: ToolCallDetailLevel;
   isTurnActive: boolean;
+}
+
+/** How a message was last split: its blocks and the row each shows. */
+interface MessageSplit {
+  /** Starts are offsets into the message text. */
+  parts: MarkdownBlockPart[];
+  /** Indexes of the parts with `hasLinkReferenceRole`: the only ones placement reads. */
+  candidates: number[];
+  /** Placement's texts for these parts. */
+  placed: Map<number, string>;
+  /** By block index. A last block that renders nothing has no row. */
+  rows: AssistantMessageItem[];
+  /** The index of the row holding the trailing blank lines. */
+  lastRow: number;
 }
 
 function retainItems(previous: StreamItem[], next: StreamItem[]): StreamItem[] {
@@ -39,13 +58,73 @@ export function getStreamItemMessageId(item: StreamItem): string {
  * reading position and weakens fork-boundary resolution.
  */
 function isReusableBlock(block: AssistantMessageItem, source: AssistantMessageItem, id: string) {
+  return block.id === id && isSameSourceState(block, source);
+}
+
+function isSameSourceState(a: AssistantMessageItem, b: AssistantMessageItem) {
   return (
-    block.id === id &&
-    block.turnId === source.turnId &&
-    block.timestamp.getTime() === source.timestamp.getTime() &&
-    block.timelineCursor?.epoch === source.timelineCursor?.epoch &&
-    block.timelineCursor?.seq === source.timelineCursor?.seq
+    a.turnId === b.turnId &&
+    a.timestamp.getTime() === b.timestamp.getTime() &&
+    a.timelineCursor?.epoch === b.timelineCursor?.epoch &&
+    a.timelineCursor?.seq === b.timelineCursor?.seq
   );
+}
+
+/**
+ * What `/\n\s*$/` matches: the trailing whitespace from its first line break on. Scans
+ * back from the end instead of trying every line break of a long message.
+ */
+function trailingBlankLines(text: string): string {
+  let start = text.length;
+  while (start > 0 && /\s/.test(text[start - 1]!)) start -= 1;
+  const lineBreak = text.indexOf("\n", start);
+  return lineBreak === -1 ? "" : text.slice(lineBreak);
+}
+
+/**
+ * How many of the previous split's parts stay settled when `text` arrives. Only an append
+ * keeps any: canonical text replacements are parsed afresh instead of joining fragments.
+ */
+function settledPartCount(
+  previousSource: AssistantMessageItem | undefined,
+  previous: MessageSplit,
+  text: string,
+): number {
+  if (!previousSource || !text.startsWith(previousSource.text)) return 0;
+  // Parse only from the growing last block on append, as the old live reducer did.
+  const count = previous.parts.length;
+  // A block that starts on the unfinished last line can still turn out to continue the
+  // block before it: after `1. one` and a blank line, `2` is a paragraph until the `.`
+  // arrives and makes it the list's next item.
+  const lastLineStart = previousSource.text.lastIndexOf("\n") + 1;
+  const mayContinue =
+    count >= 2 &&
+    previous.parts[count - 1]!.start >= lastLineStart &&
+    /^\s*\d+$/.test(previousSource.text.slice(lastLineStart));
+  return Math.max(0, count - (mayContinue ? 2 : 1));
+}
+
+/** The settled parts, then `text` split again from the first part that is not settled. */
+function splitFrom(text: string, previous: MessageSplit | undefined, settled: number) {
+  const from = previous && settled > 0 ? previous.parts[settled]!.start : 0;
+  const parts = previous ? previous.parts.slice(0, settled) : [];
+  // Placement reads only the parts with a reference role. When no unsettled part had or
+  // has one, it reads the same parts as last time and gives the same texts.
+  const candidates = previous ? previous.candidates.filter((index) => index < settled) : [];
+  let samePlacement = previous !== undefined && candidates.length === previous.candidates.length;
+  for (const part of splitMarkdownBlockParts(text.slice(from))) {
+    // Offsets into the message text, not into the slice that was split.
+    part.start += from;
+    for (const chunk of part.definitions) chunk.start += from;
+    if (hasLinkReferenceRole(part)) {
+      samePlacement = false;
+      candidates.push(parts.length);
+    }
+    parts.push(part);
+  }
+  const placed =
+    previous && samePlacement ? previous.placed : placeLinkReferenceDefinitions(parts, candidates);
+  return { parts, candidates, placed, samePlacement };
 }
 
 /** Source messages reach plugins before any Markdown splitting or Overview grouping. */
@@ -68,6 +147,7 @@ export function createStreamPresentation() {
   }
 
   const blocksBySource = new WeakMap<AssistantMessageItem, AssistantMessageItem[]>();
+  const splitsBySource = new WeakMap<AssistantMessageItem, MessageSplit>();
   let liveSources = new Map<string, AssistantMessageItem>();
   let historySource: StreamItem[] | undefined;
   let historyTransform: TimelineItemTransform | undefined;
@@ -80,11 +160,12 @@ export function createStreamPresentation() {
   let preparedHistory: PreparedToolCallHistory | null = null;
 
   /**
-   * One display row per Markdown block. Each block renders on its own, so a construct
-   * that needs context from another block does not resolve: `splitMarkdownBlocks` keeps
-   * link reference definitions with the block that uses them, but a reference pointing
-   * at a definition several blocks away renders as literal text. Streamed messages
-   * always behaved this way; history now matches them.
+   * One display row per Markdown block, and each block renders on its own. A block that
+   * references a link defined in another block gets that definition placed in front of it
+   * (`placeLinkReferenceDefinitions`), so a reference resolves as in the whole message.
+   * A streamed message re-splits only from its growing last block; the blocks before it
+   * are settled, but a definition that arrives late re-renders the settled blocks that
+   * use it, and no others.
    */
   function nativeBlocks(item: StreamItem): StreamItem[] {
     if (item.kind === "user_message") return [presentUserMessage(item)];
@@ -92,47 +173,42 @@ export function createStreamPresentation() {
     const cached = blocksBySource.get(item);
     if (cached) return cached;
     const previousSource = liveSources.get(item.id);
-    const previous = previousSource && blocksBySource.get(previousSource);
-    // Parse only the growing last block on append, as the old live reducer did.
-    // Canonical text replacements are parsed afresh instead of joining fragments.
-    const isAppend = previousSource && previous && item.text.startsWith(previousSource.text);
-    let prefix: AssistantMessageItem[] = [];
-    let growingText = item.text;
-    if (isAppend) {
-      prefix = previous.slice(0, -1);
-      growingText =
-        previous[previous.length - 1]!.text + item.text.slice(previousSource.text.length);
-    }
-    const parsed = splitMarkdownBlocks(growingText);
-    // Whitespace-only text has no block, and a message still owns exactly one row.
-    const textBlocks = parsed.length > 0 || prefix.length > 0 ? parsed : [""];
+    const previous = previousSource && splitsBySource.get(previousSource);
+    const settled = previous ? settledPartCount(previousSource, previous, item.text) : 0;
+    const split = splitFrom(item.text, previous, settled);
+    const { parts, placed, samePlacement } = split;
+    const textAt = (index: number) => placed.get(index) ?? parts[index]?.text ?? "";
+    // Only the last block can be made of nothing but definitions (leading ones fold into
+    // the block below). When they all moved to the blocks using them, it renders nothing
+    // and gets no row. Whitespace-only text has no block, and a message still owns a row.
+    const dropsLast = parts.length > 1 && textAt(parts.length - 1) === "";
+    const rowCount = Math.max(1, parts.length - (dropsLast ? 1 : 0));
+    const lastRow = rowCount - 1;
+    const trailing = trailingBlankLines(item.text);
 
-    const blocks = [...prefix];
-    for (const [offset, text] of textBlocks.entries()) {
-      const index = prefix.length + offset;
-      let blockText = text;
-      if (offset === textBlocks.length - 1) {
-        // The split drops trailing blank lines, including a line break followed only
-        // by the next line's indent. Keep them so the next append continues that line.
-        const trailingBlankLines = /\n\s*$/.exec(item.text)?.[0] ?? "";
-        blockText += trailingBlankLines;
-      }
-      const existing = previous?.[index];
+    const build = (index: number) => {
+      const text = textAt(index) + (index === lastRow ? trailing : "");
+      const existing = previous?.rows[index];
       const id = `${item.id}:block:${index}`;
-      if (existing?.text === blockText && isReusableBlock(existing, item, id)) {
-        blocks.push(existing);
-        continue;
+      if (existing && existing.text === text && isReusableBlock(existing, item, id)) {
+        return existing;
       }
-      blocks.push({
-        ...item,
-        id,
-        blockGroupId: item.id,
-        blockIndex: index,
-        text: blockText,
-      });
+      return { ...item, id, blockGroupId: item.id, blockIndex: index, text };
+    };
+    // Settled blocks keep their rows. Only the growing blocks, the blocks placement may
+    // have changed and the row that held the trailing blank lines are built again.
+    const keepsRows = previous && settled > 0 && isSameSourceState(previousSource!, item);
+    const rows = keepsRows ? previous.rows.slice(0, settled) : [];
+    if (keepsRows) {
+      if (!samePlacement) {
+        for (const index of split.candidates) if (index < settled) rows[index] = build(index);
+      }
+      if (previous.lastRow < settled) rows[previous.lastRow] = build(previous.lastRow);
     }
-    blocksBySource.set(item, blocks);
-    return blocks;
+    for (let index = rows.length; index < rowCount; index += 1) rows.push(build(index));
+    splitsBySource.set(item, { ...split, rows, lastRow });
+    blocksBySource.set(item, rows);
+    return rows;
   }
 
   return (input: PresentationInput) => {

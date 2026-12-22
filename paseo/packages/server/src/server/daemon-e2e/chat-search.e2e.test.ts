@@ -71,14 +71,17 @@ function seedArchivedChat(paseoHome: string): void {
   );
 }
 
-beforeEach(async () => {
-  root = mkdtempSync(path.join(tmpdir(), "chat-search-e2e-"));
-  const paseoHomeRoot = path.join(root, "home");
-  seedArchivedChat(path.join(paseoHomeRoot, ".paseo"));
-  ctx = await createDaemonTestContext({
-    paseoHomeRoot,
+async function startDaemon(): Promise<DaemonTestContext> {
+  return await createDaemonTestContext({
+    paseoHomeRoot: path.join(root, "home"),
     agentClients: { ...createTestAgentClients(), pi: piReadingClient() },
   });
+}
+
+beforeEach(async () => {
+  root = mkdtempSync(path.join(tmpdir(), "chat-search-e2e-"));
+  seedArchivedChat(path.join(root, "home", ".paseo"));
+  ctx = await startDaemon();
 });
 
 afterEach(async () => {
@@ -141,6 +144,43 @@ test("finds active and archived bot chats by name, title and message, archived l
     includeArchived: true,
   });
   expect(byName.hits.map((hit) => [hit.agentId, hit.match])).toEqual([["chat-archived", "name"]]);
+}, 30_000);
+
+test("finds an archived pi chat whose session id another chat shares, by its own file", async () => {
+  // A newer chat whose pi reports the same session id, with a session file of its own. The
+  // archived chat's history is its file, so it is still searched.
+  // The daemon reads its agent records once, at start, and its cleanup removes its home.
+  await ctx.cleanup();
+  seedArchivedChat(path.join(root, "home", ".paseo"));
+  const sessionFile = path.join(root, "newer-session.jsonl");
+  piSession(sessionFile, [["user", "add jam to the list"]]);
+  writeFileSync(
+    path.join(root, "home", ".paseo", "agents", "chat-newer.json"),
+    JSON.stringify({
+      id: "chat-newer",
+      provider: "pi",
+      cwd: root,
+      createdAt: "2026-12-01T10:00:00.000Z",
+      updatedAt: "2026-12-01T10:00:00.000Z",
+      lastActivityAt: "2026-12-01T10:00:00.000Z",
+      title: "Groceries",
+      labels: { bot: "kitchen-bot" },
+      lastStatus: "closed",
+      config: null,
+      persistence: { provider: "pi", sessionId: "s", nativeHandle: sessionFile },
+      workspaceId: "wks_kitchen_folder",
+    }),
+  );
+  ctx = await startDaemon();
+  const result = await ctx.client.searchChats({
+    query: "marmalade",
+    nameLabel: "bot",
+    includeArchived: true,
+  });
+  expect(result.error).toBeNull();
+  expect(result.hits.map((hit) => [hit.agentId, hit.match, hit.snippet])).toEqual([
+    ["chat-archived", "message", "what did we decide about the marmalade budget?"],
+  ]);
 }, 30_000);
 
 test("a newer search on the connection cancels the older one", async () => {

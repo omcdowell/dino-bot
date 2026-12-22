@@ -15,8 +15,9 @@
  *   gone     its agent is no longer in herdr and it never reported; the DM gives the resume command.
  *   stalled, background: a Claude Code worker waiting on its own background task past the cap
  *            (launch minutes, else 30): "background job running <N> min: <command>". Unlike the
- *            others it is sent again RETRY_MS apart while the job still runs (new DM each time, at
- *            most MAX_ATTEMPTS sends per task).
+ *            others it is sent again while the job still runs (a new DM each time, at most
+ *            MAX_ATTEMPTS per task): the first repeat after the cap or REPEAT_MIN_MS, whichever is
+ *            longer, each next one after twice the gap before it.
  * blocked/idle/gone only without a report since the launch (a report, also `--status blocked`, means
  * its bot already heard from it). Launches from well before the notifier's first run get no
  * blocked/idle/gone DM (no flood of old workers on install).
@@ -43,7 +44,7 @@ import { execFile } from "node:child_process";
 import { statSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
 import { join } from "node:path";
-import { tailLines } from "./tail.ts";
+import { linesFromEnd, tailLines } from "./tail.ts";
 import {
   GRACE_MS,
   MAX_AGE_MS,
@@ -60,6 +61,7 @@ import {
   type WorkerView,
 } from "./workers.ts";
 import { sessionPath, type ErrorReader, type StallError } from "./worker-errors.ts";
+import { BG_CAP_DEFAULT_MIN } from "./worker-bg-task.ts";
 import { isRateLimit } from "./limits.ts";
 import { ulid, type DmSend } from "./bot-dm-send.ts";
 
@@ -70,11 +72,12 @@ export const TICK_MS = 30 * 1000;
 export const SAFETY_MS = 5 * 60 * 1000;
 export const RETRY_MS = 5 * 60 * 1000;
 export const MAX_ATTEMPTS = 3;
+/** A background job past its cap: the shortest gap to the first repeat. */
+export const REPEAT_MIN_MS = 30 * 60 * 1000;
 /** Launches this long before the notifier's first run count as old (no blocked/idle/gone DM). */
 export const PREEXISTING_MS = 30 * 60 * 1000;
 export const PANE_TAIL_LINES = 15;
 const NOTICES_TAIL_BYTES = 512 * 1024;
-const SESSION_TAIL_BYTES = 256 * 1024;
 const MAX_LAST_CHARS = 400;
 
 export type Condition = "blocked" | "idle" | "stalled" | "gone";
@@ -124,10 +127,14 @@ const textOf = (content: unknown): string =>
 
 /** The last assistant text in a pi session or Claude Code transcript (main thread), clipped; null if none. */
 export async function lastAssistantText(path: string): Promise<string | null> {
-  const lines = await tailLines(path, SESSION_TAIL_BYTES).catch(() => [] as string[]);
-  for (let i = lines.length - 1; i >= 0; i--) {
-    try {
-      const entry = JSON.parse(lines[i]!);
+  try {
+    for await (const line of linesFromEnd(path)) {
+      let entry: any;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        continue; // skip damaged lines
+      }
       const message =
         entry?.type === "message" && entry.message?.role === "assistant"
           ? entry.message
@@ -136,9 +143,9 @@ export async function lastAssistantText(path: string): Promise<string | null> {
             : null;
       const text = message ? textOf(message.content).trim() : "";
       if (text) return clip(text);
-    } catch {
-      // skip damaged lines
     }
+  } catch {
+    // unreadable
   }
   return null;
 }
@@ -384,7 +391,7 @@ export class WorkerNotifier {
           if (until) this.pausedUntil.set(lk, until);
         }
         add("stalled", view.background ? `bg:${view.background.id}` : (view.error?.at ?? null));
-        if (view.background) due(now + TICK_MS); // repeat RETRY_MS apart while it runs
+        if (view.background) due(now + TICK_MS); // see it end, or a repeat fall due
       }
       else if (view.reason === "idle" && watchNew) add("idle");
       else if (view.reason === "gone" && watchNew) add("gone");
@@ -409,22 +416,27 @@ export class WorkerNotifier {
     try {
       for (const c of todo) {
         const legacy = this.legacyKey(c);
-        // A background-job stall is repeated (new DM each time) RETRY_MS apart; the rest are sent once.
+        // A background-job stall is repeated (new DM each time), the gap doubling; the rest are sent once.
         const repeats = c.view.background !== undefined;
-        const sentDms = new Set(records.flatMap((r) => (r.type === "notice-sent" && r.key === c.key ? [r.dm] : [])));
+        const sents = records.filter((r): r is Sent => r.type === "notice-sent" && r.key === c.key);
+        const sentDms = new Set(sents.map((r) => r.dm));
         if (!repeats && (sentDms.size > 0 || records.some((r) => r.type === "stall-sent" && legacy !== null && r.key === legacy))) continue;
         const claims = records.filter((r): r is Claim => r.type === "notice" && r.key === c.key);
-        if (claims.length >= MAX_ATTEMPTS) continue;
+        // Retry an unsent DM with its id (bot-dm drops a duplicate); a repeat after a delivered one is a new DM.
+        const tries = claims.filter((r) => !sentDms.has(r.dm));
+        if (tries.length >= MAX_ATTEMPTS || sentDms.size >= MAX_ATTEMPTS) continue;
         const now = this.now();
-        const last = claims.at(-1);
-        if (last && now - Date.parse(last.ts) < RETRY_MS) continue;
+        const lastTry = tries.at(-1);
+        if (lastTry && now - Date.parse(lastTry.ts) < RETRY_MS) continue;
+        if (!lastTry && sents.length > 0) {
+          const first = Math.max((c.launch.minutes ?? BG_CAP_DEFAULT_MIN) * 60_000, REPEAT_MIN_MS);
+          if (now - Date.parse(sents.at(-1)!.ts) < first * 2 ** (sentDms.size - 1)) continue;
+        }
         const bot = c.launch.bot ?? (c.launch.agent && this.o.ownerOf ? await Promise.resolve(this.o.ownerOf(c.launch.agent)).catch(() => null) : null);
         if (!bot) continue;
         const text = await this.message(c).catch(() => null);
         if (!text) continue;
-        // Retry an unsent DM with its id (bot-dm drops a duplicate); a repeat after a delivered one is a new DM.
-        const unsent = claims.filter((r) => !sentDms.has(r.dm)).at(-1);
-        const dm = repeats ? (unsent?.dm ?? ulid(now)) : (claims[0]?.dm ?? ulid(now));
+        const dm = lastTry?.dm ?? ulid(now);
         try {
           const claim: Claim = { v: 1, type: "notice", ts: new Date(now).toISOString(), key: c.key, worker: c.worker, bot, condition: c.condition, dm };
           appendJsonl(this.o.noticesPath, claim);

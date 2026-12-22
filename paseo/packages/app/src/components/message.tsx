@@ -114,9 +114,14 @@ import { AttachmentLightbox, type ImageLightboxSource } from "@/components/attac
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { isWeb, isNative } from "@/constants/platform";
 import { UserMessageBubblePressable } from "@/components/user-message-bubble-pressable";
-import { isUserMessageTrailingRowVisible, resolveAssistantFooterLabels } from "./message-meta";
+import {
+  resolveAssistantFooterLabels,
+  resolveUserMessageRowLayout,
+  type UserMessageRewindSlot,
+} from "./message-meta";
 import type { AgentCapabilityFlags } from "@getpaseo/protocol/agent-types";
-import { RewindMenu, type RewindMode } from "@/components/rewind/rewind-menu";
+import { RewindMenu, RewindMenuSlot, type RewindMode } from "@/components/rewind/rewind-menu";
+import { resolveRewindMenuItems } from "@/components/rewind/use-rewind-capabilities";
 import { useRewindAgentMutation } from "@/components/rewind/use-rewind-agent-mutation";
 import { AssistantForkMenu, type AssistantForkTarget } from "@/components/assistant-fork-menu";
 import { useRetainedPanelActive } from "@/components/retained-panel";
@@ -254,8 +259,38 @@ function PendingDeliveryRow({
   );
 }
 
-function SettledDeliveryTick({ state }: { state: DeliveryState | undefined }) {
+function TrailingDeliveryTick({ state }: { state: DeliveryState | undefined }) {
   return state ? <DeliveryTick state={state} /> : null;
+}
+
+/**
+ * Rewind in a user message's trailing row (resolveUserMessageRowLayout decides which). Until the
+ * message has an id (pending) the slot holds its place, empty, so the tick does not move when the
+ * menu arrives.
+ */
+function TrailingRewind({
+  slot,
+  capabilities,
+  isPending,
+  rewoundText,
+  onRewind,
+}: {
+  slot: UserMessageRewindSlot;
+  capabilities: AgentCapabilityFlags | undefined;
+  isPending: boolean;
+  rewoundText: string;
+  onRewind: (input: { mode: RewindMode; rewoundText: string }) => Promise<void> | void;
+}) {
+  if (!capabilities || slot === "none") return null;
+  if (slot === "placeholder") return <RewindMenuSlot capabilities={capabilities} />;
+  return (
+    <RewindMenu
+      capabilities={capabilities}
+      isPending={isPending}
+      rewoundText={rewoundText}
+      onRewind={onRewind}
+    />
+  );
 }
 
 const MessageOuterSpacingContext = createContext(false);
@@ -524,16 +559,23 @@ const userMessageStylesheet = StyleSheet.create((theme) => ({
     height: 24,
     gap: theme.spacing[2],
     marginTop: theme.spacing[2],
+    maxWidth: "100%",
   },
-  trailingRowHidden: {
+  trailingActions: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: theme.spacing[2],
+  },
+  trailingPartHidden: {
     opacity: 0,
   },
-  trailingRowVisible: {
+  trailingPartVisible: {
     opacity: 1,
   },
   timestampText: {
     color: theme.colors.foregroundMuted,
     fontSize: STREAM_METADATA_FONT_SIZE,
+    flexShrink: 1,
   },
   deliveryRow: {
     flexDirection: "row",
@@ -591,8 +633,20 @@ export const UserMessage = memo(function UserMessage({
   );
   const attachments = useMemo(() => attachmentsWithoutFiles(allAttachments), [allAttachments]);
   const hasAttachments = attachments.length > 0 || sentFiles.length > 0;
-  // Always on screen (desktop and phone alike); pending bubbles show their own clock/tick.
-  const showTrailingRow = isUserMessageTrailingRowVisible({ isPending, hasText });
+  // Always on screen (desktop and phone alike). A pending bubble's tick shows in the trailing
+  // row; its time, rewind and copy keep their space but appear once the message settles.
+  const canRewind = resolveRewindMenuItems(capabilities).length > 0;
+  const rowLayout = resolveUserMessageRowLayout({
+    isPending,
+    hasText,
+    hasDeliveryState: deliveryState !== undefined,
+    hasDeliveryMeta: Boolean(deliveryMeta),
+    canRewind,
+    hasMessageId: Boolean(messageId),
+  });
+  const trailingRow = rowLayout.trailingRow;
+  const timeVisible = trailingRow?.timeVisible ?? false;
+  const actionsVisible = trailingRow?.actionsVisible ?? false;
   const formattedTimestamp = useMemo(
     () => formatMessageTimestamp(new Date(timestamp)),
     [timestamp],
@@ -625,14 +679,23 @@ export const UserMessage = memo(function UserMessage({
     ],
     [hasText],
   );
-  const trailingRowStyle = useMemo(
+  const timestampStyle = useMemo(
     () => [
-      userMessageStylesheet.trailingRow,
-      showTrailingRow
-        ? userMessageStylesheet.trailingRowVisible
-        : userMessageStylesheet.trailingRowHidden,
+      userMessageStylesheet.timestampText,
+      timeVisible
+        ? userMessageStylesheet.trailingPartVisible
+        : userMessageStylesheet.trailingPartHidden,
     ],
-    [showTrailingRow],
+    [timeVisible],
+  );
+  const trailingActionsStyle = useMemo(
+    () => [
+      userMessageStylesheet.trailingActions,
+      actionsVisible
+        ? userMessageStylesheet.trailingPartVisible
+        : userMessageStylesheet.trailingPartHidden,
+    ],
+    [actionsVisible],
   );
 
   const { hasBubble, contentStyle } = userMessageLayout({
@@ -672,7 +735,11 @@ export const UserMessage = memo(function UserMessage({
           {message}
         </Text>
       ) : null}
-      <PendingDeliveryRow state={isPending ? deliveryState : undefined} meta={deliveryMeta} />
+      {/* With text, the tick lives in the trailing row in every state, so the bubble is one
+          height pending and settled. Without text there is no trailing row. */}
+      {rowLayout.tick === "bubble" ? (
+        <PendingDeliveryRow state={deliveryState} meta={deliveryMeta} />
+      ) : null}
     </>
   );
 
@@ -690,29 +757,28 @@ export const UserMessage = memo(function UserMessage({
             {bubbleContent}
           </UserMessageBubble>
         ) : null}
-        {hasText ? (
-          <View
-            style={trailingRowStyle}
-            pointerEvents={showTrailingRow ? "auto" : "none"}
-            testID="user-message-trailing-row"
-          >
-            <Text style={userMessageStylesheet.timestampText} testID="user-message-timestamp">
-              {formattedTimestamp}
+        {trailingRow ? (
+          <View style={userMessageStylesheet.trailingRow} testID="user-message-trailing-row">
+            <Text style={timestampStyle} numberOfLines={1} testID="user-message-timestamp">
+              {trailingRow.time === "delivery-meta" ? deliveryMeta : formattedTimestamp}
             </Text>
-            <SettledDeliveryTick state={isPending ? undefined : deliveryState} />
-            {capabilities && messageId ? (
-              <RewindMenu
+            <TrailingDeliveryTick
+              state={rowLayout.tick === "trailing-row" ? deliveryState : undefined}
+            />
+            <View style={trailingActionsStyle} pointerEvents={actionsVisible ? "auto" : "none"}>
+              <TrailingRewind
+                slot={trailingRow.rewind}
                 capabilities={capabilities}
                 isPending={rewindMutation.isPending}
                 rewoundText={message}
                 onRewind={handleRewind}
               />
-            ) : null}
-            <TurnCopyButton
-              getContent={getMessageContent}
-              containerStyle={userMessageStylesheet.copyButton}
-              accessibilityLabel={t("message.actions.copyMessage")}
-            />
+              <TurnCopyButton
+                getContent={getMessageContent}
+                containerStyle={userMessageStylesheet.copyButton}
+                accessibilityLabel={t("message.actions.copyMessage")}
+              />
+            </View>
           </View>
         ) : null}
       </View>

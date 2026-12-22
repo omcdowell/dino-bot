@@ -32,7 +32,12 @@ import { resolveFilePreviewLifecycle } from "./preview-lifecycle/model";
 import { FilePanelBar } from "./bar";
 import { FileHtmlPreview } from "./html-preview";
 import { FileMarkdownPreview } from "./markdown-preview";
-import { FileEditorModel, getFileConflictCallout, type FileConflictCallout } from "./editor/model";
+import {
+  FileEditorModel,
+  getFileConflictCallout,
+  MAX_EDITABLE_FILE_BYTES,
+  type FileConflictCallout,
+} from "./editor/model";
 import { createFileObservationSource } from "./editor/observation-source";
 import { FileEditorView } from "./editor/view";
 import { FileSourceView } from "./source/view";
@@ -57,8 +62,6 @@ interface FilePreviewBodyProps {
   navigationRevision: number;
   imagePreviewUri: string | null;
 }
-
-type TextExplorerFile = ExplorerFile & { kind: "text" };
 
 function trimNonEmpty(value: string | null | undefined): string | null {
   if (typeof value !== "string") {
@@ -338,7 +341,7 @@ function isEditableTextFile(input: {
     isWeb &&
     input.supportsEditing &&
     input.preview?.kind === "text" &&
-    input.preview.size <= 1024 * 1024,
+    input.preview.size <= MAX_EDITABLE_FILE_BYTES,
   );
 }
 
@@ -387,6 +390,12 @@ function FilePanePresentation({
   imagePreviewUri: string | null;
   onOpenPath?: (path: string) => void;
 }) {
+  // The preview follows the disk. An open editor with unsaved text stays when the file stops being
+  // editable there.
+  const [unsavedEditorKey, setUnsavedEditorKey] = useState<string | null>(null);
+  const editorKey = readTarget ? `${serverId}:${readTarget.cwd}:${readTarget.path}` : null;
+  const showEditor = editable || (editorKey !== null && unsavedEditorKey === editorKey);
+
   if (!client && readTarget) {
     return (
       <View style={styles.container} testID="workspace-file-pane">
@@ -397,14 +406,16 @@ function FilePanePresentation({
     );
   }
 
-  if (editable && client && readTarget && preview?.kind === "text") {
+  if (showEditor && editorKey && client && readTarget && preview) {
     return (
       <EditableFilePane
-        key={`${serverId}:${readTarget.cwd}:${readTarget.path}`}
+        key={editorKey}
+        editorKey={editorKey}
+        onUnsavedText={setUnsavedEditorKey}
         client={client}
         cwd={readTarget.cwd}
         path={readTarget.path}
-        preview={preview as TextExplorerFile}
+        preview={preview}
         liveFile={liveFile}
         onRetryRead={onRetryRead}
         retryingRead={retryingRead}
@@ -475,6 +486,8 @@ function FilePanePresentation({
 }
 
 function EditableFilePane({
+  editorKey,
+  onUnsavedText,
   client,
   cwd,
   path,
@@ -490,10 +503,12 @@ function EditableFilePane({
   location,
   navigationRevision,
 }: {
+  editorKey: string;
+  onUnsavedText: (editorKey: string | null) => void;
   client: DaemonClient;
   cwd: string;
   path: string;
-  preview: TextExplorerFile;
+  preview: ExplorerFile;
   liveFile: LiveFileModel;
   onRetryRead: () => void;
   retryingRead: boolean;
@@ -540,6 +555,10 @@ function EditableFilePane({
     return () => model.disconnectFileObservations();
   }, [liveFile, model]);
   const snapshot = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
+  useEffect(() => {
+    onUnsavedText(snapshot.modified ? editorKey : null);
+    return () => onUnsavedText(null);
+  }, [editorKey, onUnsavedText, snapshot.modified]);
   const suspendPendingSave = useCallback(() => model.suspendAutosave(), [model]);
   usePublishPanelInstanceAttributes({ modified: snapshot.modified, suspendPendingSave });
   const theme = UnistylesRuntime.getTheme();
@@ -599,6 +618,7 @@ function EditableFilePane({
   const renderedPreview = useMemo<ExplorerFile>(
     () => ({
       ...preview,
+      kind: "text",
       content: snapshot.content,
       size: snapshot.version.status === "ready" ? snapshot.version.size : preview.size,
       modifiedAt:

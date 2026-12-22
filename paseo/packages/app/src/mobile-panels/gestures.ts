@@ -9,6 +9,7 @@ import { usePanelStore } from "@/stores/panel-store";
 import { canBeginMobilePanelGesture, isMobilePanelGestureCurrent } from "./model";
 import { useMobilePanelsRuntime } from "./provider";
 import { resolveMobilePanelGestureIntent } from "./gesture-intent";
+import { screenWideGesture } from "./screen-wide-gesture";
 import { leavesTouchToNativeBack } from "@/navigation/mobile-home-stack";
 import {
   goToMobileHome,
@@ -72,7 +73,7 @@ export function useLeftEdgeSwipeGesture(enabled: boolean) {
     if (mobileHome) goToMobileHome(mobileHome);
   }, [mobileHome]);
 
-  return useMemo(
+  const gesture = useMemo(
     () =>
       Gesture.Pan()
         .withRef(leftOpenGestureRef)
@@ -162,6 +163,7 @@ export function useLeftEdgeSwipeGesture(enabled: boolean) {
       windowWidth,
     ],
   );
+  return screenWideGesture(gesture, enabled, { isWeb });
 }
 
 export function useCloseAgentListGesture() {
@@ -276,7 +278,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
   const { startedRevision, touchStartX, touchStartY } = useGestureState();
   const commit = useRevisionCommit(onOpen);
 
-  return useMemo(
+  const gesture = useMemo(
     () =>
       Gesture.Pan()
         .withRef(rightOpenGestureRef)
@@ -356,6 +358,7 @@ export function useOpenFileExplorerGesture({ enabled, onOpen }: OpenFileExplorer
       windowWidth,
     ],
   );
+  return screenWideGesture(gesture, enabled, { isWeb });
 }
 
 export function useCloseFileExplorerGesture() {

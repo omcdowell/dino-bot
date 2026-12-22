@@ -29,7 +29,7 @@ async function until(cond: () => boolean, ms = 3000) {
   }
 }
 
-/** Claude Code 2.1.334's wrapping as reproduced live (probe transcript): D7 with the per-session id; `<` of a tag
+/** Claude Code 2.1.334's wrapping as reproduced live (probe transcript; 2.1.354 still wraps so): D7 with the per-session id; `<` of a tag
  * inside the body escaped as `<\`. */
 const ID = "2006";
 const ccWraps = (t: string) => t.length > 800 || (t.match(/\n/g)?.length ?? 0) > 2;

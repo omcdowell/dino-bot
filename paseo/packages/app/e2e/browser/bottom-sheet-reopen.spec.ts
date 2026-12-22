@@ -89,7 +89,14 @@ async function dismissStackedModelPickerWithBackdrop(page: Page) {
     .getByTestId("agent-controls-settings-list")
     .getByRole("button", { name: /Select model/ })
     .click();
-  await expect(page.getByTestId("agent-controls-model-browser-sheet")).toBeVisible();
+  const modelBrowserSheet = page.getByTestId("agent-controls-model-browser-sheet");
+  await expect(modelBrowserSheet).toBeVisible();
+  // toBeVisible passes as soon as the pushed sheet mounts, still below the screen and before
+  // Gorhom has measured it. A backdrop tap then is dropped: BottomSheet's forceClose returns
+  // early while its closed detent is unknown, and the modal is left marked dismissing, so it
+  // never presents and never unmounts (on a loaded runner the screen did not change for the
+  // next 10 s). Tap only once the sheet has presented, i.e. is on screen.
+  await expect(modelBrowserSheet).toBeInViewport({ ratio: 0.9, timeout: 10_000 });
   await page.mouse.click(MOBILE_VIEWPORT.width / 2, 24);
   await expect(page.getByTestId("agent-controls-model-browser-sheet")).not.toBeVisible();
   await expect(page.getByTestId("agent-controls-model-sheet")).toBeVisible();

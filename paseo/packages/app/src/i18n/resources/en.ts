@@ -135,16 +135,9 @@ export const en = {
       interrupt: "Interrupt",
     },
     voice: {
-      enableVoiceMode: "Enable Voice mode",
-      voiceMode: "Voice mode",
-      unmuteVoiceMode: "Unmute Voice mode",
-      muteVoiceMode: "Mute Voice mode",
       stopDictation: "Stop dictation",
       startDictation: "Start dictation",
-      unmuteVoice: "Unmute voice",
-      muteVoice: "Mute voice",
       dictation: "Dictation",
-      interruptBeforeVoice: "Interrupt the agent before starting voice mode",
     },
     attachments: {
       addImage: "Add photo or video",
@@ -1661,13 +1654,6 @@ export const en = {
       copied: "Copied",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "Mute realtime voice",
-      unmute: "Unmute realtime voice",
-      stop: "Stop realtime voice and interrupt turn",
-    },
-  },
   rewind: {
     tooltip: "Rewind to this message",
     warning: "This action cannot be undone",
@@ -2060,6 +2046,11 @@ export const en = {
       connectedHosts: "Connected hosts",
       offline: "Offline",
       versionDiffers: "Version differs from this device",
+      otaUpdate: {
+        ready: "Update {{id}} ready",
+        restart: "Restart to apply",
+        restartFailed: "Could not restart",
+      },
       releaseChannel: {
         label: "Release channel",
         description: "Switch to Beta to get updates sooner and help shape them",
@@ -2197,12 +2188,10 @@ export const en = {
         cycleTheme: "Cycle theme",
         focusMessageInput: "Focus message input",
         cycleAgentMode: "Cycle agent mode",
-        toggleVoiceMode: "Toggle voice mode",
         startStopDictation: "Start/stop dictation",
         interruptAgent: "Interrupt agent",
         sendMessage: "Send message",
         queueMessage: "Queue message",
-        muteUnmuteVoiceMode: "Mute/unmute voice mode",
         switchProject: "Switch project",
       },
       helpNotes: {
@@ -2675,6 +2664,11 @@ export const en = {
     banner: {
       waiting: "{{count}} waiting",
       open: "Open network status",
+      hostReconnecting: "Reconnecting to {{host}}…",
+      reasons: {
+        magicDnsFailing: "MagicDNS is not resolving",
+        providerUnreachable: "The provider is unreachable from the host",
+      },
     },
   },
   delivery: {

@@ -1,17 +1,11 @@
 import { fork } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { EventEmitter } from "node:events";
-import { Readable } from "node:stream";
+import type { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import type pino from "pino";
 
-import type {
-  SpeechStreamResult,
-  SpeechToTextProvider,
-  StreamingTranscriptionSession,
-  TextToSpeechProvider,
-} from "../../speech-provider.js";
-import type { TurnDetectionProvider, TurnDetectionSession } from "../../turn-detection-provider.js";
+import type { SpeechToTextProvider, StreamingTranscriptionSession } from "../../speech-provider.js";
 import {
   applySherpaLoaderEnv,
   applySttCudaLibraryEnv,
@@ -20,14 +14,12 @@ import {
 import type {
   LocalSpeechCreateSessionResult,
   LocalSpeechSessionKind,
-  LocalSpeechTranscriptionResult,
-  LocalSpeechTtsResult,
   LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
   LocalSpeechWorkerResponse,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import { bufferToWorkerBytes } from "./worker-bytes.js";
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30000;
 const DEFAULT_IDLE_TTL_MS = 5 * 60 * 1000;
@@ -141,18 +133,8 @@ function summarizeWorkerRequest(message: LocalSpeechWorkerRequest): Record<strin
       return { sessionId: message.sessionId, audioBytes: message.audio.byteLength };
     case "session.commit":
     case "session.clear":
-    case "session.flush":
-    case "session.reset":
     case "session.close":
       return { sessionId: message.sessionId };
-    case "stt.transcribe":
-      return {
-        model: message.model,
-        audioBytes: message.audio.byteLength,
-        format: message.format,
-      };
-    case "tts.synthesize":
-      return { textLength: message.text.length };
   }
 }
 
@@ -217,28 +199,6 @@ export class LocalSpeechWorkerClient {
     this.forkWorker = options.forkWorker ?? (() => forkLocalSpeechWorker(this.logger));
   }
 
-  async synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
-    const result = await this.sendRequest<LocalSpeechTtsResult>({
-      type: "tts.synthesize",
-      config: this.config,
-      text,
-    });
-    return {
-      stream: Readable.from([workerBytesToBuffer(result.audio)]),
-      format: result.format,
-    };
-  }
-
-  transcribeVoice(audio: Buffer, format: string): Promise<LocalSpeechTranscriptionResult> {
-    return this.sendRequest<LocalSpeechTranscriptionResult>({
-      type: "stt.transcribe",
-      config: this.config,
-      model: "voice",
-      audio: bufferToWorkerBytes(audio),
-      format,
-    });
-  }
-
   async createSession(
     kind: LocalSpeechSessionKind,
     emitter: EventEmitter,
@@ -284,18 +244,6 @@ export class LocalSpeechWorkerClient {
 
   clearSession(sessionId: string): void {
     void this.sendRequest({ type: "session.clear", sessionId }).catch((err) => {
-      this.emitSessionError(sessionId, err);
-    });
-  }
-
-  flushSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.flush", sessionId }).catch((err) => {
-      this.emitSessionError(sessionId, err);
-    });
-  }
-
-  resetSession(sessionId: string): void {
-    void this.sendRequest({ type: "session.reset", sessionId }).catch((err) => {
       this.emitSessionError(sessionId, err);
     });
   }
@@ -386,9 +334,7 @@ export class LocalSpeechWorkerClient {
       {
         workerPid: this.workerPid,
         modelsDir: this.config.modelsDir,
-        voiceSttModel: this.config.voiceSttModel,
         dictationSttModel: this.config.dictationSttModel,
-        voiceTtsModel: this.config.voiceTtsModel,
       },
       "Local speech worker spawned",
     );
@@ -445,12 +391,6 @@ export class LocalSpeechWorkerClient {
         return;
       case "session.transcript":
         emitter.emit("transcript", message.payload);
-        return;
-      case "session.speech_started":
-        emitter.emit("speech_started");
-        return;
-      case "session.speech_stopped":
-        emitter.emit("speech_stopped");
         return;
       case "session.error":
         emitter.emit("error", new Error(message.error));
@@ -617,20 +557,12 @@ export class LocalSpeechWorkerClient {
   }
 }
 
-export class WorkerBackedTextToSpeechProvider implements TextToSpeechProvider {
-  constructor(private readonly client: LocalSpeechWorkerClient) {}
-
-  synthesizeSpeech(text: string): Promise<SpeechStreamResult> {
-    return this.client.synthesizeSpeech(text);
-  }
-}
-
 export class WorkerBackedSpeechToTextProvider implements SpeechToTextProvider {
   public readonly id = "local" as const;
 
   constructor(
     private readonly client: LocalSpeechWorkerClient,
-    private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    private readonly kind: LocalSpeechSessionKind,
   ) {}
 
   createSession(_params: {
@@ -639,16 +571,6 @@ export class WorkerBackedSpeechToTextProvider implements SpeechToTextProvider {
     prompt?: string;
   }): StreamingTranscriptionSession {
     return new WorkerBackedTranscriptionSession(this.client, this.kind);
-  }
-}
-
-export class WorkerBackedTurnDetectionProvider implements TurnDetectionProvider {
-  public readonly id = "local" as const;
-
-  constructor(private readonly client: LocalSpeechWorkerClient) {}
-
-  createSession(_params: { logger: pino.Logger }): TurnDetectionSession {
-    return new WorkerBackedTurnDetectionSession(this.client);
   }
 }
 
@@ -663,7 +585,7 @@ class WorkerBackedTranscriptionSession
 
   constructor(
     private readonly client: LocalSpeechWorkerClient,
-    private readonly kind: Extract<LocalSpeechSessionKind, "voiceStt" | "dictationStt">,
+    private readonly kind: LocalSpeechSessionKind,
   ) {
     super();
   }
@@ -711,67 +633,6 @@ class WorkerBackedTranscriptionSession
     const sessionId = this.connectedSessionId;
     if (sessionId) {
       this.client.clearSession(sessionId);
-    }
-  }
-
-  close(): void {
-    const sessionId = this.connectedSessionId;
-    this.connectedSessionId = null;
-    if (sessionId) {
-      this.client.closeSession(sessionId);
-    }
-  }
-}
-
-class WorkerBackedTurnDetectionSession extends EventEmitter implements TurnDetectionSession {
-  public requiredSampleRate = DEFAULT_LOCAL_SAMPLE_RATE;
-  private connectedSessionId: string | null = null;
-  private connecting: Promise<void> | null = null;
-
-  constructor(private readonly client: LocalSpeechWorkerClient) {
-    super();
-  }
-
-  async connect(): Promise<void> {
-    if (this.connectedSessionId) {
-      return;
-    }
-    if (!this.connecting) {
-      this.connecting = this.connectRemoteSession();
-    }
-    await this.connecting;
-  }
-
-  private async connectRemoteSession(): Promise<void> {
-    try {
-      const result = await this.client.createSession("vad", this);
-      this.connectedSessionId = result.sessionId;
-      this.requiredSampleRate = result.requiredSampleRate;
-    } finally {
-      this.connecting = null;
-    }
-  }
-
-  appendPcm16(pcm16le: Buffer): void {
-    const sessionId = this.connectedSessionId;
-    if (!sessionId) {
-      this.emit("error", new Error("Local turn-detection session not connected"));
-      return;
-    }
-    this.client.appendSessionAudio(sessionId, pcm16le);
-  }
-
-  flush(): void {
-    const sessionId = this.connectedSessionId;
-    if (sessionId) {
-      this.client.flushSession(sessionId);
-    }
-  }
-
-  reset(): void {
-    const sessionId = this.connectedSessionId;
-    if (sessionId) {
-      this.client.resetSession(sessionId);
     }
   }
 

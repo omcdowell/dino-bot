@@ -13,7 +13,7 @@ test("plugin discovers offline hosts and borrows another host without installing
     await hosts.disposeSecondaryAndExpectObservationReleased();
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
     await readHost(page, "missing", "Unknown Paseo host: missing");
-    await hosts.reloadAndExpectObservationReleased();
+    await hosts.reloadChangedBundleAndExpectObservationReleased();
     await readHost(page, "Secondary", `${hosts.serverId}:plugins=false`);
     await page.screenshot({ path: test.info().outputPath("two-hosts.png") });
     await hosts.restartSecondary();

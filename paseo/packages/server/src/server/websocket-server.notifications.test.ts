@@ -48,10 +48,8 @@ interface WebSocketServerInternals {
   sessions: Map<unknown, unknown>;
   broadcastAgentAttention(params: {
     agentId: string;
-    reason: string;
-    preview?: string;
-    providerId?: string;
-    timestamp?: string;
+    provider: string;
+    reason: "finished" | "error" | "permission";
   }): Promise<void>;
 }
 
@@ -217,6 +215,21 @@ function connectClient(
   return ws;
 }
 
+/**
+ * Runs the attention broadcast, then lets its push finish. The push goes through the daemon's
+ * notifier (notifier/notifier.ts) without being awaited (the broadcast must not wait on Expo), and
+ * the notifier awaits each transport's device count before it delivers, so the recording sender
+ * only has it a few promise turns after the broadcast returns. setImmediate runs after all of
+ * them, so "pushed" and "not pushed" are both checked after delivery would have happened.
+ */
+async function broadcastAttention(
+  server: VoiceAssistantWebSocketServer,
+  params: Parameters<WebSocketServerInternals["broadcastAgentAttention"]>[0],
+): Promise<void> {
+  await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention(params);
+  await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
 function readAttentionRequiredMessage(ws: ReturnType<typeof createOpenSocket>) {
   const rawMessage = ws.send.mock.calls[0]?.[0];
   expect(typeof rawMessage).toBe("string");
@@ -247,7 +260,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       { subscribed: false },
     );
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-1",
       provider: "claude",
       reason: "finished",
@@ -271,7 +284,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       getLastAssistantMessage,
     });
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-1",
       provider: "claude",
       reason: "finished",
@@ -312,7 +325,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
   it("names the bot that finished in the push title", async () => {
     const { server, pushNotifications } = createBotServer();
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-1",
       provider: "optchat-cc",
       reason: "finished",
@@ -332,7 +345,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       lastActivityAt: new Date(),
     });
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-1",
       provider: "optchat-cc",
       reason: "finished",
@@ -359,7 +372,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       },
       storedTitles,
     );
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-1",
       provider: "claude",
       reason,
@@ -412,7 +425,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       getLastAssistantMessage,
     });
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-2",
       provider: "claude",
       reason: "finished",
@@ -438,7 +451,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
       lastActivityAt: new Date(nowMs - 300_000),
     });
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-X",
       provider: "claude",
       reason: "finished",
@@ -453,7 +466,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     const { server, pushNotifications } = createServer();
     const ws = connectClient(server, null);
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-no-heartbeat",
       provider: "claude",
       reason: "finished",
@@ -467,7 +480,7 @@ describe("VoiceAssistantWebSocketServer notification payloads", () => {
     const { server, pushNotifications } = createServer();
     const ws = connectClient(server, null);
 
-    await asInternals<WebSocketServerInternals>(server).broadcastAgentAttention({
+    await broadcastAttention(server, {
       agentId: "agent-no-heartbeat",
       provider: "claude",
       reason: "error",

@@ -3,7 +3,6 @@ import path from "node:path";
 import { expect, type Page } from "@playwright/test";
 import { test } from "../support/fixtures";
 import { openFileExplorer } from "../support/helpers/file-explorer";
-import { openChangesPanel } from "../support/helpers/workspace-tabs";
 import { gotoWorkspace } from "../support/helpers/launcher";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
@@ -421,9 +420,12 @@ test("keeps an entry visible when deletion fails", async ({ page }) => {
   await expect(readme).toBeVisible();
 });
 
-test("hides unsupported file operations and revert actions", async ({ page }) => {
+/**
+ * The Changes panel and its Duplicate/Revert row actions were deleted with 1bbbca1a74, so only the
+ * file explorer's operations are left to hide.
+ */
+test("hides unsupported file operations", async ({ page }) => {
   await hideContextActionCapabilities(page);
-  await writeFile(path.join(workspace.repoPath, "README.md"), "# Changed while unsupported\n");
   await gotoWorkspace(page, workspace.workspaceId);
   await openFileExplorer(page);
 
@@ -434,14 +436,8 @@ test("hides unsupported file operations and revert actions", async ({ page }) =>
     .getByText("README.md", { exact: true })
     .click({ button: "right" });
   const filesMenu = page.getByTestId(/file-explorer-row-\d+-context-menu$/);
+  await expect(filesMenu.getByTestId(/file-explorer-row-\d+-copy-path$/)).toBeVisible();
   await expect(filesMenu.getByText("Rename", { exact: true })).toHaveCount(0);
   await expect(filesMenu.getByText("Duplicate", { exact: true })).toHaveCount(0);
   await expect(filesMenu.getByText("Delete", { exact: true })).toHaveCount(0);
-  await page.keyboard.press("Escape");
-
-  await openChangesPanel(page);
-  await expect(page.getByTestId("diff-file-0")).toBeVisible({ timeout: 30_000 });
-  await page.getByTestId("diff-file-0-toggle").click({ button: "right" });
-  await expect(page.getByTestId("diff-file-0-duplicate")).toHaveCount(0);
-  await expect(page.getByTestId("diff-file-0-revert")).toHaveCount(0);
 });

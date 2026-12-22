@@ -3,9 +3,18 @@ import { z } from "zod";
 import type { PersistedConfig } from "../../../persisted-config.js";
 import type { RequestedSpeechProviders } from "../../speech-types.js";
 import type { STTConfig } from "./stt.js";
-import type { TTSConfig } from "./tts.js";
 
 export const DEFAULT_OPENAI_TTS_MODEL = "tts-1";
+
+// The daemon no longer synthesizes speech (voice mode was removed); the TTS
+// endpoint settings are still parsed so existing configs keep loading.
+export interface TTSConfig {
+  apiKey: string;
+  baseUrl?: string;
+  model?: "tts-1" | "tts-1-hd";
+  voice?: "alloy" | "echo" | "fable" | "onyx" | "nova" | "shimmer";
+  responseFormat?: "mp3" | "opus" | "aac" | "flac" | "wav" | "pcm";
+}
 
 export interface OpenAiSpeechProviderConfig {
   stt?: Partial<STTConfig> & { apiKey?: string };

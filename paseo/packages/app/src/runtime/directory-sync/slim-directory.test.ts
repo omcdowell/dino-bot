@@ -3,7 +3,7 @@ import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import type { AgentSnapshotPayload } from "@getpaseo/protocol/messages";
 import { useSessionStore } from "@/stores/session-store";
 import { DirectorySync, PARENT_AGENT_LABEL, SLIM_PAGE_LIMIT } from "./index";
-import { subscriptionFixture } from "../subscription-fixture";
+import { subscriptionFixture } from "@/test/subscription-fixture";
 
 type AgentFetchResult = Awaited<ReturnType<DaemonClient["fetchAgents"]>>;
 type WorkspaceFetchResult = Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>;

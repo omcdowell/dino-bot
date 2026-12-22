@@ -1081,6 +1081,124 @@ test("a manual retry that fails returns to the error state", async () => {
   await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error"));
 });
 
+/** Opens agent-a, refuses its first catch-up and lets the automatic retry start. */
+async function startAutomaticCatchUpRetry(world: TimelineWorld): Promise<TimelineFetch> {
+  world.sync.setConnected(true);
+  world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("agent-a")).fail("timeline unavailable");
+  (await world.nextRetry())();
+  const automatic = await world.nextFetch("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+  return automatic;
+}
+
+test("a manual retry joins the automatic catch-up retry already under way", async () => {
+  const world = new TimelineWorld();
+  const automatic = await startAutomaticCatchUpRetry(world);
+  let notifications = 0;
+  world.sync.subscribe(() => {
+    notifications += 1;
+  });
+
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+  expect(notifications).toBe(1);
+  await flushTasks();
+  world.expectNoPendingFetch();
+
+  automatic.respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.expectNoPendingFetch();
+});
+
+test("a joined catch-up retry that fails returns to the error state and can be retried", async () => {
+  const world = new TimelineWorld();
+  const automatic = await startAutomaticCatchUpRetry(world);
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  automatic.fail("timeline unavailable");
+  await world.nextRetry(2_000);
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+});
+
+test("a disconnect ends a joined catch-up retry", async () => {
+  const world = new TimelineWorld();
+  const automatic = await startAutomaticCatchUpRetry(world);
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+
+  world.sync.setConnected(false);
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+  automatic.fail("connection closed");
+  await flushTasks();
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("pending");
+
+  world.sync.setConnected(true);
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+});
+
+test("a manual retry joins the automatic membership retry already under way", async () => {
+  const world = new TimelineWorld();
+  world.sync.setConnected(true);
+  world.sync.replaceVisibleAgentIds("workspace", ["agent-a"]);
+  (await world.nextMembership()).fail("subscription unavailable");
+  (await world.nextRetry())();
+  const automatic = await world.nextMembership();
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("retrying");
+  await flushTasks();
+  world.expectNoPendingMembership();
+
+  automatic.fail("subscription unavailable");
+  await world.nextRetry(2_000);
+  expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+
+  world.sync.retryVisibleAgentTimeline("agent-a");
+  (await world.nextMembership()).succeed();
+  (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+  await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+  world.expectNoPendingMembership();
+});
+
+test.each(["automatic", "manual"])(
+  "a chat that was current before a membership failure recovers through the %s retry",
+  async (kind) => {
+    const world = new TimelineWorld();
+    world.sync.setConnected(true);
+    world.show("left", ["agent-a"]);
+    (await world.nextMembership()).succeed();
+    (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+
+    world.show("right", ["agent-b"]);
+    (await world.nextMembership()).fail("subscription unavailable");
+    const automaticRetry = await world.nextRetry();
+    expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("error");
+
+    if (kind === "manual") world.sync.retryVisibleAgentTimeline("agent-a");
+    else automaticRetry();
+    (await world.nextMembership()).succeed();
+    // Rows sent while the subscription was down are owed to agent-a as well.
+    await vi.waitFor(() => expect(world.pendingFetchCount).toBe(2));
+    (await world.nextFetch("agent-a")).respond({ hasNewer: false });
+    (await world.nextFetch("agent-b")).respond({ hasNewer: false });
+    await vi.waitFor(() => expect(world.sync.getAgentTimelineStatus("agent-a")).toBe("ready"));
+    expect(world.sync.getAgentTimelineStatus("agent-b")).toBe("ready");
+    world.sync.dispose();
+  },
+);
+
 test("gap recovery supersedes completed catch-up and pages through the current tail", async () => {
   const world = new TimelineWorld();
   world.sync.setConnected(true);

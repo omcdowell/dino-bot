@@ -621,11 +621,12 @@ async function stopAndRestart({ maestro, snap, link, shotsDir, daemonLog, device
  * must stream (the daemon logs its start), so the rest of the check runs on a clip recorded offline.
  * `recordFlow` taps the mic and waits for the recording overlay.
  */
-async function pressMidReconnect({ maestro, snap, link, daemonLog, waitFor }, prefix, recordFlow) {
+async function pressMidReconnect({ maestro, snap, link, daemonLog, waitFor }, prefix, recordFlow, { banner = false } = {}) {
   const logFrom = daemonLog && existsSync(daemonLog) ? statSync(daemonLog).size : 0;
   link.down();
   link.cut();
   let recording;
+  let shot;
   try {
     try {
       await waitFor(() => link.held > 0, 60_000, "the app tries to reconnect (a connect held at the link)");
@@ -633,9 +634,19 @@ async function pressMidReconnect({ maestro, snap, link, daemonLog, waitFor }, pr
       return { failures: ["the app did not try to reconnect within 60 s of its socket being reset"], screens: [] };
     }
     recording = await maestro.flow(recordFlow, {});
-    await snap(`${prefix}-pressed-reconnecting`);
+    // The agent chat (`banner`): the screen is taken once the app's own outage banner is up, so it
+    // shows the same thing on every run (OB1). The banner stays up for the whole outage.
+    if (banner && !(await maestro.flow("wait-id", { ID: "connection-banner", TIMEOUT: "20000" })).ok) {
+      await snap(`${prefix}-pressed-reconnecting`);
+      return { failures: [`no connection banner within 20 s of the link going down (${prefix})`], screens: [`${prefix}-pressed-reconnecting`] };
+    }
+    shot = await snap(`${prefix}-pressed-reconnecting`);
   } finally {
     link.up();
+  }
+  if (banner) {
+    const problems = outageIndicatorProblems(shot.tree);
+    if (problems.length) return { failures: problems.map((p) => `${prefix}-pressed-reconnecting: ${p}`), screens: [`${prefix}-pressed-reconnecting`] };
   }
   if (!recording.ok) {
     return { failures: [`a press on the mic while the app reconnected started no recording (${prefix})`], screens: [`${prefix}-pressed-reconnecting`] };
@@ -666,7 +677,7 @@ export const dictationRestart = {
     await driver.openChat(ref);
     await driver.stopPolling();
     await maestro.flow("wait-composer", {});
-    const pressed = await pressMidReconnect(ctx, "dictation", "dictation-record");
+    const pressed = await pressMidReconnect(ctx, "dictation", "dictation-record", { banner: true });
     if (pressed.failures.length) return { failures: pressed.failures, metrics: {}, screens: pressed.screens };
     const r = await stopAndRestart(ctx, "dictation");
     return { ...r, screens: [...pressed.screens, ...r.screens] };
@@ -953,4 +964,83 @@ export const codexPicker = {
   },
 };
 
-export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, codexPicker, reconnectTiming, chatSearchHistory, chatSearchDrop, dictationRestart, groupDictationRestart, composerOverlap];
+/** A raw OS error as the banner showed it before OB1 ("Offline: The operation couldn't be completed. Socket is not connected"). */
+const RAW_OUTAGE_TEXT = /Offline:|couldn.t be completed|Socket is not connected|ECONNREFUSED|ENOTFOUND/;
+
+/**
+ * One indicator for a host outage (OB1): the connection banner, without the "Reconnecting to host"
+ * toast drawn with it, and in plain words, never a raw OS error.
+ * @returns {string[]}
+ */
+export function outageIndicatorProblems(tree) {
+  const nodes = framedNodes(tree);
+  const banner = nodes.find((n) => n.id === "connection-banner");
+  const problems = [];
+  if (!banner) problems.push("no connection banner on screen");
+  if (nodes.some((n) => n.id === "agent-reconnecting-toast")) problems.push("the reconnecting toast is drawn with the connection banner");
+  const words = nodes.filter((n) => n === banner || n.ancestors.includes(banner)).map((n) => n.text).join(" ");
+  if (banner && RAW_OUTAGE_TEXT.test(words)) problems.push(`the banner shows a raw error: ${words.slice(0, 200)}`);
+  return problems;
+}
+
+/** A host name longer than the banner's line: the banner must end it with an ellipsis, not wrap or clip it. */
+export const LONG_HOST_NAME = "Build host with a rather long name for the offline banner check";
+
+export const offlineBanner = {
+  id: "offline-banner",
+  title: "OB1: a long host outage shows one banner in plain words on one line, even with a long host name, and no reconnecting toast with it",
+  async run(ctx) {
+    const { driver, maestro, simctl, snap, link, waitFor, hostSettingsUrl } = ctx;
+    const failures = [];
+    const screens = [];
+    // The host's name is the phone's own label for it: set a long one on the host's settings page.
+    const renamed = await renameHost(ctx, LONG_HOST_NAME);
+    if (!renamed.ok) {
+      await snap("offline-banner-rename");
+      return { failures: [`could not rename the host on ${hostSettingsUrl}`], metrics: {}, screens: ["offline-banner-rename"] };
+    }
+    const ref = await driver.createChat({ title: "Offline banner", reply: "Reply for the offline banner check.", intervalMs: 20 });
+    await driver.openChat(ref);
+    await driver.stopPolling();
+    await maestro.flow("wait-composer", {});
+    link.down();
+    link.cut();
+    try {
+      try {
+        await waitFor(() => link.held > 0, 60_000, "the app tries to reconnect (a connect held at the link)");
+      } catch {
+        failures.push("the app did not try to reconnect within 60 s of its socket being reset");
+      }
+      if (!failures.length) {
+        const up = await maestro.flow("wait-id", { ID: "connection-banner", TIMEOUT: "20000" });
+        const shot = await snap("offline-banner-long-host");
+        screens.push("offline-banner-long-host");
+        if (!up.ok) failures.push("no connection banner within 20 s of the link going down");
+        else failures.push(...outageIndicatorProblems(shot.tree));
+        const line = framedNodes(shot.tree).find((n) => n.id === "connection-banner-text-one-line");
+        if (up.ok && !line) failures.push("the banner's text is not the one-line text (connection-banner-text-one-line)");
+      }
+    } finally {
+      link.up();
+    }
+    // Back to the name the app had, so later checks and runs see the usual host.
+    if (!renamed.was) failures.push("the rename field did not show the host's name, so it is not set back");
+    else if (!(await renameHost(ctx, renamed.was)).ok) failures.push(`could not set the host's name back to ${renamed.was}`);
+    await simctl.openUrl(ctx.homeUrl ?? hostSettingsUrl);
+    return { failures, metrics: { previousName: renamed.was }, screens };
+  },
+};
+
+/** Renames the host on its settings page; returns the name it had. */
+async function renameHost({ maestro, simctl, driver, hostSettingsUrl }, name) {
+  await simctl.openUrl(hostSettingsUrl);
+  if (!(await maestro.flow("wait-id", { ID: "host-page-label-edit-button", TIMEOUT: "20000" })).ok) return { ok: false, was: null };
+  if (!(await maestro.flow("tap-id", { ID: "host-page-label-edit-button" })).ok) return { ok: false, was: null };
+  if (!(await maestro.flow("wait-id", { ID: "host-page-rename-modal-input", TIMEOUT: "10000" })).ok) return { ok: false, was: null };
+  const screen = await driver.refreshScreen();
+  const was = framedNodes(screen.tree).find((n) => n.id === "host-page-rename-modal-input")?.text || null;
+  const typed = await maestro.flow("rename-host", { NAME: name });
+  return { ok: typed.ok, was };
+}
+
+export const CHECKS = [steerOrder, phoneStore, mermaid, groupChat, usageSheetKeyboard, homeSheets, codexPicker, reconnectTiming, chatSearchHistory, chatSearchDrop, dictationRestart, groupDictationRestart, composerOverlap, offlineBanner];

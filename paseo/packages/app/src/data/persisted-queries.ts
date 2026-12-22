@@ -3,13 +3,15 @@
  *
  * Same rule as plugin queries (plugins/plugin-cache.ts): a query opts in with
  * `meta: { persist: true }`, only successful data is kept, the largest entries are left out above
- * the byte limit (and that is logged), and writes are debounced. All of it is one JSON value under
- * one key. At start the app hydrates it before the hosts answer; TanStack's `hydrate` never
+ * the byte limit (and that is logged), a query the device has no copy of yet is written on the
+ * next tick and other changes are debounced (runtime/save-schedule.ts). All of it is one JSON value
+ * under one key. At start the app hydrates it before the hosts answer; TanStack's `hydrate` never
  * replaces data newer than the stored copy, so a fetch that already landed wins.
  */
 import { hydrate, type QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import { dehydratePersisted, logTrim, trimPersisted } from "@/plugins/plugin-cache";
+import { createSaveSchedule } from "@/runtime/save-schedule";
 
 export const PERSISTED_QUERIES_KEY = "paseo:query-cache:v1";
 
@@ -32,17 +34,25 @@ export function createPersistedQueries(
   const maxBytes = options.maxBytes ?? 512_000;
   const key = options.key ?? PERSISTED_QUERIES_KEY;
   let written: string | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
   let tracked: QueryClient | null = null;
 
   const quietly = (work: Promise<unknown>) => work.then(() => undefined).catch(() => undefined);
 
+  const saves = createSaveSchedule(() => write(), debounceMs);
+  const markSaved = (queries: readonly unknown[]) => {
+    for (const query of queries) {
+      const hash = (query as { queryHash?: unknown }).queryHash;
+      if (typeof hash === "string") saves.markSaved(hash);
+    }
+  };
+
   function write(): Promise<void> {
-    timer = null;
+    saves.cancel();
     if (!tracked) return Promise.resolve();
     const { state, trimmed } = trimPersisted(dehydratePersisted(tracked), maxBytes);
     logTrim("query-cache", trimmed, maxBytes);
     const json = JSON.stringify(state);
+    markSaved(state.queries);
     if (json === written) return Promise.resolve();
     written = json;
     if (state.queries.length === 0) return quietly(storage.removeItem(key));
@@ -63,34 +73,36 @@ export function createPersistedQueries(
         const parsed = DehydratedSchema.safeParse(JSON.parse(raw));
         if (!parsed.success) return;
         written ??= raw;
+        markSaved(parsed.data.queries);
         hydrate(client, parsed.data as Parameters<typeof hydrate>[1]);
       } catch {
         // A copy from another shape: the next write replaces it.
       }
     },
 
-    /** Writes `client`'s persisted queries (debounced) whenever one of them changes. */
+    /**
+     * Writes `client`'s persisted queries whenever one of them changes: on the next tick for a
+     * query the device has no copy of yet, debounced otherwise.
+     */
     track(client: QueryClient): () => void {
       tracked = client;
       const unsubscribe = client.getQueryCache().subscribe((event) => {
-        if (timer) return;
         if (event.type !== "updated" && event.type !== "added" && event.type !== "removed") return;
         if (event.query.meta?.persist !== true) return;
-        timer = setTimeout(() => void write(), debounceMs);
+        if (event.query.state.status === "success" && saves.firstCopy(event.query.queryHash))
+          saves.soon();
+        else saves.later();
       });
       return () => {
         unsubscribe();
-        if (timer) clearTimeout(timer);
-        timer = null;
+        saves.cancel();
         if (tracked === client) tracked = null;
       };
     },
 
     /** Writes a pending change now (tests, app going to the background). */
     flush(): Promise<void> {
-      if (!timer) return Promise.resolve();
-      clearTimeout(timer);
-      return write();
+      return saves.flush();
     },
   };
 }

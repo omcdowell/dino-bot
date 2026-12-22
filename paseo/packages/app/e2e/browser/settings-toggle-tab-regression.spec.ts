@@ -122,29 +122,32 @@ test.describe("Settings toggle tab regression", () => {
       await pressSettingsToggleShortcut(page);
       await expect(page).toHaveURL(/\/settings\/general$/);
 
+      // Plain Send queues by default and Steer is no longer a default (0020068379, 10 Dec ruling:
+      // only "Send now" on a queued message steers).
       const defaultSendTrigger = page.getByRole("button", {
-        name: "Default send: Steer",
-        exact: true,
-      });
-      await expect(defaultSendTrigger).toBeVisible();
-      await expect(page.getByRole("menuitem", { name: "Queue", exact: true })).toHaveCount(0);
-
-      await defaultSendTrigger.click();
-      await expect(page.getByRole("menuitem", { name: "Steer", exact: true })).toHaveAttribute(
-        "aria-checked",
-        "true",
-      );
-      await page.getByRole("menuitem", { name: "Queue", exact: true }).click();
-      await expectSendBehavior(page, "queue");
-      const queuedDefaultSendTrigger = page.getByRole("button", {
         name: "Default send: Queue",
         exact: true,
       });
-      await expect(queuedDefaultSendTrigger).toBeVisible();
+      await expect(defaultSendTrigger).toBeVisible();
+      await expect(page.getByRole("menuitem", { name: "Interrupt", exact: true })).toHaveCount(0);
 
-      await queuedDefaultSendTrigger.click();
+      await defaultSendTrigger.click();
+      await expect(page.getByRole("menuitem", { name: "Queue", exact: true })).toHaveAttribute(
+        "aria-checked",
+        "true",
+      );
+      await expect(page.getByRole("menuitem", { name: "Steer", exact: true })).toHaveCount(0);
       await page.getByRole("menuitem", { name: "Interrupt", exact: true }).click();
       await expectSendBehavior(page, "interrupt");
+      const interruptDefaultSendTrigger = page.getByRole("button", {
+        name: "Default send: Interrupt",
+        exact: true,
+      });
+      await expect(interruptDefaultSendTrigger).toBeVisible();
+
+      await interruptDefaultSendTrigger.click();
+      await page.getByRole("menuitem", { name: "Queue", exact: true }).click();
+      await expectSendBehavior(page, "queue");
 
       await pressSettingsToggleShortcut(page);
       await expect(page).toHaveURL(buildHostWorkspaceRoute(serverId, workspace.workspaceId));

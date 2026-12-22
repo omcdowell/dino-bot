@@ -211,3 +211,22 @@ test("thread with no device copy: loads as before", () => {
   assert.equal(first.isPending, true);
   client.clear();
 });
+
+test("normaliseMessage keeps a valid cid (owner posts from the outbox) and drops a bad one", () => {
+  const raw = { messages: [msg("a", "hi", { from: "user", cid: "m-1" }), { ...msg("b"), cid: 7 }, { ...msg("c"), cid: "" }] };
+  const thread = normaliseThread(JSON.parse(JSON.stringify(raw)), "g");
+  assert.deepEqual(thread.messages.map((m) => m.cid), ["m-1", undefined, undefined]);
+  assert.equal("cid" in thread.messages[1]!, false);
+});
+
+test("cached thread keeps the cid, and a cid change rewrites the device copy", () => {
+  const plain = { messages: [msg("a", "hi", { from: "user" })], members: [] };
+  const withCid = { messages: [msg("a", "hi", { from: "user", cid: "m-1" })], members: [] };
+  // A copy saved before cids were kept: the same ids and text must still be rewritten with the cid.
+  const old = putThread(EMPTY_THREAD_CACHE, "g", plain, 1);
+  const fresh = putThread(old, "g", withCid, 2);
+  assert.notEqual(fresh, old);
+  const restored = cachedThreadOf(JSON.parse(JSON.stringify(fresh)), "g")!;
+  assert.equal(restored.messages[0]!.cid, "m-1");
+  assert.equal(putThread(fresh, "g", withCid, 3), fresh, "unchanged: no write");
+});

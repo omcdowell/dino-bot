@@ -20,7 +20,7 @@ import {
   expectHostPageVisible,
   seedSavedSettingsHosts,
   selectSettingsHost,
-  expectHostRejectedWithReAddGuidance,
+  expectHostRejectedWithPairAgainGuidance,
   expectNoHostPasswordControls,
   removeHostFromHostPage,
   addDirectHostFromSettings,
@@ -76,7 +76,7 @@ test.describe("Settings host page", () => {
     outdatedDaemon,
   }) => {
     await seedSavedSettingsHosts(page, [outdatedDaemon]);
-    await page.reload();
+    await gotoAppShell(page);
     await openSettings(page);
     await openSettingsHost(page, outdatedDaemon.serverId);
     await openHostSection(page, outdatedDaemon.serverId, "host");
@@ -116,13 +116,13 @@ test.describe("Settings host page", () => {
           endpoint: `127.0.0.1:${daemon.port}`,
         },
       ]);
-      await page.reload();
+      await gotoAppShell(page);
       await openSettings(page);
       await selectSettingsHost(page, daemon.serverId);
       await openHostSection(page, daemon.serverId, "host");
 
-      await test.step("the host page shows the reason and the re-add guidance, with no password UI", async () => {
-        await expectHostRejectedWithReAddGuidance(page, "Password required");
+      await test.step("the host page shows the reason and the pair-again guidance, with no password UI", async () => {
+        await expectHostRejectedWithPairAgainGuidance(page, "Password required");
         await expectNoHostPasswordControls(page);
       });
 

@@ -16,11 +16,15 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { sendWith, Turns } from "pi-optchat/api";
-import { MemoryHost, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
+import { isUnknownModel, ModelFallback } from "../cc/claude-model";
+import { sdkClaudeComplete, type ClaudeComplete } from "../cc/claude-complete";
+import { MemoryHost, compactionUsage, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
+import { marked } from "../cc/turn-text";
 import { EngineError, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
 import { startMemoryMcp, type MemoryMcp } from "../engine/acp/memory-mcp";
 import type { IdleStop } from "../engine/idle";
 import { CODEX_CAPS, CODEX_SUMMARY_MODEL } from "../../shared/engines";
+import { modelListWait } from "../engine/model-list";
 import { codexComplete, CodexError } from "./cli";
 import type { CodexModel } from "./models";
 import { createCodexSession, type CodexEngineSession, type CodexSessionOptions } from "./session";
@@ -32,12 +36,16 @@ export interface CodexEngineOptions extends CcEngineOptions {
   stateDir?: string;
   /** The live model catalogue (`model/list`), used to pick the summary model and effort. */
   catalogue?: () => CodexModel[] | null;
+  /** Reads that catalogue (the provider's shared cache; [] when it cannot): a summary waits for it when none is loaded yet. */
+  models?: (env: NodeJS.ProcessEnv) => Promise<CodexModel[]>;
   /** Ask the owner before Codex runs commands/edits. Default: env DINOBOT_CODEX_ASK_PERMISSIONS=1. */
   askPermissions?: boolean;
   /** Test seam: custom CodexSession factory. */
   codex?: (opts: CodexSessionOptions) => CodexEngineSession;
   /** Test seam: custom one-shot completion (default: `codex exec --ephemeral --json`). */
   complete?: typeof codexComplete;
+  /** A Claude compactor's summaries (CR1): one Claude Code call (default: the Claude Agent SDK, cc/claude-complete.ts). */
+  claudeComplete?: ClaudeComplete;
 }
 
 type Entry = {
@@ -95,9 +103,13 @@ export class CodexEngine extends MemoryHost {
 
   private constructor(bot: string, dir: string, turns: Turns, readonly codexOpts: CodexEngineOptions) {
     const runComplete = codexOpts.complete ?? codexComplete;
+    const claudeComplete = codexOpts.claudeComplete ?? sdkClaudeComplete();
+    const claudeModel = new ModelFallback();
     const late: { engine?: CodexEngine } = {};
+    const read = codexOpts.models;
+    const listed = modelListWait(() => codexOpts.catalogue?.() ?? null, read && (() => read(late.engine!.opts.env ?? process.env)));
     const complete: NonNullable<EngineSession["complete"]> = async (req) => {
-      const pick = late.engine!.summaryModel();
+      const pick = late.engine!.summaryModel(await listed(req.signal));
       const model = req.model ?? pick.model;
       const effort = req.effort ?? pick.effort;
       const env = { ...(late.engine!.opts.env ?? process.env) };
@@ -124,7 +136,34 @@ export class CodexEngine extends MemoryHost {
     };
     super(bot, dir, turns, {
       ...codexOpts,
-      ownCompactor: ownCompactorOf("Codex", () => late.engine?.summaryModelLabel(), complete),
+      // A Claude compactor (CR1: never pi; Codex has no Claude of its own): one Claude Code call on the SDK and route
+      // the Claude Code bots already use. Failing, Codex's own summary model runs it (MemoryHost.runClaude).
+      ownCompactor: ownCompactorOf("Codex", () => late.engine?.summaryModelLabel(), complete, {
+        label: (c) => `${claudeModel.shown(c.model)} (Claude Code)`,
+        run: async (c, system, prompt, signal) => {
+          const ask = (model: string) =>
+            claudeComplete({
+              system,
+              prompt,
+              model,
+              effort: c.thinking,
+              cwd: join(dir, "claude-summaries"),
+              ...(codexOpts.botDir ? { botDir: codexOpts.botDir } : {}),
+              env: { ...(late.engine!.opts.env ?? process.env) },
+              signal,
+            });
+          const r = await ask(claudeModel.model(c.model)).catch((error) => {
+            const alias = isUnknownModel(String((error as Error)?.message ?? error)) ? claudeModel.refused(c.model) : null;
+            if (!alias) throw error;
+            return ask(alias);
+          });
+          if (r.model) claudeModel.ran(c.model, r.model);
+          const u = r.usage ?? {};
+          const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0);
+          const tokens = { input_tokens: n(u.input_tokens), output_tokens: n(u.output_tokens), cache_read_input_tokens: n(u.cache_read_input_tokens), cache_creation_input_tokens: n(u.cache_creation_input_tokens) };
+          return { text: r.text, tokens, model: r.model ?? c.model, costUsd: r.costUsd ?? null, engine: "Claude Code" };
+        },
+      }),
     });
     late.engine = this;
 
@@ -141,6 +180,10 @@ export class CodexEngine extends MemoryHost {
       complete,
     });
     this.codex.on((e) => this.onCodex(e));
+    // A summary's usage (on this engine, pi or elsewhere) goes to the provider: the chat's ledger (usage.json).
+    this.onEvent((e) => {
+      if (e.type === "extra-usage") this.emitOut({ type: "usage", turn: this.current?.turn ?? null, usage: compactionUsage(e) });
+    });
     this.session = this.makeSession();
   }
 
@@ -150,8 +193,7 @@ export class CodexEngine extends MemoryHost {
   }
 
   /** Summary model and effort: CODEX_SUMMARY_MODEL when listed, else the chat model at its lowest effort. */
-  summaryModel(): { model?: string; effort?: string } {
-    const catalogue = this.codexOpts.catalogue?.() ?? null;
+  summaryModel(catalogue: CodexModel[] | null = this.codexOpts.catalogue?.() ?? null): { model?: string; effort?: string } {
     const own = catalogue?.find((c) => c.id === CODEX_SUMMARY_MODEL.id);
     if (own) {
       const effort = own.efforts.some((e) => e.id === CODEX_SUMMARY_MODEL.level) ? CODEX_SUMMARY_MODEL.level : own.efforts[0]?.id;
@@ -196,7 +238,7 @@ export class CodexEngine extends MemoryHost {
   }
 
   protected override stopping() {
-    void this.session.close();
+    return this.session.close();
   }
 
   private async pump() {
@@ -279,6 +321,7 @@ export class CodexEngine extends MemoryHost {
         break;
       }
       case "text":
+        if (this.current?.turn === e.turn) this.written.add(e.text, !e.final);
         if (e.final && this.current?.turn === e.turn && e.text.trim()) {
           this.entries.push({ kind: "talk", text: e.text });
           this.current.talked = true;
@@ -314,12 +357,16 @@ export class CodexEngine extends MemoryHost {
     Object.assign(this.turn, { running: false, endedAt: Date.now(), prompt: "", stopped: talked ? "" : (last?.text ?? "") });
     const entries = this.entries.filter((x) => x.text.trim());
     this.entries = [];
+    // Cut off (its process died, the plugin stops) or failed while it wrote: the log says so, as the bot reads it.
+    const said = e.reason === "error" ? entries.findLast((x) => x.kind === "talk") : undefined;
+    if (said) said.text = marked(said.text);
     try {
       this.append(entries, () => {});
     } catch (error) {
       this.warn(`codex ${this.bot}: could not log the turn: ${(error as Error).message}`);
     }
-    this.codex.syncLogLength(this.memory.root.length);
+    // A failed turn's text may be missing from the thread: unsynced, the next turn gets the memory in front.
+    if (e.reason !== "error") this.codex.syncLogLength(this.memory.root.length);
     for (const it of item ? [item, ...steered] : steered) {
       this.deliveryLog({ ev: "logged", id: it.id, reason: e.reason, ...(e.error ? { error: e.error.kind } : {}) });
       this.forget(it.id);
@@ -390,6 +437,8 @@ export class CodexEngine extends MemoryHost {
 export class CodexHost {
   readonly engines = new Map<string, CodexEngine>();
   private opening = new Map<string, Promise<CodexEngine>>();
+  /** The plugin stops: no engine opens any more. */
+  private shut = false;
 
   constructor(
     readonly stateDir: string,
@@ -403,15 +452,21 @@ export class CodexHost {
 
   async engine(bot: string, profileDir: string, opts: CodexEngineOptions = {}): Promise<CodexEngine> {
     const had = this.engines.get(bot);
-    if (had) {
+    // A closing engine is never handed out (close drops it first; this is the guard).
+    if (had && !had.closed) {
       if (opts.env) had.setEnv(opts.env);
       return had;
     }
     const pending = this.opening.get(bot);
     if (pending) return pending;
+    if (this.shut) throw new Error("the bots plugin is stopping");
     const p = (async () => {
       await this.release(bot);
       const engine = await CodexEngine.open(bot, profileDir, { stateDir: this.botDir(bot), ...opts });
+      if (this.shut) {
+        await engine.close();
+        throw new Error("the bots plugin is stopping");
+      }
       engine.recoverInbox();
       this.engines.set(bot, engine);
       this.idle?.follow(bot, engine.session);
@@ -428,13 +483,22 @@ export class CodexHost {
     await this.close(bot);
   }
 
+  /** The plugin stops: closes every engine, and none opens any more. */
+  async stop() {
+    this.shut = true;
+    await this.close();
+  }
+
   async close(bot?: string): Promise<void> {
-    const bots = bot ? [bot] : [...this.engines.keys()];
-    for (const b of bots) {
+    const close = async (b: string) => {
       this.idle?.forget(b);
-      await this.engines.get(b)?.close();
+      // Out of the map before it closes: an open asked meanwhile gets a new engine, never the closing one.
+      const engine = this.engines.get(b);
       this.engines.delete(b);
-    }
+      await engine?.close();
+    };
+    // All at once: the daemon waits for a stopping plugin only so long.
+    await Promise.all(bot ? [close(bot)] : [...[...this.engines.keys()].map(close), ...[...this.opening.values()].map((p) => p.catch(() => {}))]);
   }
 }
 

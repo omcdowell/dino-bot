@@ -42,7 +42,8 @@ const screens = {
   "./_layout.tsx": { default: Layout },
   "./index.tsx": { default: Startup },
   "./broken.tsx": { default: BrokenWorkspace },
-  "./open-project.tsx": { default: Picker },
+  // Reload lands on /settings (root-app.tsx; was /open-project before 1bbbca1a74).
+  "./settings.tsx": { default: Picker },
   "./healthy.tsx": { default: HealthyWorkspace },
 };
 const context: ComponentProps<typeof RootRouter>["context"] = Object.assign(

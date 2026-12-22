@@ -1,6 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useSyncExternalStore } from "react";
 import { useNetworkStatus } from "@/hooks/use-network-status";
-import { findConnectionFault, type ConnectionFault } from "@/screens/network-status/model";
+import {
+  findConnectionFault,
+  findHostOutage,
+  type ConnectionFault,
+} from "@/screens/network-status/model";
 import { useOutboxStore, type OutboxRecord } from "@/stores/outbox-store";
 
 /** A fault must hold this long before the banner shows, so a quick reconnect stays silent. */
@@ -22,27 +26,59 @@ export function countWaitingMessages(
   ).length;
 }
 
-function faultKey(fault: ConnectionFault | null): string | null {
-  return fault ? `${fault.serverId ?? ""}:${fault.link}:${fault.reason}` : null;
+// Which hosts' faults have held past the debounce: one state for the whole app, so every panel
+// on a host shows the same thing. A chat opened mid-outage shows the banner at once, not the
+// reconnecting toast for another debounce (OB1).
+const shownHosts = new Set<string>();
+const shownListeners = new Set<() => void>();
+
+function setHostShown(key: string, shown: boolean): void {
+  if (shownHosts.has(key) === shown) return;
+  if (shown) shownHosts.add(key);
+  else shownHosts.delete(key);
+  for (const listener of shownListeners) listener();
+}
+
+function subscribeShown(listener: () => void): () => void {
+  shownListeners.add(listener);
+  return () => {
+    shownListeners.delete(listener);
+  };
+}
+
+/** Tests only: forget which hosts' faults were shown. */
+export function resetConnectionFaultsShown(): void {
+  shownHosts.clear();
 }
 
 export function useConnectionFault(serverId: string | null): ConnectionFaultView | null {
   const status = useNetworkStatus();
   const records = useOutboxStore((state) => state.records);
-  const fault = useMemo(() => findConnectionFault(status, serverId), [serverId, status]);
-  const key = faultKey(fault);
-  // Set once a fault has held for the debounce; cleared when the fault clears. While it is set,
-  // a change of reason (reconnecting -> timed out -> reconnecting) shows at once, so the banner
-  // does not blink off between reconnect attempts.
-  const [shown, setShown] = useState(false);
+  const key = serverId ?? "";
+  // Set once a fault has held for the debounce; cleared when there is none. While it is set, the
+  // host's outage is held until the host is online again (findHostOutage): each reconnect attempt
+  // starts as "checking", not a fault, so without it the banner went off and on between attempts,
+  // and the screen during a cut link depended on where in the retry loop it was drawn (OB1).
+  const shown = useSyncExternalStore(
+    subscribeShown,
+    () => shownHosts.has(key),
+    () => shownHosts.has(key),
+  );
+  const fault = useMemo(
+    () =>
+      findConnectionFault(status, serverId) ?? (shown ? findHostOutage(status, serverId) : null),
+    [serverId, shown, status],
+  );
+  const active = fault !== null;
   useEffect(() => {
-    if (key === null) {
-      setShown(false);
+    if (!active) {
+      setHostShown(key, false);
       return undefined;
     }
-    const timer = setTimeout(() => setShown(true), CONNECTION_FAULT_DEBOUNCE_MS);
+    if (shownHosts.has(key)) return undefined;
+    const timer = setTimeout(() => setHostShown(key, true), CONNECTION_FAULT_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [key]);
+  }, [active, key]);
   return useMemo(() => {
     if (!fault || !shown) return null;
     return { ...fault, waiting: countWaitingMessages(records, serverId) };

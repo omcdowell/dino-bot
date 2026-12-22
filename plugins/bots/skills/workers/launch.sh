@@ -198,19 +198,52 @@ arrived() {
   [ "$ENGINE" != cc ] || SESSION_FILE=$(cc_session_file)
   [ -n "$SESSION_FILE" ] && [ -f "$SESSION_FILE" ] && grep -qF "$BRIEF" "$SESSION_FILE"
 }
+# prompt_unsent: 0 when the pane's visible screen shows our prompt sitting in the agent's input box: the lines
+# between the last two horizontal rules (────, at least 10 long, maybe titled) of the screen (Claude Code's "❯ " box; pi's editor)
+# hold the prompt's first or last 24 characters, or a collapsed paste ("[Pasted text #1 +N lines]"). Text a shell
+# echoed before the TUI was up is not inside a box, so it never counts.
+prompt_unsent() {
+  herdr pane read "$PANE" --source visible 2>/dev/null | node -e '
+const strip = (s) => s.replace(/\s+/g, "");
+const lines = process.argv[1].split("\n");
+const head = strip(lines[0].slice(0, 24));
+const tail = strip(lines[lines.length - 1].slice(-24));
+let s = "";
+process.stdin.on("data", (d) => (s += d)).on("end", () => {
+  const screen = s.split("\n");
+  const rules = [];
+  // A rule starts and ends with ─/━ and has a run of at least 10 of them; it may carry a title, as Claude Code
+  // started with --name draws its top rule ("────── <name> ─"). Shell lines and prose do not start and end so.
+  screen.forEach((l, i) => { const t = l.trim(); if (/^[─━]/.test(t) && /[─━]$/.test(t) && /[─━]{10}/.test(t)) rules.push(i); });
+  if (rules.length < 2) process.exit(1);
+  const box = strip(screen.slice(rules[rules.length - 2] + 1, rules[rules.length - 1]).join("")).replace(/^[❯>]+/, "");
+  const ok = box !== "" && (box.includes("[Pastedtext") || box.includes("[paste") || (head.length >= 8 && box.includes(head)) || (tail.length >= 8 && box.includes(tail)));
+  process.exit(ok ? 0 : 1);
+});' "$PROMPT"
+}
 # herdr's error stays off the console unless the prompt is really not confirmed (a first turn that ends at once never
 # shows "working": agent_prompt_stalled with the prompt safely in).
+CONFIRM_WAIT_S=${LAUNCH_CONFIRM_WAIT_S:-180}
+CONFIRM_POLL_S=${LAUNCH_CONFIRM_POLL_S:-2}
+case $CONFIRM_WAIT_S in '' | *[!0-9]*) fail "LAUNCH_CONFIRM_WAIT_S must be a whole number of seconds" ;; esac
+PROMPT_T0=$(date +%s)
 if ! PROMPT_ERR=$(herdr agent prompt "$NAME" "$PROMPT" --wait --until working --until blocked --timeout 60000 2>&1 >/dev/null); then
-  # agent_prompt_stalled / timeout: the prompt may still have arrived (the session file is the
-  # record). If not, the text can be sitting unsent in pi's input box (pi was still drawing its
-  # start-up notices): one Enter submits it.
-  sleep 3
-  if ! arrived; then
-    herdr agent send-keys "$NAME" enter >/dev/null
-    herdr agent wait "$NAME" --until working --until blocked --timeout 20000 >/dev/null 2>&1 || true
-    sleep 2
-  fi
-  arrived || fail "first prompt not confirmed (herdr: $PROMPT_ERR); check with: herdr agent read $NAME --source recent-unwrapped --lines 40"
+  # agent_prompt_stalled / timeout: herdr gives up after its own fixed 5 s check, which a slow start (loaded host,
+  # the agent still drawing its UI) fails although the prompt may still arrive (the session file is the record; for
+  # agy and codex, herdr's working/blocked status). So poll for it every CONFIRM_POLL_S for up to CONFIRM_WAIT_S from
+  # the prompt. The text can also sit unsent in the input box (typed while the agent was still starting): then one
+  # Enter submits it. At most one, and never blind: a second or blind Enter could send an empty turn or the prompt
+  # twice.
+  ENTER_SENT=0
+  until arrived; do
+    [ $(($(date +%s) - PROMPT_T0)) -lt "$CONFIRM_WAIT_S" ] || break
+    if [ "$ENTER_SENT" = 0 ] && prompt_unsent; then
+      ENTER_SENT=1
+      herdr agent send-keys "$NAME" enter >/dev/null 2>&1 || true
+    fi
+    sleep "$CONFIRM_POLL_S"
+  done
+  arrived || fail "first prompt not confirmed after $(($(date +%s) - PROMPT_T0)) s (window $CONFIRM_WAIT_S s; Enter pressed: $ENTER_SENT; herdr: $PROMPT_ERR); check with: herdr agent read $NAME --source recent-unwrapped --lines 40"
 fi
 
 # cc: the transcript where Claude Code really wrote it (launch-cc.sh), now that the first prompt is in.

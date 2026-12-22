@@ -1227,7 +1227,6 @@ test("advertises client capabilities in hello", async () => {
       plugin_timeline_items: true,
       workspace_setup_blocked: true,
       hello_rejection: true,
-      priority_sync: true,
       compact_v2: true,
       browser_host: {
         supportedCommands: ["list_tabs"],
@@ -3248,6 +3247,108 @@ test("readFile resolves from binary file frames when the daemon supports them", 
     modifiedAt: "2026-05-02T00:00:00.000Z",
   });
   expect(new TextDecoder().decode(result.bytes)).toBe("hello");
+});
+
+interface FileReadMaps {
+  pendingBinaryFileReads: Map<string, unknown>;
+  activeBinaryFileTransfers: Map<string, unknown>;
+  completedBinaryFileReads: Map<string, unknown>;
+}
+
+function fileReadMapSizes(client: DaemonClient): number[] {
+  const internal = client as unknown as FileReadMaps;
+  return [
+    internal.pendingBinaryFileReads.size,
+    internal.activeBinaryFileTransfers.size,
+    internal.completedBinaryFileReads.size,
+  ];
+}
+
+function beginFileFrame(requestId: string, size: number): Uint8Array {
+  return encodeFileTransferFrame({
+    opcode: FileTransferOpcode.FileBegin,
+    requestId,
+    metadata: {
+      mime: "text/plain",
+      size,
+      encoding: "utf-8",
+      modifiedAt: "2026-05-02T00:00:00.000Z",
+    },
+  });
+}
+
+function chunkFileFrame(requestId: string, text: string): Uint8Array {
+  return encodeFileTransferFrame({
+    opcode: FileTransferOpcode.FileChunk,
+    requestId,
+    payload: new TextEncoder().encode(text),
+  });
+}
+
+test("readFile that times out mid-transfer leaves no pending, partial or finished entry", async () => {
+  vi.useFakeTimers();
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  const read = client.readFile("/tmp/project", "slow.txt", "req-slow");
+  const settled = read.then(
+    () => "resolved",
+    (error: Error) => error.message,
+  );
+  mock.triggerMessage(beginFileFrame("req-slow", 10));
+  mock.triggerMessage(chunkFileFrame("req-slow", "hello"));
+  expect(fileReadMapSizes(client)).toEqual([1, 1, 0]);
+
+  await vi.advanceTimersByTimeAsync(61_000);
+  expect(await settled).toMatch(/timed out|timeout/i);
+  expect(fileReadMapSizes(client)).toEqual([0, 0, 0]);
+
+  // The rest of the file arriving late is dropped, not stored.
+  mock.triggerMessage(chunkFileFrame("req-slow", "world"));
+  mock.triggerMessage(
+    encodeFileTransferFrame({ opcode: FileTransferOpcode.FileEnd, requestId: "req-slow" }),
+  );
+  expect(fileReadMapSizes(client)).toEqual([0, 0, 0]);
+});
+
+test("a socket drop mid-transfer clears every file-read map, and close clears what is left", async () => {
+  const mock = createMockTransport();
+  const client = new DaemonClient({
+    url: "ws://test",
+    clientId: "clsk_unit_test",
+    logger: createMockLogger(),
+    reconnect: { enabled: false },
+    transportFactory: () => mock.transport,
+  });
+  clients.push(client);
+  const connected = client.connect();
+  mock.triggerOpen();
+  await connected;
+
+  const read = client.readFile("/tmp/project", "big.txt", "req-drop");
+  void read.catch(() => undefined);
+  mock.triggerMessage(beginFileFrame("req-drop", 10));
+  mock.triggerMessage(chunkFileFrame("req-drop", "hello"));
+  expect(fileReadMapSizes(client)).toEqual([1, 1, 0]);
+
+  mock.triggerClose({ code: 1006, reason: "gone" });
+  await expect(read).rejects.toThrow();
+  expect(fileReadMapSizes(client)).toEqual([0, 0, 0]);
+
+  // A finished file nobody collected (its read already ended) does not outlive close().
+  (client as unknown as FileReadMaps).completedBinaryFileReads.set("orphan", {});
+  await client.close();
+  expect(fileReadMapSizes(client)).toEqual([0, 0, 0]);
 });
 
 test("readFile drops an old daemon's over-budget binary chunks and reports the refusal", async () => {

@@ -139,7 +139,7 @@ for (const cadence of scrollCadences) {
   }, testInfo) => {
     test.setTimeout(180_000);
     await withVariedTimeline(async (agent, newestPrompt) => {
-      const pages = observeTimelinePages(page, agent.agentId);
+      const pages = await observeTimelinePages(page, agent.agentId);
       await openOnlyTimelineTail(page, agent, newestPrompt, pages);
       const frames = await recordUpwardTraversal(page, cadence, testInfo);
       await reportScrollJumps(page, testInfo, frames, pages);

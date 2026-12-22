@@ -1,4 +1,4 @@
-/** Rows for the Licences screen from licences.generated.json (pure, for tests). */
+/** Rows for the Licences screen from licences.generated.txt (JSON; pure, for tests). */
 export interface LicenceData {
   /** The repo NOTICE (DinoBot, Copyright 2026 omcdowell, modified Paseo, brand assets). */
   product?: { notice: string | null };

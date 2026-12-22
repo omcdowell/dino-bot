@@ -75,11 +75,16 @@ export class DirectoryBootstrapScenario {
     const workspace = await this.seedWorkspace("directory-bootstrap-background-");
     const agent = await createRunningMockAgent(workspace, "Background directory agent");
 
-    const workspaceLink = this.page.getByText(workspace.projectDisplayName, { exact: true });
-    await expect(workspaceLink).toHaveCount(1);
-    await expect(workspaceLink).toBeVisible();
+    // 1bbbca1a74 removed the sidebar's workspace list; the Command Center finds both.
     await openCommandCenter(this.page);
-    const agentLink = this.page.getByText(agent.title, { exact: true });
+    const panel = this.page.getByTestId("command-center-panel");
+    await this.page.keyboard.type(workspace.projectDisplayName);
+    const workspaceLink = panel.getByText(workspace.projectDisplayName);
+    await expect(workspaceLink.first()).toBeVisible();
+    await this.page.keyboard.press("ControlOrMeta+A");
+    await this.page.keyboard.press("Backspace");
+    await this.page.keyboard.type(agent.title);
+    const agentLink = panel.getByText(agent.title, { exact: true });
     await expect(agentLink).toHaveCount(1);
     await expect(agentLink).toBeVisible();
     await this.page.keyboard.press("Escape");
@@ -108,11 +113,16 @@ export class DirectoryBootstrapScenario {
   async expectVisibleReconciliationAndNavigateAgent(): Promise<void> {
     const workspace = this.requireDisconnectedWorkspace();
     const agent = this.requireDisconnectedAgent();
-    const workspaceLink = this.page.getByText(workspace.projectDisplayName, { exact: true });
-    await expect(workspaceLink).toHaveCount(1);
-    await expect(workspaceLink).toBeVisible();
+    // 1bbbca1a74 removed the sidebar's workspace list; the Command Center finds both.
     await openCommandCenter(this.page);
-    const agentLink = this.page.getByText(agent.title, { exact: true });
+    const panel = this.page.getByTestId("command-center-panel");
+    await this.page.keyboard.type(workspace.projectDisplayName);
+    const workspaceLink = panel.getByText(workspace.projectDisplayName);
+    await expect(workspaceLink.first()).toBeVisible();
+    await this.page.keyboard.press("ControlOrMeta+A");
+    await this.page.keyboard.press("Backspace");
+    await this.page.keyboard.type(agent.title);
+    const agentLink = panel.getByText(agent.title, { exact: true });
     await expect(agentLink).toHaveCount(1);
     await expect(agentLink).toBeVisible();
     await agentLink.click();

@@ -351,10 +351,14 @@ export function register(on) {
 
   // A new session's first prompt has no compaction before it: the turn context (the view, then the previous exchange
   // from the memory's log) goes in front of it, as text. An older daemon sends the view alone. A session the SDK
-  // runtime resumed (DINOBOT_CC_RESUMED) goes on from its last compaction, which holds the turn context already.
+  // runtime resumed (DINOBOT_CC_RESUMED) goes on from its last compaction, which holds the turn context already; but
+  // the text its last turn was cut off at is in no transcript, only in the memory (`cutOff`): it gets it once more.
   on('prompt.submit', async ($, e, next) => {
     if (e.command) return next(e)
-    if (!viewShown && (await Promise.resolve($.env.get('DINOBOT_CC_RESUMED')).catch(() => '')) === '1') viewShown = true
+    if (!viewShown && (await Promise.resolve($.env.get('DINOBOT_CC_RESUMED')).catch(() => '')) === '1') {
+      const v = await engine($, 'GET', '/view').catch(() => null)
+      if (!v?.json.cutOff) viewShown = true
+    }
     const inbox = e.origin && e.origin.kind === 'plugin' && e.origin.name === 'optchat-inbox'
     // 'sdk': a message the daemon's SDK runtime sent (server/cc/sdk-runtime.ts), as typed text is on the TUI.
     if (viewShown || (e.origin && e.origin.kind !== 'composer' && e.origin.kind !== 'sdk' && !inbox)) return next(e)

@@ -193,6 +193,11 @@ export interface EngineSummaries {
    * offers it; else the chat's model at its lowest level. Absent: the chat's model.
    */
   model?: { id: string; level: string };
+  /**
+   * `engine` runner only: how a Claude compactor model runs on this engine, in a few words (CR1: never on pi). Antigravity
+   * lists Claude models of its own; Codex has none, so one Claude Code call (the Claude Code bots' SDK and sign-in).
+   */
+  claude?: string;
 }
 
 /**
@@ -238,7 +243,7 @@ export const ENGINES: readonly EngineEntry[] = [
     // agy's own default model when the chat names none.
     bareProvider: true,
     caps: AGY_CAPS,
-    summaries: { runner: "engine", how: "agy -p, your Google plan", model: AGY_SUMMARY_MODEL },
+    summaries: { runner: "engine", how: "agy -p, your Google plan", model: AGY_SUMMARY_MODEL, claude: "agy -p, your Google plan" },
     logins: [
       // The owner's Google AI plan through the unmodified agy harness (Google's Dec 2026 terms allow `agy -p` and ACP).
       { kind: "plan", inPublicProduct: "needs-approval", source: "https://antigravity.google/docs/cli/headless" },
@@ -250,7 +255,7 @@ export const ENGINES: readonly EngineEntry[] = [
     provider: CODEX_PROVIDER_ID,
     bareProvider: true,
     caps: CODEX_CAPS,
-    summaries: { runner: "engine", how: "codex exec, your ChatGPT plan", model: CODEX_SUMMARY_MODEL },
+    summaries: { runner: "engine", how: "codex exec, your ChatGPT plan", model: CODEX_SUMMARY_MODEL, claude: "Claude Code, your Claude sign-in" },
     logins: [
       { kind: "plan", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/sign-in-with-chatgpt" },
       { kind: "api-key", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/cli" },

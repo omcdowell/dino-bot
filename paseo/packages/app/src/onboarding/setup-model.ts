@@ -14,13 +14,13 @@ import type { ReleasePolicy } from "@/constants/flavour";
  * comes from the "I'm on Max" switch (ReleasePolicy.claudePlanDefault until it is touched).
  */
 export const MAIN_MODEL_BY_SIGN_IN = {
-  "claude-pro": "anthropic/claude-sonnet-5-5",
-  "claude-max": "anthropic/claude-opus-5-5",
-  "anthropic-api": "anthropic/claude-sonnet-5-5",
+  "claude-pro": "anthropic/claude-sonnet-5-6",
+  "claude-max": "anthropic/claude-opus-5-6",
+  "anthropic-api": "anthropic/claude-sonnet-5-6",
   chatgpt: "openai-codex/gpt-6-sol",
   "openai-api": "openai/gpt-6-sol",
   copilot: "github-copilot/claude-sonnet-5.5",
-  openrouter: "openrouter/anthropic/claude-sonnet-5.5",
+  openrouter: "openrouter/anthropic/claude-sonnet-5.6",
 } as const;
 
 export type SignInId = keyof typeof MAIN_MODEL_BY_SIGN_IN;
@@ -53,7 +53,7 @@ export interface ImportEstimate {
   /** Share of a weekly plan allowance; a guess, shown only when the policy allows. */
   weeklyShare?: number;
   model: string;
-  billing: "api" | "plan" | "requests" | "free";
+  billing: "api" | "plan" | "credits" | "free";
   label: string;
 }
 
@@ -117,9 +117,9 @@ export function importWarning(e: ImportEstimate, options: { showPlanPercent: boo
         ? `That is roughly ${Math.round(e.weeklyShare * 100)}% of a weekly ${e.label} limit (${dollars(e.usd.mid)} at API prices). It pauses when you hit a limit and carries on later.`
         : `That is about ${dollars(e.usd.mid)} at API prices, taken from your plan's limits. It pauses when you hit a limit and carries on later.`,
     );
-  } else if (e.usd && e.billing === "requests") {
+  } else if (e.usd && e.billing === "credits") {
     lines.push(
-      `It uses a model included in your plan; at API prices it would be about ${dollars(e.usd.mid)}.`,
+      `That is about ${dollars(e.usd.mid)} of your ${e.label} credits. It pauses if they run out and carries on after you add more.`,
     );
   } else if (e.usd) {
     lines.push(

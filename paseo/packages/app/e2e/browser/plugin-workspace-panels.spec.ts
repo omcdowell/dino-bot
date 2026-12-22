@@ -17,6 +17,9 @@ import { expectMobileAgentSidebarHidden } from "../support/helpers/sidebar";
 import { switchWorkspace } from "../support/helpers/workspace-ui";
 
 const PLUGIN_ID = "workspace-panel-e2e";
+// The URL the plugin's links open. The test serves a local stand-in for it (externalPages), so the
+// check is that the app opens this exact URL in a new tab, whether or not the public site is up.
+const PLUGIN_EXTERNAL_URL = "https://example.com/";
 const WIDE_VIEWPORT = { width: 1280, height: 900 };
 const COMPACT_VIEWPORT = { width: 390, height: 844 };
 // The command center finds a workspace by name; the secondary host's is set here so the switch
@@ -58,8 +61,8 @@ function DirectCollisionSurface({ navigation }) {
   return <View>
     <Text>Direct collision surface</Text>
     <Text>{navigation.openBrowser ? "Browser available" : "Browser unavailable"}</Text>
-    <ExternalLink href="https://example.com/">Plugin documentation</ExternalLink>
-    <Pressable accessibilityRole="button" onPress={() => openExternalUrl("https://example.com/")}><Text>Open external plugin URL</Text></Pressable>
+    <ExternalLink href=${JSON.stringify(PLUGIN_EXTERNAL_URL)}>Plugin documentation</ExternalLink>
+    <Pressable accessibilityRole="button" onPress={() => openExternalUrl(${JSON.stringify(PLUGIN_EXTERNAL_URL)})}><Text>Open external plugin URL</Text></Pressable>
     {navigation ? <>
       <Pressable accessibilityRole="button" onPress={() => navigation.openWorkspace({ workspaceId: ${JSON.stringify(input.workspaceId)} })}><Text>Open workspace from plugin</Text></Pressable>
       <Pressable accessibilityRole="button" onPress={() => navigation.openAgent({ agentId: ${JSON.stringify(input.agentId)} })}><Text>Open agent from plugin</Text></Pressable>
@@ -204,7 +207,7 @@ async function openPluginExternalTab(page: Page, role: "link" | "button", name: 
   const opened = page.context().waitForEvent("page");
   await page.getByRole(role, { name, exact: true }).click();
   const tab = await opened;
-  await tab.waitForURL("https://example.com/");
+  await tab.waitForURL(PLUGIN_EXTERNAL_URL);
   await tab.close();
 }
 
@@ -262,7 +265,9 @@ test.describe("plugin workspace panels and Command Center", () => {
 
   test("follows workspace, agent, host, compact, and unavailable state", async ({
     page,
+    externalPages,
   }, testInfo) => {
+    externalPages.serve(PLUGIN_EXTERNAL_URL);
     const directory = await mkdtemp(path.join(tmpdir(), "paseo-plugin-workspace-panel-e2e-"));
     const primaryClient = await connectNewWorkspaceDaemonClient({ ownProjects: false });
     const previousConfig = await primaryClient.getDaemonConfig();

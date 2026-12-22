@@ -33,8 +33,8 @@ describe("setup defaults (public policy = the owner's recommended answers)", () 
     });
   });
   it("Pro login → Sonnet, not Opus; the Max switch gives Opus", () => {
-    expect(defaultBotModel("claude", "pro")).toBe("anthropic/claude-sonnet-5-5");
-    expect(defaultBotModel("claude", "max")).toBe("anthropic/claude-opus-5-5");
+    expect(defaultBotModel("claude", "pro")).toBe("anthropic/claude-sonnet-5-6");
+    expect(defaultBotModel("claude", "max")).toBe("anthropic/claude-opus-5-6");
     expect(defaultBotModel("chatgpt", "pro")).toBe("openai-codex/gpt-6-sol");
     expect(defaultBotModel("unknown", "pro")).toBeNull();
     expect(defaultBotModel(null, "max")).toBeNull();
@@ -43,7 +43,7 @@ describe("setup defaults (public policy = the owner's recommended answers)", () 
     expect(buildSetupRequest(pub, "claude").import).toBeNull();
     expect(buildSetupRequest({ ...pub, importEnabled: true }, "claude")).toEqual({
       claudePlan: "pro",
-      defaultBotModel: "anthropic/claude-sonnet-5-5",
+      defaultBotModel: "anthropic/claude-sonnet-5-6",
       import: { days: 90, includeScratch: false },
     });
   });
@@ -70,6 +70,16 @@ describe("import warning copy", () => {
     expect(importWarning({ ...estimate, billing: "api" }, { showPlanPercent: false })).toContain(
       "$389 on your API bill (could be $195–$584)",
     );
+  });
+  it("GitHub Copilot: a cost in credits, never 'included in your plan'", () => {
+    const text = importWarning(
+      { ...estimate, billing: "credits", label: "GitHub Copilot" },
+      { showPlanPercent: false },
+    );
+    expect(text).toContain(
+      "That is about $389 of your GitHub Copilot credits. It pauses if they run out and carries on after you add more.",
+    );
+    expect(text).not.toMatch(/included in your plan/);
   });
 });
 

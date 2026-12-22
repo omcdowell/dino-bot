@@ -1,4 +1,4 @@
-import { subscriptionFixture } from "@/runtime/subscription-fixture";
+import { subscriptionFixture } from "@/test/subscription-fixture";
 /**
  * @vitest-environment jsdom
  */

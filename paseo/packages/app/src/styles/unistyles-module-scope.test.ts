@@ -44,10 +44,18 @@ function containsEagerStyleRead(initializer: ts.Expression): boolean {
 
 function findEagerModuleStyleReads(filePath: string): string[] {
   const source = readFileSync(filePath, "utf8");
+  // A violation is a property access on an identifier ending in "styles", so the identifier's
+  // text is in the source. Most files never mention it (about 360 of 2,000 do); they cannot hold
+  // a violation and are not parsed. Parsing every file was most of this test's time: 41 s, past
+  // its timeout, on a loaded host.
+  if (!/styles/i.test(source)) {
+    return [];
+  }
   const sourceFile = ts.createSourceFile(
     filePath,
     source,
-    ts.ScriptTarget.Latest,
+    // JSDoc is never inspected here; skipping it makes the parse cheaper.
+    { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
     true,
     filePath.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
   );
@@ -72,7 +80,7 @@ describe("Unistyles module scope", () => {
     const violations = listSourceFiles(SOURCE_ROOT).flatMap(findEagerModuleStyleReads);
 
     expect(violations).toEqual([]);
-    // Parses every app source file (~2,000) with the TypeScript compiler: ~3 s alone, past vitest's
-    // 5 s default when the unit suite runs on a busy host.
+    // Reads every app source file (~2,000) and parses the ~360 that mention "styles": well under
+    // 1 s alone. The 30 s allowance is for a heavily loaded shared host.
   }, 30_000);
 });

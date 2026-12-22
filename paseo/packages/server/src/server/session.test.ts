@@ -322,8 +322,6 @@ interface SessionForTestOptions {
   getDaemonTcpHost?: () => string | null;
   providerSnapshotManager?: ProviderSnapshotManager;
   hubExecutionAgents?: SessionOptions["hubExecutionAgents"];
-  stt?: SessionOptions["stt"];
-  voice?: SessionOptions["voice"];
   paseoHome?: string;
   serverId?: SessionOptions["serverId"];
   daemonVersion?: SessionOptions["daemonVersion"];
@@ -429,8 +427,6 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     }),
     pluginRuntime: options.pluginRuntime,
     orchestrationSkills: options.orchestrationSkills,
-    stt: options.stt ?? null,
-    tts: null,
     terminalManager: options.terminalManager ?? null,
     providerSnapshotManager:
       options.providerSnapshotManager ?? createProviderSnapshotManagerStub().manager,
@@ -439,7 +435,6 @@ function createSessionForTest(options: SessionForTestOptions = {}): Session {
     scriptRuntimeStore: options.scriptRuntimeStore,
     getDaemonTcpPort: options.getDaemonTcpPort,
     getDaemonTcpHost: options.getDaemonTcpHost,
-    voice: options.voice,
     serverId: options.serverId,
     daemonVersion: options.daemonVersion,
     daemonRuntimeConfig: options.daemonRuntimeConfig,

@@ -5,17 +5,12 @@ import { fileURLToPath } from "node:url";
 import pino from "pino";
 import { describe, expect, it } from "vitest";
 
-import {
-  LocalSpeechWorkerClient,
-  WorkerBackedSpeechToTextProvider,
-  WorkerBackedTextToSpeechProvider,
-  WorkerBackedTurnDetectionProvider,
-} from "./worker-client.js";
+import { LocalSpeechWorkerClient, WorkerBackedSpeechToTextProvider } from "./worker-client.js";
 import type {
   LocalSpeechWorkerRequest,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import { workerBytesToBuffer } from "./worker-bytes.js";
 
 class FakeLocalSpeechWorker extends EventEmitter {
   public connected = true;
@@ -108,9 +103,7 @@ function createClient(options?: { idleTtlMs?: number }) {
     logger: pino({ level: "silent" }),
     config: {
       modelsDir: "/tmp/models",
-      voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
       dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
-      voiceTtsModel: "kokoro-en-v0_19",
     },
     requestTimeoutMs: 1000,
     idleTtlMs: options?.idleTtlMs ?? 1000,
@@ -147,36 +140,6 @@ describe("LocalSpeechWorkerClient", () => {
     expect(workers).toHaveLength(0);
   });
 
-  it("sends TTS requests through the worker and returns the audio stream", async () => {
-    const { client, workers } = createClient();
-    const provider = new WorkerBackedTextToSpeechProvider(client);
-
-    const pending = provider.synthesizeSpeech("hello");
-    expect(workers).toHaveLength(1);
-    const request = workers[0].sent[0];
-    expect(request).toMatchObject({
-      type: "tts.synthesize",
-      text: "hello",
-      config: {
-        modelsDir: "/tmp/models",
-        voiceTtsModel: "kokoro-en-v0_19",
-      },
-    });
-
-    workers[0].respond(request, {
-      audio: bufferToWorkerBytes(Buffer.from([1, 2, 3, 4])),
-      format: "pcm;rate=24000",
-    });
-
-    const result = await pending;
-    const chunks: Buffer[] = [];
-    for await (const chunk of result.stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    expect(result.format).toBe("pcm;rate=24000");
-    expect(Buffer.concat(chunks)).toEqual(Buffer.from([1, 2, 3, 4]));
-  });
-
   it("tells the dictation manager when the worker session cuts its own blocks", async () => {
     const { client, workers } = createClient();
     const session = new WorkerBackedSpeechToTextProvider(client, "dictationStt").createSession({
@@ -191,7 +154,7 @@ describe("LocalSpeechWorkerClient", () => {
 
   it("forwards STT session audio and transcript events through IPC", async () => {
     const { client, workers } = createClient();
-    const provider = new WorkerBackedSpeechToTextProvider(client, "voiceStt");
+    const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
     const session = provider.createSession({ logger: pino({ level: "silent" }) });
 
     const transcriptPromise = once(session as EventEmitter, "transcript");
@@ -199,7 +162,7 @@ describe("LocalSpeechWorkerClient", () => {
 
     const connect = session.connect();
     const createRequest = workers[0].sent[0];
-    expect(createRequest).toMatchObject({ type: "session.create", kind: "voiceStt" });
+    expect(createRequest).toMatchObject({ type: "session.create", kind: "dictationStt" });
     workers[0].respond(createRequest, { requiredSampleRate: 16000 });
     await connect;
 
@@ -248,9 +211,7 @@ describe("LocalSpeechWorkerClient", () => {
       logger: pino({ level: "silent" }),
       config: {
         modelsDir: "/tmp/models",
-        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
         dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
-        voiceTtsModel: "kokoro-en-v0_19",
       },
       requestTimeoutMs: 30_000,
       idleTtlMs: 30_000,
@@ -293,9 +254,7 @@ describe("LocalSpeechWorkerClient", () => {
       logger,
       config: {
         modelsDir: "/tmp/models",
-        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
         dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
-        voiceTtsModel: "kokoro-en-v0_19",
       },
       forkWorker: () => {
         const worker = new FakeLocalSpeechWorker();
@@ -330,9 +289,7 @@ describe("LocalSpeechWorkerClient", () => {
       logger,
       config: {
         modelsDir: "/tmp/models",
-        voiceSttModel: "parakeet-tdt-0.6b-v2-int8",
         dictationSttModel: "parakeet-tdt-0.6b-v2-int8",
-        voiceTtsModel: "kokoro-en-v0_19",
       },
       forkWorker: () => {
         const worker = new FakeLocalSpeechWorker();
@@ -341,12 +298,12 @@ describe("LocalSpeechWorkerClient", () => {
       },
     });
 
-    const synthesize = client.synthesizeSpeech("hello");
-    workers[0].respond(workers[0].sent[0], {
-      audio: bufferToWorkerBytes(Buffer.from([1])),
-      format: "pcm;rate=24000",
+    const session = new WorkerBackedSpeechToTextProvider(client, "dictationStt").createSession({
+      logger: pino({ level: "silent" }),
     });
-    await synthesize;
+    const connect = session.connect();
+    workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000 });
+    await connect;
 
     client.shutdown();
     workers[0].emit("close", null, "SIGTERM");
@@ -360,51 +317,24 @@ describe("LocalSpeechWorkerClient", () => {
     });
   });
 
-  it("forwards VAD session events through the shared worker", async () => {
-    const { client, workers } = createClient();
-    const provider = new WorkerBackedTurnDetectionProvider(client);
-    const session = provider.createSession({ logger: pino({ level: "silent" }) });
-    const startedPromise = once(session as EventEmitter, "speech_started");
-    const stoppedPromise = once(session as EventEmitter, "speech_stopped");
-
-    const connect = session.connect();
-    const createRequest = workers[0].sent[0];
-    expect(createRequest).toMatchObject({ type: "session.create", kind: "vad" });
-    workers[0].respond(createRequest, { requiredSampleRate: 16000 });
-    await connect;
-
-    workers[0].emitWorkerMessage({
-      type: "session.speech_started",
-      sessionId: createRequest.sessionId,
-    });
-    workers[0].emitWorkerMessage({
-      type: "session.speech_stopped",
-      sessionId: createRequest.sessionId,
-    });
-
-    await expect(startedPromise).resolves.toEqual([]);
-    await expect(stoppedPromise).resolves.toEqual([]);
-  });
-
   it("kills an idle worker and respawns on later use", async () => {
     const { client, workers } = createClient({ idleTtlMs: 5 });
+    const provider = new WorkerBackedSpeechToTextProvider(client, "dictationStt");
 
-    const first = client.synthesizeSpeech("first");
-    workers[0].respond(workers[0].sent[0], {
-      audio: bufferToWorkerBytes(Buffer.from([1])),
-      format: "pcm;rate=24000",
-    });
-    await first;
+    const first = provider.createSession({ logger: pino({ level: "silent" }) });
+    const firstConnect = first.connect();
+    workers[0].respond(workers[0].sent[0], { requiredSampleRate: 16000 });
+    await firstConnect;
+    first.close();
+    workers[0].respond(workers[0].sent[1]);
 
     await new Promise((resolve) => setTimeout(resolve, 20));
     expect(workers[0].kills).toBe(1);
 
-    const second = client.synthesizeSpeech("second");
+    const second = provider.createSession({ logger: pino({ level: "silent" }) });
+    const secondConnect = second.connect();
     expect(workers).toHaveLength(2);
-    workers[1].respond(workers[1].sent[0], {
-      audio: bufferToWorkerBytes(Buffer.from([2])),
-      format: "pcm;rate=24000",
-    });
-    await second;
+    workers[1].respond(workers[1].sent[0], { requiredSampleRate: 16000 });
+    await secondConnect;
   });
 });

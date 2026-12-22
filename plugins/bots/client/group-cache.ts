@@ -72,6 +72,9 @@ export function normaliseMessage(raw: unknown, groupId = ""): RoomMessage | null
   }
   if (typeof raw.task === "boolean") msg.task = raw.task;
   if (raw.via === "main") msg.via = "main";
+  // Owner posts: the outbox's clientMessageId. Without it a post whose rooms.post answer was lost is never
+  // matched to its outbox bubble and shows twice (group-outbox.ts outboxBubbles).
+  if (typeof raw.cid === "string" && raw.cid) msg.cid = raw.cid;
   return msg;
 }
 
@@ -190,7 +193,8 @@ function capMessages(messages: readonly RoomMessage[]): RoomMessage[] {
 
 const sameThread = (a: CachedThread, b: Thread) =>
   a.messages.length === b.messages.length &&
-  a.messages.every((m, i) => m.id === b.messages[i]!.id && m.text === b.messages[i]!.text) &&
+  // cid too: a copy saved before cids were kept must be rewritten, or the cached thread doubles an outbox post.
+  a.messages.every((m, i) => m.id === b.messages[i]!.id && m.text === b.messages[i]!.text && m.cid === b.messages[i]!.cid) &&
   a.members.length === b.members.length &&
   a.members.every((m, i) => m.botId === b.members[i]!.botId);
 

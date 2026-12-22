@@ -117,6 +117,8 @@ export class CcEngine extends MemoryHost {
     void this.bridge.pump();
   }
   protected override stopping() {
+    // The SDK runtime's Claude Code ends with the daemon, and its turn with it (a TUI goes on with its own).
+    if (this.opts.delivery?.selfAck?.()) this.recoverInbox();
     this.bridge.stop();
   }
 }
@@ -129,6 +131,8 @@ export class CcHost {
   private server: Server | null = null;
   private port = 0;
   readonly engines = new Map<string, CcEngine>();
+  /** The plugin stops: no engine opens any more, so none keeps a profile from the next instance. */
+  private shut = false;
 
   /**
    * `release`: asks another engine host to let a bot's profile go before this one opens it (a bot switched from
@@ -159,13 +163,22 @@ export class CcHost {
   /** The bot's engine, opened (lock taken) on first use; engine.json written for its mods. */
   async engine(bot: string, profileDir: string, opts: CcEngineOptions = {}): Promise<CcEngine> {
     let engine = this.engines.get(bot);
-    if (engine) {
+    // A closing engine is never handed out (close drops it first; this is the guard).
+    if (engine && !engine.closed) {
       if (opts.env) engine.setEnv(opts.env);
       return engine;
     }
+    const stopping = () => new Error("the bots plugin is stopping");
+    if (this.shut) throw stopping();
     const port = await this.listen();
     await this.release(bot);
     engine = await CcEngine.open(bot, profileDir, opts);
+    if (this.shut) {
+      await engine.close();
+      this.server?.close();
+      this.server = null;
+      throw stopping();
+    }
     this.engines.set(bot, engine);
     const dir = this.botDir(bot);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -209,12 +222,21 @@ export class CcHost {
     await this.close(bot);
   }
 
+  /** The plugin stops: closes every engine, and none opens any more. */
+  async stop() {
+    this.shut = true;
+    await this.close();
+  }
+
   async close(bot?: string) {
     const bots = bot ? [bot] : [...this.engines.keys()];
-    for (const b of bots) {
-      await this.engines.get(b)?.close();
+    const close = async (b: string) => {
+      // Out of the map before it closes: an open asked meanwhile gets a new engine, never the closing one.
+      const engine = this.engines.get(b);
       this.engines.delete(b);
-    }
+      await engine?.close();
+    };
+    await Promise.all(bots.map(close));
     if (!bot) {
       this.server?.close();
       this.server = null;

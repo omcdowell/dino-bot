@@ -9,7 +9,7 @@
 //   node luna.mjs off   <HOME>                    remove what `auth` wrote
 //
 // No token is copied, printed or written anywhere: DinoBot's pi gets a shell command ("!...") that
-// reads the access token from the real auth.json when pi needs it. pi 1.4.0 takes an API key for its
+// reads the access token from the real auth.json when pi needs it. pi (1.4.0, 1.11.0) takes an API key for its
 // built-in openai-codex provider only from models.json (`providers["openai-codex"].apiKey`; an auth.json
 // api_key entry alone gives "No API key found"), so the command goes there; the same command also goes
 // into DinoBot's auth.json, which is where setup and the phone's sign-in list look for a sign-in. Only the openai-codex entry is used; the host never refreshes the login (a refresh would

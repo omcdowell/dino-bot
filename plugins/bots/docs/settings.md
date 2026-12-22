@@ -9,7 +9,7 @@ in with, workers run in the plugin's own herdr session, and no add-ons load.
 {
   "user": { "name": "Sam", "aliases": ["sam"] },
   "escalation": "coordinator",
-  "defaultModel": "anthropic/claude-sonnet-5-5",
+  "defaultModel": "anthropic/claude-sonnet-5-6",
   "compactorRunner": "pi",
   "herdr": { "session": "paseo-bots" },
   "rooms": { "fullTools": false },

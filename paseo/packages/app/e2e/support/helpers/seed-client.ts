@@ -142,11 +142,12 @@ export interface SeedDaemonClient {
   }>;
   updateAgent(agentId: string, updates: { name?: string }): Promise<void>;
   setAgentMode(agentId: string, modeId: string): Promise<unknown>;
+  setAgentFeature(agentId: string, featureId: string, value: unknown): Promise<void>;
   waitForAgentUpsert(
     agentId: string,
-    predicate: (snapshot: { status: string }) => boolean,
+    predicate: (snapshot: { status: string; lastUserMessageAt: string | null }) => boolean,
     timeout?: number,
-  ): Promise<{ status: string }>;
+  ): Promise<{ status: string; lastUserMessageAt: string | null }>;
   sendAgentMessage(agentId: string, text: string): Promise<void>;
   waitForFinish(
     agentId: string,
@@ -156,7 +157,9 @@ export interface SeedDaemonClient {
   refreshAgent(agentId: string): Promise<unknown>;
   fetchAgent(options: {
     agentId: string;
-  }): Promise<{ agent: { id: string; archivedAt?: string | null } } | null>;
+  }): Promise<{
+    agent: { id: string; archivedAt?: string | null; lastUserMessageAt: string | null };
+  } | null>;
   getLastServerInfoMessage(): {
     features?: {
       projectAdd?: boolean;

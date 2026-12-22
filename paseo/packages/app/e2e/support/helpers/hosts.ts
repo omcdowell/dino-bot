@@ -1,4 +1,4 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Locator, type Page } from "@playwright/test";
 import { identityForeground, type IdentityColorName } from "@/styles/identity-colors";
 import { openSettings } from "./app";
 import { buildSeededHost } from "./daemon-registry";
@@ -163,22 +163,33 @@ export async function chooseHostBadgeDisplay(
 }
 
 // The fork shows host badges only in the compact workspace header (the sidebar's workspace rows
-// that carried them were deleted in 1bbbca1a7). Badge assertions therefore look at the open
-// workspace's header in a phone-sized viewport, then restore the viewport they found.
+// that carried them were deleted in 1bbbca1a7). Since ca655bdc93 the phone header is a floating
+// title pill, and the badge sits in the context card of the sheet that pill opens. Badge
+// assertions therefore open that sheet in a phone-sized viewport, then close it and restore the
+// viewport they found.
 const COMPACT_VIEWPORT = { width: 390, height: 844 };
 
-async function inCompactLayout(page: Page, assertion: () => Promise<void>): Promise<void> {
+async function inCompactHeaderSheet(
+  page: Page,
+  assertion: (card: Locator) => Promise<void>,
+): Promise<void> {
   const previous = page.viewportSize();
   await page.setViewportSize(COMPACT_VIEWPORT);
   try {
-    await assertion();
+    await page.getByTestId("workspace-tab-switcher-trigger").filter({ visible: true }).click();
+    const card = page.getByTestId("workspace-header-context-card").filter({ visible: true });
+    await expect(card).toBeVisible({ timeout: 15_000 });
+    await assertion(card);
+    // The compact sheet ignores Escape; a tap outside it closes it, as on a phone.
+    await page.getByRole("button", { name: "Bottom sheet backdrop", exact: true }).last().click();
+    await expect(card).toHaveCount(0);
   } finally {
     if (previous) await page.setViewportSize(previous);
   }
 }
 
-function hostBadge(page: Page, input: HostBadgeTarget) {
-  return page.getByTestId(`host-badge-${input.serverId}`).filter({ visible: true });
+function hostBadge(card: Locator, input: HostBadgeTarget) {
+  return card.getByTestId(`host-badge-${input.serverId}`);
 }
 
 interface HostBadgeTarget {
@@ -187,29 +198,24 @@ interface HostBadgeTarget {
 }
 
 export async function expectHostBadgeName(page: Page, target: HostBadgeTarget): Promise<void> {
-  await inCompactLayout(page, async () => {
-    const badge = hostBadge(page, target);
+  await inCompactHeaderSheet(page, async (card) => {
+    const badge = hostBadge(card, target);
     await expect(badge).toBeVisible({ timeout: 15_000 });
     await expect(badge).toHaveText(target.hostName);
   });
 }
 
 export async function expectHostBadgeIconOnly(page: Page, target: HostBadgeTarget): Promise<void> {
-  await inCompactLayout(page, async () => {
-    const badge = hostBadge(page, target);
+  await inCompactHeaderSheet(page, async (card) => {
+    const badge = hostBadge(card, target);
     await expect(badge).toBeVisible({ timeout: 15_000 });
     await expect(badge).not.toHaveText(target.hostName);
   });
 }
 
 export async function expectNoHostBadge(page: Page, target: HostBadgeTarget): Promise<void> {
-  await inCompactLayout(page, async () => {
-    await expect(
-      page.getByTestId("workspace-header-subtitle").filter({ visible: true }),
-    ).toBeVisible({
-      timeout: 15_000,
-    });
-    await expect(hostBadge(page, target)).toHaveCount(0, { timeout: 15_000 });
+  await inCompactHeaderSheet(page, async (card) => {
+    await expect(hostBadge(card, target)).toHaveCount(0, { timeout: 15_000 });
   });
 }
 
@@ -224,8 +230,8 @@ export async function expectHostBadgeTinted(
   page: Page,
   target: HostBadgeTarget & { color: IdentityColorName },
 ): Promise<void> {
-  await inCompactLayout(page, async () => {
-    const badge = hostBadge(page, target);
+  await inCompactHeaderSheet(page, async (card) => {
+    const badge = hostBadge(card, target);
     await expect(badge).toBeVisible({ timeout: 15_000 });
     await expect(badge).toHaveText(target.hostName);
     await expect(badge.locator("svg")).toHaveAttribute(
@@ -253,6 +259,11 @@ export async function expectHostAppearancePreview(
 // disable-once flag to the current nonce makes it skip exactly one reload, which is what proves
 // the appearance survived rather than being reseeded.
 export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
+  await preserveHostRegistryOnNextLoad(page);
+  await page.reload();
+}
+
+export async function preserveHostRegistryOnNextLoad(page: Page): Promise<void> {
   await page.evaluate(
     (keys) => {
       const nonce = localStorage.getItem(keys.nonce);
@@ -263,5 +274,4 @@ export async function reloadPreservingHostRegistry(page: Page): Promise<void> {
     },
     { nonce: SEED_NONCE_KEY, disableSeedOnce: DISABLE_DEFAULT_SEED_ONCE_KEY },
   );
-  await page.reload();
 }

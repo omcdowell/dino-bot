@@ -75,16 +75,21 @@ export function postedRefusals(output: unknown): { bot: string; reason: string }
 /**
  * Which outbox messages still need a bubble, and which the thread already shows (settle them). The thread
  * shows a post before `rooms.post` answers (it wakes the leads after writing; group-pending.ts), so the ledger
- * line is found by its `cid`, and by the answered id as well.
+ * line is found by its `cid`, and by the answered id as well (a lost answer leaves only the `cid`).
+ *
+ * Scope: only the owner's lines of `groupId` count. The host is the caller's: `messages` must be that host's
+ * outbox for this group (`usePluginOutbox({ serverId, key: groupOutboxKey(groupId) })`) and `thread` that
+ * host's thread, so a room of the same name on another host never settles a send.
  */
 export function outboxBubbles(
   messages: readonly OutboxMessage[],
   thread: readonly RoomMessage[],
+  groupId: string,
 ): { show: OutboxMessage[]; settle: string[] } {
   const cids = new Set<string>();
   const ids = new Set<string>();
   for (const m of thread) {
-    if (m.from !== "user") continue;
+    if (m.from !== "user" || m.group !== groupId) continue;
     ids.add(m.id);
     if (m.cid) cids.add(m.cid);
   }

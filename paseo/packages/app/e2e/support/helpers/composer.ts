@@ -74,14 +74,29 @@ export async function typeIntoFocusedComposer(page: Page, text: string): Promise
   await page.keyboard.type(text);
 }
 
+/**
+ * While the agent works, a plain Send (Enter) queues and the alternate send (Ctrl/Cmd+Enter) is
+ * "Send now", the only send that steers (0020068379, the 10 Dec send-vs-steer ruling).
+ */
 export async function sendDraftToQueue(page: Page): Promise<void> {
-  await composerInput(page).press("Control+Enter");
+  await composerInput(page).press("Enter");
 }
 
-export async function expectQueuedMessageButton(page: Page): Promise<void> {
-  await expect(page.getByRole("button", { name: "Send queued message now" })).toBeVisible({
-    timeout: 10_000,
+/** "Send now" while the agent works: steers the running turn (see sendDraftToQueue). */
+export async function sendDraftNow(page: Page): Promise<void> {
+  await composerInput(page).press("ControlOrMeta+Enter");
+}
+
+/**
+ * A plain Send while the agent works is held by the daemon (agentMessageQueue, ca655bdc93) and
+ * pinned under the chat as "Queued for the agent"; its Send now steers (0020068379). The client
+ * queue bubble with "Send queued message now" is the path for daemons without that queue.
+ */
+export async function expectQueuedForAgent(page: Page, text: string): Promise<void> {
+  const pinned = page.getByTestId("pinned-messages").getByTestId("user-message").filter({
+    hasText: text,
   });
+  await expect(pinned.getByTestId("delivery-tick-queued")).toBeVisible({ timeout: 10_000 });
 }
 
 export async function cancelAgent(page: Page): Promise<void> {
@@ -107,7 +122,7 @@ export async function openAttachmentMenu(page: Page): Promise<void> {
 export async function expectAttachmentSheetRowsOnTitleRail(page: Page): Promise<void> {
   const title = page.getByText("Add attachment", { exact: true });
   const firstItemGlyph = page
-    .getByRole("menuitem", { name: "Add image", exact: true })
+    .getByRole("menuitem", { name: "Add photo or video", exact: true })
     .locator("svg")
     .first();
   await waitForSettledPosition(title);

@@ -29,7 +29,7 @@
 import { execFile } from "node:child_process";
 import { access, readdir, readFile } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
-import { tailLines } from "./tail.ts";
+import { linesFromEnd } from "./tail.ts";
 import { readBackground, type BackgroundTask } from "./worker-bg-task.ts";
 import type { HerdrAgent } from "./workers.ts";
 
@@ -51,7 +51,6 @@ export type ErrorReader = (agent: HerdrAgent, session?: string | null) => Promis
 /** `lastToolAt`: the worker's last main-thread tool call (ISO), to tell a mid-job report from a final one. */
 export type SessionAnswer = StallError | "working" | { background: BackgroundTask; lastToolAt?: string | null } | null;
 
-const SESSION_TAIL_BYTES = 512 * 1024;
 export const MAX_ERROR_CHARS = 300;
 /** Pane fallback: only this many non-empty lines from the bottom are looked at. */
 export const PANE_LINES = 25;
@@ -95,6 +94,15 @@ function entryStop(entry: any): StallError | null | undefined {
   return { message: clip(status && !message.includes(status) ? `${status} ${message}` : message), at: timeOf(entry), source: "session" };
 }
 
+/** entryStop of a jsonl line; a damaged line is not a message. */
+function lineStop(line: string): StallError | null | undefined {
+  try {
+    return entryStop(JSON.parse(line));
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * The error a pi session or Claude Code transcript ended on, from its jsonl lines (oldest first).
  * Looks at the last message entry only: an API failure (or an interrupt) is a stop on an error;
@@ -103,13 +111,7 @@ function entryStop(entry: any): StallError | null | undefined {
  */
 export function sessionStopError(lines: readonly string[]): StallError | null {
   for (let i = lines.length - 1; i >= 0; i--) {
-    let entry: any;
-    try {
-      entry = JSON.parse(lines[i]!);
-    } catch {
-      continue;
-    }
-    const stop = entryStop(entry);
+    const stop = lineStop(lines[i]!);
     if (stop !== undefined) return stop;
   }
   return null;
@@ -142,8 +144,11 @@ export function paneStopError(text: string): StallError | null {
 
 export async function readSessionError(path: string): Promise<SessionAnswer> {
   if (await ccSessionBusy(path)) return "working";
-  const stop = sessionStopError(await tailLines(path, SESSION_TAIL_BYTES));
-  if (stop) return stop;
+  for await (const line of linesFromEnd(path)) {
+    const stop = lineStop(line);
+    if (stop) return stop;
+    if (stop === null) break; // the last message is no error
+  }
   // Claude Code waiting on its own background shell: idle in herdr and not "busy" in its record.
   return await readBackground(path).catch(() => null);
 }

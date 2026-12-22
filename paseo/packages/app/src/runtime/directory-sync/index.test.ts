@@ -26,7 +26,7 @@ import {
   type DirectoryCheckpointStorage,
 } from "./index";
 
-import { subscriptionFixture } from "../subscription-fixture";
+import { subscriptionFixture } from "@/test/subscription-fixture";
 
 type WorkspaceFetchResult = Awaited<ReturnType<DaemonClient["fetchWorkspaces"]>>;
 type ProjectListResult = Awaited<ReturnType<DaemonClient["listProjects"]>>;

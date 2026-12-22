@@ -118,6 +118,8 @@ describe("C1 protocol registry", () => {
 
   test("each group's handler handles every type the table gives it", () => {
     const terminalController = source("../terminal/terminal-session-controller.ts");
+    // The sudo group's method delegates to its own module (session.ts dispatchSudoMessage).
+    const sudoSession = source("./sudo/sudo-session.ts");
     for (const type of inboundTypes) {
       const group = INBOUND_REGISTRY[type as SessionInboundMessage["type"]].handler;
       const body = sessionMethodClosure(groupMethod(group));
@@ -125,7 +127,8 @@ describe("C1 protocol registry", () => {
       const handled =
         body.includes(`"${type}"`) ||
         (group === "orchestrationSkills" && type.startsWith("agent.skills.")) ||
-        (group === "terminal" && terminalController.includes(`"${type}"`));
+        (group === "terminal" && terminalController.includes(`"${type}"`)) ||
+        (group === "sudo" && sudoSession.includes(`"${type}"`));
       expect(handled, `${type} -> ${group}`).toBe(true);
     }
   });

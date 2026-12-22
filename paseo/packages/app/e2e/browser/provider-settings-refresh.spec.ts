@@ -116,28 +116,14 @@ async function exerciseProviderSettingsStack(page: Page) {
 
   await page.getByRole("button", { name: "Refresh", exact: true }).click();
   await expectProviderSettingsVisible(page);
+  // The age is the daemon's provider snapshot fetchedAt, which only a refresh renews. One daemon
+  // serves a whole Playwright worker, so assert the age after the refresh this flow triggers.
+  await expect(page.getByText("Updated just now", { exact: true })).toBeVisible({
+    timeout: 30_000,
+  });
 }
 
 test.describe("provider settings overlay stack", () => {
-  test("provider model update age says just now", async ({ page }) => {
-    const session = await seedMockAgentWorkspace({
-      repoPrefix: "provider-relative-time-",
-      title: "Provider relative time",
-    });
-    try {
-      await page.clock.install({ time: Date.now() });
-      await page.setViewportSize(MOBILE_VIEWPORT);
-      await openAgentRoute(page, session);
-      await expectComposerVisible(page);
-      await openProviderSettingsFromModelSelector(page);
-      await expect(page.getByText("Updated just now", { exact: true })).toBeVisible({
-        timeout: 30_000,
-      });
-    } finally {
-      await session.cleanup();
-    }
-  });
-
   test("provider settings covers the desktop model selector without closing it", async ({
     page,
   }) => {
@@ -173,16 +159,7 @@ test.describe("provider settings overlay stack", () => {
       await page.keyboard.press("Escape");
       await expect(commandCenter).not.toBeVisible({ timeout: 10_000 });
       await expect(selector).toBeVisible();
-
-      await page.keyboard.press("ControlOrMeta+K");
-      await expect(commandCenter).toBeVisible({ timeout: 10_000 });
-      await commandCenter.getByTestId("command-center-input").fill("add project");
-      await commandCenter.getByText("Add project", { exact: true }).click();
-      const addProject = page.getByTestId("add-project-flow");
-      await expect(addProject).toBeVisible({ timeout: 10_000 });
-      await page.keyboard.press("Escape");
-      await expect(addProject).not.toBeVisible({ timeout: 10_000 });
-      await expect(selector).toBeVisible();
+      // The add-project flow this step opened from the command center went with 1bbbca1a74.
 
       const settingsButton = page.getByTestId("selector-header-settings-mock");
       await settingsButton.click();

@@ -10,7 +10,12 @@ import {
   fillComposerDraft,
   submitMessage,
 } from "../support/helpers/composer";
-import { readReplicaCache, writeReplicaCache } from "../support/helpers/replica-cache-storage";
+import {
+  closeAppKeepingCache,
+  readReplicaCache,
+  reopenApp,
+  writeReplicaCache,
+} from "../support/helpers/replica-cache-storage";
 
 // UI plumbing contract against the dev mock provider. Real-provider behavior is tested in `daemon-e2e/*-rewind.real.e2e.test.ts`.
 
@@ -36,7 +41,7 @@ async function selectRewindOption(page: Page, name: string): Promise<void> {
 async function rewriteCachedMessageAsLegacyRow(
   page: Page,
   input: { prompt: string; agentId: string; workspaceId: string },
-): Promise<void> {
+): Promise<string> {
   await expect
     .poll(async () => {
       const cache = await readReplicaCache(page);
@@ -69,6 +74,9 @@ async function rewriteCachedMessageAsLegacyRow(
     })
     .toBe(true);
 
+  // Edit with no app running: an app that is open saves the chat on screen when the page goes, and
+  // its next start puts that copy back over an edit made meanwhile.
+  const appUrl = await closeAppKeepingCache(page);
   const cache = await readReplicaCache(page);
   if (!cache) throw new Error("Replica cache was not persisted");
   const cachedMessage = cache.hosts
@@ -77,6 +85,7 @@ async function rewriteCachedMessageAsLegacyRow(
   if (!cachedMessage) throw new Error("Cached user message was not found");
   delete cachedMessage.messageId;
   await writeReplicaCache(page, cache);
+  return appUrl;
 }
 
 async function waitForCurrentSubmissionExcludedFromCache(
@@ -158,12 +167,12 @@ test.describe("Rewind sheet", () => {
       await openAgentRoute(page, session);
       await expectUserMessageVisible(page, prompt);
       await gate.drop();
-      await rewriteCachedMessageAsLegacyRow(page, {
+      const appUrl = await rewriteCachedMessageAsLegacyRow(page, {
         prompt,
         agentId: session.agentId,
         workspaceId: session.workspaceId,
       });
-      await page.reload();
+      await reopenApp(page, appUrl);
       await waitForCachedMessageWithoutProviderId(page, prompt);
 
       const restoredMessage = userMessage(page, prompt);

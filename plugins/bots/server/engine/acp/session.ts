@@ -97,11 +97,19 @@ export const ACP_TIMEOUTS: AcpTimeouts = {
   requestMs: 30_000,
 };
 
+/** SIGTERM to SIGKILL at close, at most: under the time the daemon waits for a stopping plugin (2 s). */
+const CLOSE_KILL_MS = 1_200;
+
 export interface AcpOptions {
   command: string;
   args: string[];
   cwd: string;
-  env?: NodeJS.ProcessEnv;
+  /**
+   * The agent's environment, read at each start. A function: what it returns may change (a bot's chat id,
+   * PASEO_AGENT_ID, which the agent's tools such as bot-dm read); a change starts a new agent process before the next
+   * turn, never during one.
+   */
+  env?: NodeJS.ProcessEnv | (() => NodeJS.ProcessEnv);
   rules?: AcpRules;
   /**
    * The turn context for each turn (engine/turn-context.ts): the standing instructions (in `_meta` when the agent takes
@@ -171,12 +179,20 @@ type Agent = {
   meta: unknown;
   http: boolean;
   image: boolean;
+  /** promptCapabilities.embeddedContext: the prompt takes `resource` blocks (the turn context goes as them). */
+  embedded: boolean;
   closeSession: boolean;
   /** session/new takes `additionalDirectories`. */
   dirs: boolean;
   /** Sessions this engine session ended: their late updates are dropped. */
   retired: Set<string>;
+  /** The environment the process was started with (envKey). */
+  env: string;
 };
+
+/** An environment as one comparable text. */
+const envKey = (env: NodeJS.ProcessEnv | undefined) =>
+  env ? JSON.stringify(Object.keys(env).sort().map((k) => [k, env[k]])) : "";
 
 type Queued = { message: EngineMessage; resolve: (a: EngineAccepted) => void; reject: (e: Error) => void };
 
@@ -264,6 +280,8 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
   let closed = false;
   let agent: Agent | null = null;
   let starting: Promise<Agent> | null = null;
+  /** The process of `starting`, before it has answered. */
+  let booting: { stop(killGraceMs: number): Promise<void> } | null = null;
   let turn: Turn | null = null;
   const queue: Queued[] = [];
   const sent = new Map<string, Promise<EngineAccepted>>();
@@ -279,13 +297,16 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
 
   // ------------------------------------------------------------------ the agent process
 
+  const currentEnv = () => (typeof options.env === "function" ? options.env() : options.env);
+
   const startProcess = async (): Promise<Agent> => {
     const gen = ++gens;
     let me: Agent | null = null;
+    const env = currentEnv();
     const proc = startAgent(
       options.command,
       options.args,
-      { cwd: options.cwd, env: options.env },
+      { cwd: options.cwd, env },
       {
         request: (method, params) => onRequest(gen, method, params),
         notification: (method, params) => {
@@ -293,11 +314,12 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
         },
       },
     );
+    booting = proc;
     let init: {
       agentCapabilities?: {
         _meta?: unknown;
         mcpCapabilities?: { http?: boolean };
-        promptCapabilities?: { image?: boolean };
+        promptCapabilities?: { image?: boolean; embeddedContext?: boolean };
         sessionCapabilities?: { close?: unknown; additionalDirectories?: unknown };
       };
     };
@@ -323,9 +345,11 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       meta: ac._meta ?? null,
       http: ac.mcpCapabilities?.http === true,
       image: ac.promptCapabilities?.image === true,
+      embedded: ac.promptCapabilities?.embeddedContext === true,
       closeSession: !!ac.sessionCapabilities?.close,
       dirs: !!ac.sessionCapabilities?.additionalDirectories,
       retired: new Set(),
+      env: envKey(env),
     };
     const started = me;
     void proc.exited.then(() => onExit(started));
@@ -334,11 +358,13 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
 
   const ensureAgent = async (): Promise<Agent> => {
     if (closed) throw new EngineError("unavailable", "the engine session is closed");
+    // Between turns, an agent started with an environment that has since changed (a new chat id) gives way to a new one.
+    if (agent && !agent.proc.rpc.closed && !turn && !starting && agent.env !== envKey(currentEnv())) await retire(agent);
     if (agent && !agent.proc.rpc.closed) return agent;
     starting ??= startProcess()
-      .then((a) => {
+      .then(async (a) => {
         if (closed) {
-          void a.proc.stop(t.killGraceMs);
+          await a.proc.stop(t.killGraceMs);
           throw new EngineError("unavailable", "the engine session is closed");
         }
         agent = a;
@@ -346,6 +372,7 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       })
       .finally(() => {
         starting = null;
+        booting = null;
       });
     return starting;
   };
@@ -666,13 +693,21 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     }
   };
 
-  const promptBlocks = (message: EngineMessage, ctx: TurnContextSource | null, metaTaken: boolean) => {
-    // The shared turn context (engine/turn-context.ts) as text blocks. Agents may join the blocks as they are (agy
-    // does): each but the last ends in a blank line, so the instructions, the view and the message never run together.
-    const texts = ctx
-      ? turnBlocks({ ...ctx, message: partsText(message.parts) }, { instructions: !metaTaken })
-      : [partsText(message.parts)].filter(Boolean);
-    const blocks: Array<Record<string, unknown>> = texts.map((text) => ({ type: "text", text }));
+  const promptBlocks = (message: EngineMessage, ctx: TurnContextSource | null, metaTaken: boolean, embedded: boolean) => {
+    // The shared turn context (engine/turn-context.ts) as blocks. Agents may join the blocks as they are (agy does):
+    // each but the last ends in a blank line, so the instructions, the view and the message never run together.
+    const said = partsText(message.parts);
+    const texts = ctx ? turnBlocks({ ...ctx, message: said }, { instructions: !metaTaken }) : [said].filter(Boolean);
+    // The instructions and the memory are content, never commands: where the agent takes embedded resources they go as
+    // those, which agy does not scan for slash commands (agy 1.5.32 appends every advertised `/<command>` found in a
+    // text block to the request, so a view quoting "/compact" ran /compact). The user's own message stays text.
+    const contextCount = ctx ? texts.length - (said ? 1 : 0) : 0;
+    const leadsWithInstructions = !!ctx && !metaTaken && !!ctx.instructions;
+    const blocks: Array<Record<string, unknown>> = texts.map((text, k) =>
+      embedded && k < contextCount
+        ? { type: "resource", resource: { uri: k === 0 && leadsWithInstructions ? "optchat:instructions" : "optchat:chat", mimeType: "text/plain", text } }
+        : { type: "text", text },
+    );
     for (const p of message.parts) if (p.type === "image") blocks.push({ type: "image", data: p.data, mimeType: p.mimeType });
     return blocks;
   };
@@ -698,7 +733,7 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       const kind = failureKind(error);
       throw new EngineError(kind === "engine" ? "undelivered" : kind, `${options.command} did not open a session: ${(error as Error).message}`);
     }
-    const blocks = promptBlocks(message, ctx, !!meta);
+    const blocks = promptBlocks(message, ctx, !!meta, ag.embedded);
     if (closed || ag !== agent) throw new EngineError(closed ? "unavailable" : "undelivered", "the agent stopped before the message went");
     const tu = newTurn(ag, created.sessionId, message.id);
     turn = tu;
@@ -725,16 +760,18 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
     } catch (error) {
       failed = error;
     }
-    // Steered: the turn goes on under the later prompt (its usage, if any, is counted with that one's).
-    if (seq !== tu.prompts) return;
-    tu.promptPending = false;
-    if (tu.ended) return;
+    // Each prompt's answer carries that prompt's own usage, a superseded one's too (agy): counted before the steer
+    // check, within the turn (a turn that already ended counts it with no turn).
     if (response?.usage) {
       const u = response.usage;
       const n = (k: string) => (typeof u[k] === "number" ? (u[k] as number) : undefined);
       const usage: EngineUsage = { kind: "turn", input: n("inputTokens"), output: n("outputTokens"), cacheRead: n("cachedReadTokens"), cacheWrite: n("cachedWriteTokens"), costUsd: null, model: run.model ?? null, raw: u };
-      emit({ type: "usage", turn: tu.id, usage });
+      emit({ type: "usage", turn: tu.ended ? null : tu.id, usage });
     }
+    // Steered: the turn goes on under the later prompt.
+    if (seq !== tu.prompts) return;
+    tu.promptPending = false;
+    if (tu.ended) return;
     if (tu.stopping) return endTurn(tu, "stopped");
     if (failed) {
       if (failed instanceof RpcClosed) return; // onExit ends it (rule 6)
@@ -879,9 +916,12 @@ export function acpSession(options: AcpOptions): AcpEngineSession {
       closed = true;
       for (const q of queue.splice(0)) q.reject(new EngineError("unavailable", "the engine session closed"));
       if (turn) endTurn(turn, "error", { kind: "unavailable", message: "the engine session closed" });
-      const ag = agent ?? (await starting?.catch(() => null)) ?? null;
+      const grace = Math.min(t.killGraceMs, CLOSE_KILL_MS);
+      const ag = agent;
       agent = null;
-      if (ag) await ag.proc.stop(t.killGraceMs);
+      // One still starting is not waited for: it may take its whole startup time to answer.
+      await Promise.all([ag?.proc.stop(grace), booting?.stop(grace)]);
+      await starting?.catch(() => {});
       listeners.clear();
     },
     async park() {

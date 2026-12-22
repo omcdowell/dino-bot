@@ -1097,7 +1097,12 @@ test("a provider that records a sent message's row when its agent takes it: the 
       type: "timeline",
       provider: "codex",
       turnId: "active-turn-1",
-      item: { type: "user_message", text: "hello", clientMessageId: "hello-client", messageId: "p-1" },
+      item: {
+        type: "user_message",
+        text: "hello",
+        clientMessageId: "hello-client",
+        messageId: "p-1",
+      },
     });
     session.pushEvent({
       type: "timeline",
@@ -1108,7 +1113,9 @@ test("a provider that records a sent message's row when its agent takes it: the 
     await new Promise((r) => setTimeout(r, 20));
     const rows = manager
       .fetchTimeline(agent.id, { limit: 0 })
-      .rows.filter((row) => row.item.type === "user_message" || row.item.type === "assistant_message")
+      .rows.filter(
+        (row) => row.item.type === "user_message" || row.item.type === "assistant_message",
+      )
       .map((row) => (row.item as { text: string }).text);
     expect(rows).toEqual(["initial", "before the take", "hello", "after the take"]);
     expect(manager.getSubmittedMessageRow(agent.id, "hello-client")).not.toBeNull();
@@ -10589,6 +10596,187 @@ test("a shared agent load upgrades provider history hydration to broadcast", asy
     historyAllowed.resolve();
     await manager.flush().catch(() => undefined);
     await storage.flush().catch(() => undefined);
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+const RUNNING_COMMAND: AgentTimelineItem = {
+  type: "tool_call",
+  callId: "call-sleep",
+  name: "Bash",
+  status: "running",
+  detail: { type: "shell", command: "sleep 60" },
+  error: null,
+};
+
+function latestToolStatuses(rows: readonly AgentTimelineRow[]): Record<string, string> {
+  const statuses: Record<string, string> = {};
+  for (const { item } of rows) {
+    if (item.type === "tool_call") statuses[item.callId] = item.status;
+  }
+  return statuses;
+}
+
+/** An agent in a turn of its own provider, with a command running and a row no turn owns. */
+async function startAgentInCommand(workdir: string) {
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new SessionRecordingAgentClient();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  const agent = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {
+    workspaceId: undefined,
+  });
+  // The daemon's own work (a worktree's set-up) belongs to no turn and outlives this one.
+  await manager.appendTimelineItem(agent.id, {
+    ...RUNNING_COMMAND,
+    callId: "call-setup",
+    name: "paseo_worktree_setup",
+  });
+  const session = client.sessions[0]!;
+  session.pushEvent({ type: "turn_started", provider: "codex", turnId: "turn-cut" });
+  session.pushEvent({
+    type: "timeline",
+    provider: "codex",
+    turnId: "turn-cut",
+    item: RUNNING_COMMAND,
+  });
+  await manager.flush();
+  expect(latestToolStatuses(await manager.getTimelineRows(agent.id))).toEqual({
+    "call-setup": "running",
+    "call-sleep": "running",
+  });
+  const seen: AgentStreamEvent[] = [];
+  manager.subscribe(
+    (event) => {
+      if (event.type === "agent_stream") seen.push(event.event);
+    },
+    { agentId: agent.id, replayState: false },
+  );
+  return { manager, storage, session, agentId: agent.id, seen };
+}
+
+test.each([
+  { type: "turn_completed", provider: "codex", turnId: "turn-cut" },
+  {
+    type: "turn_failed",
+    provider: "codex",
+    turnId: "turn-cut",
+    error: "Provider connection closed",
+  },
+  { type: "turn_canceled", provider: "codex", turnId: "turn-cut", reason: "interrupted" },
+] satisfies AgentStreamEvent[])(
+  "no tool call of a turn stays running after $type",
+  async (terminal) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cut-off-turn-"));
+    try {
+      const { manager, storage, session, agentId, seen } = await startAgentInCommand(workdir);
+      session.pushEvent(terminal);
+      await manager.flush();
+
+      expect(latestToolStatuses(await manager.getTimelineRows(agentId))).toEqual({
+        "call-setup": "running",
+        "call-sleep": "canceled",
+      });
+      // An open chat gets the row's end before the turn's.
+      expect(
+        seen.flatMap((event) => {
+          if (event.type !== "timeline") return [event.type];
+          return event.item.type === "tool_call"
+            ? [`${event.item.callId}:${event.item.status}`]
+            : [];
+        }),
+      ).toEqual(["call-sleep:canceled", terminal.type]);
+      await manager.closeAgent(agentId);
+      await storage.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a tool call that ended keeps its end when its turn ends", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cut-off-ended-"));
+  try {
+    const { manager, storage, session, agentId } = await startAgentInCommand(workdir);
+    session.pushEvent({
+      type: "timeline",
+      provider: "codex",
+      turnId: "turn-cut",
+      item: { ...RUNNING_COMMAND, status: "completed", error: null },
+    });
+    session.pushEvent({ type: "turn_completed", provider: "codex", turnId: "turn-cut" });
+    await manager.flush();
+    expect(latestToolStatuses(await manager.getTimelineRows(agentId))["call-sleep"]).toBe(
+      "completed",
+    );
+    await manager.closeAgent(agentId);
+    await storage.flush();
+  } finally {
+    rmSync(workdir, { recursive: true, force: true });
+  }
+});
+
+test.each(["close", "reload"] as const)(
+  "no tool call stays running when the session is ended by a %s",
+  async (action) => {
+    const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cut-off-session-"));
+    try {
+      const { manager, storage, agentId, seen } = await startAgentInCommand(workdir);
+      if (action === "close") await manager.closeAgent(agentId);
+      else await manager.reloadAgentSession(agentId);
+      expect(
+        seen.flatMap((event) =>
+          event.type === "timeline" && event.item.type === "tool_call"
+            ? [`${event.item.callId}:${event.item.status}`]
+            : [],
+        ),
+      ).toContain("call-sleep:canceled");
+      await Promise.all(manager.listAgents().map((agent) => manager.closeAgent(agent.id)));
+      await storage.flush();
+    } finally {
+      rmSync(workdir, { recursive: true, force: true });
+    }
+  },
+);
+
+test("a tool call the provider's history left without an end is not shown running", async () => {
+  const workdir = mkdtempSync(join(tmpdir(), "agent-manager-cut-off-history-"));
+  const storage = new AgentStorage(join(workdir, "agents"), logger);
+  const client = new (class extends TestAgentClient {
+    override async resumeSession(
+      _handle: AgentPersistenceHandle,
+      overrides?: Partial<AgentSessionConfig>,
+    ): Promise<AgentSession> {
+      const config = { provider: this.provider, cwd: overrides?.cwd ?? workdir };
+      return new (class extends TestAgentSession {
+        override async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+          const ended: AgentTimelineItem = { ...RUNNING_COMMAND, callId: "call-ended" };
+          yield { type: "timeline", provider: "codex", item: ended };
+          yield {
+            type: "timeline",
+            provider: "codex",
+            item: { ...ended, status: "completed", error: null },
+          };
+          yield { type: "timeline", provider: "codex", item: RUNNING_COMMAND };
+        }
+      })(config);
+    }
+  })();
+  const manager = new AgentManager({ clients: { codex: client }, registry: storage, logger });
+  try {
+    const agent = await manager.resumeAgentFromPersistence(
+      { provider: "codex", sessionId: "session-cut" },
+      { cwd: workdir },
+    );
+    for (const force of [false, true]) {
+      await manager.hydrateTimelineFromProvider(agent.id, { force });
+      expect(latestToolStatuses(await manager.getTimelineRows(agent.id))).toEqual({
+        "call-ended": "completed",
+        "call-sleep": "canceled",
+      });
+    }
+    await manager.closeAgent(agent.id);
+    await storage.flush();
+  } finally {
     rmSync(workdir, { recursive: true, force: true });
   }
 });

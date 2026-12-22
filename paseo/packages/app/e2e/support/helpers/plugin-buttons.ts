@@ -4,6 +4,8 @@ import path from "node:path";
 import type { Locator } from "@playwright/test";
 import { test, expect, type Page } from "@playwright/test";
 import { gotoAppShell } from "./app";
+import { daemonWsRoutePattern } from "./daemon-port";
+import { connectPlainJson } from "./plain-json-socket";
 import { buildAgentRoute } from "./mock-agent";
 import { openCommandCenter } from "./command-center";
 import { connectNewWorkspaceDaemonClient } from "./new-workspace";
@@ -176,30 +178,22 @@ async function expectDetails(page: Page) {
   await expect(page.getByText("All systems operational", { exact: true })).toBeInViewport();
 }
 
+// The compact header is the floating one (ca655bdc93): the title pill and the actions toolbar, no
+// project row under the title.
 async function expectHeaderTextTruncated(page: Page) {
   const title = page.getByTestId("workspace-header-title");
-  const subtitle = page.getByTestId("workspace-header-subtitle");
   await expect(title).toHaveCSS("text-overflow", "ellipsis");
-  await expect(subtitle).toHaveCSS("text-overflow", "ellipsis");
   // The text itself must overflow its box, rather than being clipped by an ancestor.
   await expect
     .poll(() => title.evaluate((element) => element.scrollWidth > element.clientWidth))
     .toBe(true);
-  await expect
-    .poll(() => subtitle.evaluate((element) => element.scrollWidth > element.clientWidth))
-    .toBe(true);
   const titleBox = await title.boundingBox();
-  const subtitleBox = await subtitle.boundingBox();
   const actionsBox = await page
-    .getByRole("button", { name: "Workspace actions", exact: true })
+    .getByRole("toolbar", { name: "Workspace actions", exact: true })
     .boundingBox();
   expect(titleBox).not.toBeNull();
-  expect(subtitleBox).not.toBeNull();
   expect(actionsBox).not.toBeNull();
   expect(titleBox!.x + titleBox!.width).toBeLessThanOrEqual(actionsBox!.x);
-  expect(subtitleBox!.x + subtitleBox!.width).toBeLessThanOrEqual(actionsBox!.x);
-  const hostIcon = page.getByLabel("localhost", { exact: true }).locator("svg");
-  await expect.poll(async () => (await hostIcon.boundingBox())?.width).toBe(12);
 }
 
 async function holdButton(page: Page, button: Locator) {
@@ -238,14 +232,24 @@ export async function withButtonShowcase(
   }) => Promise<void>,
 ) {
   const released = new Set<string>();
-  page.on("websocket", (socket) =>
-    socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      const frame = JSON.parse(payload);
-      if (frame.message?.type === "subscription.release.response")
-        released.add(frame.message.payload.subscriptionId);
-    }),
-  );
+  // Unrouted sockets carry compressed binary frames (ca655bdc93); a routed plain-JSON socket
+  // (a2e6419d49) is one the test can read.
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = connectPlainJson(browser);
+    browser.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (typeof message === "string") {
+        try {
+          const frame = JSON.parse(message);
+          if (frame.message?.type === "subscription.release.response")
+            released.add(frame.message.payload.subscriptionId);
+        } catch {
+          // not JSON: pass it on unread
+        }
+      }
+      browser.send(message);
+    });
+  });
   const workspace = await seedWorkspace({ repoPrefix: "plugin-buttons-" });
   const agent = await workspace.client.createAgent({
     provider: "mock",
@@ -414,13 +418,6 @@ export async function withButtonShowcase(
           await expect(
             page.getByRole("button", { name: "Composer checks", exact: true }),
           ).toContainText("Checks");
-          await workspace.client.renameProject(
-            workspace.projectId,
-            "Plugin buttons with a long project name",
-          );
-          await expect(page.getByTestId("workspace-header-subtitle")).toHaveText(
-            "Plugin buttons with a long project name",
-          );
           await showcase.setTitle("Button showcase with a long workspace title");
           await expect(page.getByTestId("workspace-header-title")).toHaveText(
             "Button showcase with a long workspace title",

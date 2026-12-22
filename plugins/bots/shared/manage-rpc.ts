@@ -164,6 +164,8 @@ const SummariesSchema = z.object({
   choices: z.array(z.enum(COMPACTOR_RUNNERS)),
   /** The model its own engine summarises on (the engine's summary model, else the chat's), null: the engine's default or no own runner. */
   model: z.string().nullable(),
+  /** How a Claude compactor runs on this engine, in a few words (CR1: never on pi); absent: older hosts, Claude Code. */
+  claude: z.string().optional(),
 });
 export type SummariesInfo = z.infer<typeof SummariesSchema>;
 /** Optional: an older host sends none (the app then shows no runner choice). */
@@ -175,6 +177,8 @@ const CompactorOutputSchema = CompactorSchema.extend({
   ccBot: z.boolean().optional(),
   /** The host default (bots settings `compactorRunner`, Claude Code bots); null: none (automatic). */
   hostRunner: z.enum(["in-session", "pi"]).nullable().optional(),
+  /** The profile names a compactor of the bot's own (not setup's host default): "auto" on an own engine runs it on pi. */
+  compactorChosen: z.boolean().optional(),
   /** The bot's engine and its runner choices (AS1); absent on pi bots (pi-optchat writes their summaries) and older hosts. */
   summaries: SummariesSchema.optional(),
 });

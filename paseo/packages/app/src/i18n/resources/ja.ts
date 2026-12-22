@@ -140,16 +140,9 @@ export const ja: TranslationResources = {
       interrupt: "中断",
     },
     voice: {
-      enableVoiceMode: "音声モードを有効にする",
-      voiceMode: "音声モード",
-      unmuteVoiceMode: "音声モードのミュートを解除",
-      muteVoiceMode: "音声モードをミュート",
       stopDictation: "音声入力を停止",
       startDictation: "音声入力を開始",
-      unmuteVoice: "音声のミュートを解除",
-      muteVoice: "音声をミュート",
       dictation: "音声入力",
-      interruptBeforeVoice: "音声モードを開始する前にエージェントを中断してください",
     },
     attachments: {
       addImage: "写真またはビデオを追加",
@@ -1655,13 +1648,6 @@ export const ja: TranslationResources = {
       copied: "コピーしました",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "リアルタイム音声をミュート",
-      unmute: "リアルタイム音声のミュートを解除",
-      stop: "リアルタイム音声を停止してターンを中断",
-    },
-  },
   rewind: {
     tooltip: "このメッセージに巻き戻す",
     warning: "この操作は元に戻せません",
@@ -1951,6 +1937,11 @@ export const ja: TranslationResources = {
       connectedHosts: "接続されているホスト",
       offline: "オフライン",
       versionDiffers: "このデバイスとバージョンが異なります",
+      otaUpdate: {
+        ready: "アップデート {{id}} の準備ができました",
+        restart: "再起動して適用",
+        restartFailed: "再起動できませんでした",
+      },
       releaseChannel: {
         label: "リリースチャンネル",
         description: "ベータに切り替えると早期に更新を取得してフィードバックを提供できます",
@@ -2090,12 +2081,10 @@ export const ja: TranslationResources = {
         cycleTheme: "テーマを順に切り替え",
         focusMessageInput: "メッセージ入力にフォーカス",
         cycleAgentMode: "エージェントモードを順に切り替え",
-        toggleVoiceMode: "音声モードを切り替え",
         startStopDictation: "音声入力を開始/停止",
         interruptAgent: "エージェントを中断",
         sendMessage: "メッセージを送信",
         queueMessage: "メッセージをキューに追加",
-        muteUnmuteVoiceMode: "音声モードのミュートを切り替え",
         switchProject: "プロジェクトを切り替え",
       },
       helpNotes: {
@@ -2419,5 +2408,15 @@ export const ja: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "{{host}}に再接続中…",
+      reasons: {
+        magicDnsFailing: "MagicDNSが名前を解決できません",
+        providerUnreachable: "ホストからプロバイダーに接続できません",
+      },
+    },
+  },
 } as const;

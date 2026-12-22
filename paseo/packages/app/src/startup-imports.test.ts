@@ -1,7 +1,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import * as ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 
 // Metro here runs without inlineRequires or lazyImports, so every top-level value import is
 // evaluated when its module first loads. Expo Router loads a route module when it first
@@ -46,8 +46,36 @@ function isTypeOnly(statement: ts.ImportDeclaration | ts.ExportDeclaration): boo
     : false;
 }
 
+type Platform = "ios" | "android" | "web";
+const PLATFORMS: readonly Platform[] = ["ios", "android", "web"];
+
+/** The value (not type-only) import/export specifiers of one file. Platform-independent, so each
+ * file is read and parsed once however many platforms' graphs reach it. */
+const valueSpecifiersByFile = new Map<string, string[]>();
+function valueSpecifiers(file: string): string[] {
+  const cached = valueSpecifiersByFile.get(file);
+  if (cached) return cached;
+  const source = ts.createSourceFile(
+    file,
+    readFileSync(file, "utf8"),
+    // Only import/export declarations are read, never JSDoc: skipping it makes the parse cheaper.
+    { languageVersion: ts.ScriptTarget.Latest, jsDocParsingMode: ts.JSDocParsingMode.ParseNone },
+    false,
+    file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+  );
+  const specifiers: string[] = [];
+  for (const statement of source.statements) {
+    if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
+    const specifier = statement.moduleSpecifier;
+    if (!specifier || !ts.isStringLiteral(specifier) || isTypeOnly(statement)) continue;
+    specifiers.push(specifier.text);
+  }
+  valueSpecifiersByFile.set(file, specifiers);
+  return specifiers;
+}
+
 /** Every package specifier each boot module imports for its value, keyed by importer. */
-function bootPackageImports(platform: "ios" | "android" | "web"): Map<string, string[]> {
+function bootPackageImports(platform: Platform): Map<string, string[]> {
   const extensions = extensionsFor(platform);
   const seen = new Set<string>();
   const queue = BOOT_ENTRIES.map((entry) => path.join(APP_ROOT, entry));
@@ -56,18 +84,7 @@ function bootPackageImports(platform: "ios" | "android" | "web"): Map<string, st
     const file = queue.shift()!;
     if (seen.has(file)) continue;
     seen.add(file);
-    const source = ts.createSourceFile(
-      file,
-      readFileSync(file, "utf8"),
-      ts.ScriptTarget.Latest,
-      false,
-      file.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    );
-    for (const statement of source.statements) {
-      if (!ts.isImportDeclaration(statement) && !ts.isExportDeclaration(statement)) continue;
-      const specifier = statement.moduleSpecifier;
-      if (!specifier || !ts.isStringLiteral(specifier) || isTypeOnly(statement)) continue;
-      const name = specifier.text;
+    for (const name of valueSpecifiers(file)) {
       let base: string | null = null;
       if (name.startsWith(".")) base = path.resolve(path.dirname(file), name);
       else if (name.startsWith("@/")) base = path.join(SRC_ROOT, name.slice(2));
@@ -83,9 +100,19 @@ function bootPackageImports(platform: "ios" | "android" | "web"): Map<string, st
 }
 
 describe("first-paint imports", () => {
-  for (const platform of ["ios", "android", "web"] as const) {
+  // The import graphs are built once, here, and the cases below only read them: the cases check
+  // WHICH modules first paint imports, never how fast. The work is bounded: each file on the boot
+  // graphs (about 750, shared by all three platforms) is read and parsed exactly once, about 1 s
+  // on an idle machine. The explicit timeout only covers a shared host under heavy load (the merge
+  // train saw single cases take 13.5 s at load ~50 when each case parsed the graph itself).
+  const graphs = new Map<Platform, Map<string, string[]>>();
+  beforeAll(() => {
+    for (const platform of PLATFORMS) graphs.set(platform, bootPackageImports(platform));
+  }, 60_000);
+
+  for (const platform of PLATFORMS) {
     it(`load no syntax parser on ${platform}: theme code uses @getpaseo/highlight/themes`, () => {
-      const offenders = [...bootPackageImports(platform)]
+      const offenders = [...graphs.get(platform)!]
         .filter(([, names]) => names.includes("@getpaseo/highlight"))
         .map(([file]) => path.relative(APP_ROOT, file));
       expect(offenders).toEqual([]);
@@ -93,7 +120,7 @@ describe("first-paint imports", () => {
   }
 
   it("walks the real boot graph (theme and settings storage are on it)", () => {
-    const importers = [...bootPackageImports("ios")]
+    const importers = [...graphs.get("ios")!]
       .filter(([, names]) => names.includes("@getpaseo/highlight/themes"))
       .map(([file]) => path.relative(APP_ROOT, file))
       .sort();

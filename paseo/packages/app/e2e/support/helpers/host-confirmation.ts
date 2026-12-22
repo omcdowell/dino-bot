@@ -9,9 +9,8 @@ export interface LinkedHost {
 }
 
 /**
- * A pairing link that opens on the settings page. `/` redirects to
- * `/open-project` on its own, so starting in settings leaves the pairing link
- * as the only thing that can move the app to `/open-project`.
+ * A pairing link that opens on Settings › General. Only a connected pairing link moves the app
+ * from there to `/` (a host's Plugins page with no workspace).
  */
 export function buildPairingLink(host: LinkedHost): string {
   const offer = {

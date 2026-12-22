@@ -32,12 +32,7 @@ function fileEditorObservation(
   if (!observation || observation.status !== "ready") return observation;
   const decodedFile = explorerFileFromReadResult(observation.file);
   if (decodedFile.kind !== "text" || decodedFile.content === undefined) {
-    return {
-      status: "error",
-      cwd: observation.version.cwd,
-      path: observation.version.path,
-      error: "File is no longer text.",
-    };
+    return { status: "notText", version: observation.version };
   }
   return {
     status: "ready",

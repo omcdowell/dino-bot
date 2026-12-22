@@ -9,7 +9,7 @@ import { signalProcessTree } from "../src/utils/tree-kill.js";
 const WORKER_HEARTBEAT_INTERVAL_MS = 1_000;
 const WORKER_TERMINATION_GRACE_MS = 10_000;
 
-interface SupervisorLogFileOptions {
+export interface SupervisorLogFileOptions {
   path: string;
   rotate: {
     maxSize: string;
@@ -56,6 +56,8 @@ interface SupervisorOptions {
   onWorkerReady?: (message: { listen: string; serverId: string }) => Promise<void> | void;
   onWorkerExit?: () => Promise<void> | void;
   restartOnCrash?: boolean;
+  /** How long a worker asked to shut down gracefully gets before its process tree is killed. */
+  workerTerminationGraceMs?: number;
   onSupervisorExit?: () => Promise<void> | void;
   logFile?: SupervisorLogFileOptions;
 }
@@ -115,12 +117,17 @@ function toRotatingFileStreamSize(size: string): string {
 // daemon.log is best effort: a full disk or a replaced log path must not take the
 // supervisor, and with it the worker, down. A failed stream is dropped and a new one
 // is opened on the next write, so logging resumes once the file is writable again.
-function createDurableLog(
+export function createDurableLog(
   options: SupervisorLogFileOptions | undefined,
   reportFailure: (message: string) => void,
 ) {
   let stream: RotatingFileStream | null = null;
   let failing = false;
+  // Set by close(). A write to an ended stream fails with "write after end", and
+  // rotating-file-stream then destroys itself, closing the file under every line still
+  // queued, so one late line (the worker's IPC "disconnect" comes after its "exit") would
+  // lose the end of the log. Lines after close() are dropped instead.
+  let closing = false;
 
   const open = (logFile: SupervisorLogFileOptions): RotatingFileStream => {
     const next = createRotatingFileStream(path.basename(logFile.path), {
@@ -144,7 +151,7 @@ function createDurableLog(
 
   return {
     write(chunk: string | Buffer): void {
-      if (!options) {
+      if (!options || closing) {
         return;
       }
       stream ??= open(options);
@@ -155,6 +162,7 @@ function createDurableLog(
       });
     },
     close(): Promise<void> {
+      closing = true;
       return new Promise((resolve) => {
         if (!stream) {
           resolve();
@@ -181,6 +189,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
   const workerEnv = options.workerEnv ?? process.env;
   const workerExecArgv = options.workerExecArgv ?? ["--import", "tsx"];
   const resolveWorkerSpawnSpec = options.resolveWorkerSpawnSpec;
+  const workerTerminationGraceMs = options.workerTerminationGraceMs ?? WORKER_TERMINATION_GRACE_MS;
 
   let child: ChildProcess | null = null;
   let restarting = false;
@@ -266,7 +275,7 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
           workerPid: currentChild.pid ?? null,
         });
       });
-    }, WORKER_TERMINATION_GRACE_MS);
+    }, workerTerminationGraceMs);
     forceKillTimer.unref();
   };
 
@@ -491,6 +500,8 @@ export function runSupervisor(options: SupervisorOptions): SupervisorController 
 
   process.on("SIGINT", () => forwardSignal("SIGINT"));
   process.on("SIGTERM", () => forwardSignal("SIGTERM"));
+  // A closed terminal or pane: shut down cleanly (pid lock released) instead of dying mid-flight.
+  process.on("SIGHUP", () => forwardSignal("SIGHUP"));
   process.stdout.on("error", ignoreClosedOutput);
   process.stderr.on("error", ignoreClosedOutput);
 

@@ -63,6 +63,9 @@ import { botsTimersRpc, botsTimersSetRpc } from "./shared/timers-rpc";
 import { setTimerPaused, timersAnswer } from "./server/systemd-timers";
 import { ScheduleFiles } from "./server/schedules/store";
 import { BotScheduler } from "./server/schedules/scheduler";
+import { schedulerRefusal } from "./server/schedules/owner";
+import { importBots, importHeld, ImportOwner, importProvider, importStarter } from "./server/import-owner";
+import { SYSTEM_LINE_KIND, SYSTEM_LINE_VERSION } from "./shared/system-line";
 import { schedulerMode } from "./server/schedules/cli";
 import { setPaused as setSchedulePaused, withScheduleRows } from "./server/schedules/rows";
 import { ulid } from "./server/bot-dm-send";
@@ -122,6 +125,7 @@ import {
 } from "./shared/rooms/rpc";
 import { isOptChatProvider, PI_PROVIDER } from "./shared/engines";
 import { createLimitsHost } from "./server/limits-host";
+import { syncPiFollow } from "./server/pi-follow";
 
 export default function contribute(server: PluginServerContext) {
   // DINOBOT_HOME/data/bots (server/data-root.mjs: the one place that resolves data paths).
@@ -134,6 +138,8 @@ export default function contribute(server: PluginServerContext) {
     settings.models.bots ? `${settings.models.bots.provider}/${settings.models.bots.model}` : settings.defaultModel,
     settings.models.bots?.thinking ?? null,
   );
+  // "Use my pi's models" (engines.pi.useMyModels): DinoBot's pi dir follows the user's pi (server/pi-follow.ts).
+  void syncPiFollow(process.env, (line) => console.warn(line));
   // Private or optional add-ons (usage source, stall watcher, …): none in the public build.
   const extensions = new Extensions({ settings, server });
   extensions.load();
@@ -462,8 +468,14 @@ export default function contribute(server: PluginServerContext) {
   // the same on Linux and macOS. DINOBOT_SCHEDULER=systemd (one release, rollback) leaves them
   // unrun and the Schedules screen shows systemd timers only, as before; `bot-schedule migrate
   // --undo` gives migrated timers back to systemd.
+  // SO2: a lab or test daemon (own PASEO_HOME, no DINOBOT_HOME) would fall back to the real
+  // ~/.dinobot and run its schedules with the lab's environment; it runs none (said once). Among
+  // daemons that may run them, BotScheduler's owner lock lets only one do it. A refused daemon
+  // also leaves those schedules off its Schedules screen (no pausing the real ones from a lab).
   const scheduleFiles = new ScheduleFiles(process.env);
-  const inService = schedulerMode(process.env) === "in-service";
+  const refused = schedulerMode(process.env) === "in-service" ? schedulerRefusal(process.env) : null;
+  if (refused) console.warn(`[bots] [schedules] not running schedules: ${refused}`);
+  const inService = schedulerMode(process.env) === "in-service" && !refused;
   const scheduler = inService
     ? new BotScheduler({
         files: scheduleFiles,
@@ -552,6 +564,33 @@ export default function contribute(server: PluginServerContext) {
   void slots.tick();
   const slotTimer = setInterval(() => void slots.tick(), TICK_MS);
   (slotTimer as { unref?: () => void }).unref?.();
+
+  // Background chat imports go on after a limit or a restart, and the bot is switched to a built one (server/import-owner.ts).
+  // Not on a lab daemon that would find the real profiles, and only where DinoBot's installer can start a runner.
+  const startImport = schedulerRefusal(process.env) ? undefined : importStarter(process.env);
+  const imports = startImport
+    ? new ImportOwner({
+        bots: () => importBots(root, process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat")),
+        start: startImport,
+        release: async (bot) => {
+          await ccHost.releaseIdle(bot);
+          await agyHost.releaseIdle(bot);
+          await codexHost.releaseIdle(bot);
+        },
+        held: ({ profileDir }) => importHeld(limitsHost?.limits.snapshot(), importProvider(profileDir)),
+        announce: async (bot, text, id) => {
+          const chat = lastApi && (await service.botChats(lastApi)).find((row) => row.bot.id === bot)?.chat;
+          const timeline = chat && chat.status !== "running" ? lastApi!.agents.ref(chat.id).timeline : undefined;
+          if (!timeline?.append) return false;
+          return timeline.append({ type: "plugin", id, kind: SYSTEM_LINE_KIND, version: SYSTEM_LINE_VERSION, data: { text } }).then(
+            () => true,
+            () => false,
+          );
+        },
+        note: (text) => console.warn(`[bots] ${text}`),
+      })
+    : null;
+  imports?.start();
 
   // One system DM to a bot about a worker stuck without reporting (blocked, stopped, stalled, gone),
   // watched through herdr events on the bots' herdr instance, with a 30 s tick as the fallback.
@@ -831,18 +870,22 @@ export default function contribute(server: PluginServerContext) {
   const roomsTimer = setInterval(() => void rooms.tick().catch(() => {}), ROOMS_CHECK_MS);
   (roomsTimer as { unref?: () => void }).unref?.();
 
-  return () => {
-    void ccHost.close();
-    void agyHost.close();
-    void codexHost.close();
-    viewCache.close();
+  // The daemon waits for this (2 s at most, plugins/runtime.ts) and then loads the next instance. It resolves once the
+  // engines' processes are gone: an installed plugin runs in the daemon's own process, so nothing else ends them, and
+  // one left over would hold its bot's chat beside the next instance's.
+  return async () => {
+    idle.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);
     workerNotify?.stop();
     scheduler?.stop();
+    imports?.stop();
     push.stop();
     busyFeed.stop();
     extensions.stop();
     limitsHost?.limits.stop();
+    const closes = { "Claude Code": ccRuntimes.close(), "Claude Code engines": ccHost.stop(), Antigravity: agyHost!.stop(), Codex: codexHost!.stop() };
+    await Promise.all(Object.entries(closes).map(([what, p]) => p.catch((error: Error) => console.warn(`[bots] closing ${what}: ${error.message}`))));
+    viewCache.close();
   };
 }

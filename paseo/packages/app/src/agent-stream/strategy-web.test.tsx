@@ -902,7 +902,10 @@ describe("createWebStreamStrategy", () => {
     expect(onNearHistoryStart).toHaveBeenCalledTimes(2);
   });
 
-  it("does not force bottom after upward wheel when cached scroll top is stale", async () => {
+  it.each([
+    { delivery: "at once", scrollDelayMs: 0 },
+    { delivery: "after a slow frame", scrollDelayMs: 300 },
+  ])("does not force bottom after upward wheel delivered $delivery", async ({ scrollDelayMs }) => {
     const scrollTo = vi.fn(function (
       this: HTMLElement,
       options?: ScrollToOptions | number,
@@ -980,6 +983,8 @@ describe("createWebStreamStrategy", () => {
     act(() => {
       scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -900 }));
     });
+    const scrollDeliveredAt = window.performance.now() + scrollDelayMs;
+    const clock = vi.spyOn(window.performance, "now").mockReturnValue(scrollDeliveredAt);
     scrollContainer.scrollTop = 91;
     act(() => {
       scrollContainer.dispatchEvent(new Event("scroll"));
@@ -991,6 +996,7 @@ describe("createWebStreamStrategy", () => {
       scrollContainer.dispatchEvent(new Event("scroll"));
     });
     expect(scrollTo).not.toHaveBeenCalled();
+    clock.mockRestore();
 
     Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 2531 });
     act(() => {
@@ -1105,6 +1111,89 @@ describe("createWebStreamStrategy", () => {
     });
 
     expect(scrollTo).toHaveBeenCalled();
+  });
+
+  it("follows content that grows when the growth itself renders the chat before the next frame", async () => {
+    HTMLElement.prototype.scrollTo = vi.fn(function (
+      this: HTMLElement,
+      options?: ScrollToOptions | number,
+    ) {
+      const top = typeof options === "object" ? (options.top ?? 0) : 0;
+      this.scrollTop = Math.min(top, this.scrollHeight - this.clientHeight);
+    });
+    // The test setup's requestAnimationFrame is a timeout, which the DOM's cancel leaves running.
+    vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => clearTimeout(id));
+    let notifyResize = () => {};
+    class GrowthObserver implements ResizeObserver {
+      private readonly callback: ResizeObserverCallback;
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback;
+      }
+      observe(target: Element) {
+        if (target instanceof HTMLElement && target.dataset.testid === "agent-chat-scroll") {
+          notifyResize = () => this.callback([], this);
+        }
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    Object.defineProperty(globalThis, "ResizeObserver", {
+      value: GrowthObserver,
+      configurable: true,
+    });
+    const strategy = createWebStreamStrategy({ isMobileBreakpoint: false });
+    const input: Omit<StreamRenderInput, "onNearBottomChange"> = {
+      agentId: "agent",
+      segments: { historyVirtualized: [], historyMounted: [userMessage(1)], liveHead: [] },
+      boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+      renderers: createRenderers(vi.fn()),
+      listEmptyComponent: null,
+      viewportRef: React.createRef<StreamViewportHandle>(),
+      routeBottomAnchorRequest: null,
+      isAuthoritativeHistoryReady: true,
+      onNearHistoryStart: () => true,
+      isLoadingOlderHistory: false,
+      hasOlderHistory: false,
+      olderHistoryProgressKey: null,
+      scrollEnabled: true,
+      listStyle: null,
+      baseListContentContainerStyle: null,
+      forwardListContentContainerStyle: null,
+      contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+    };
+    // Like the chat view, which shows its jump-to-bottom button from this state.
+    function Chat() {
+      const [isNearBottom, setIsNearBottom] = React.useState(true);
+      return (
+        <div data-testid="chat" data-near-bottom={isNearBottom}>
+          {strategy.render({ ...input, onNearBottomChange: setIsNearBottom })}
+        </div>
+      );
+    }
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => root?.render(<Chat />));
+    const chat = container.querySelector<HTMLElement>('[data-testid="chat"]')!;
+    const scroller = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    Object.defineProperty(scroller, "clientHeight", { configurable: true, value: 500 });
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 650 });
+    await act(async () => {
+      notifyResize();
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+    expect(scroller.scrollTop).toBe(150);
+
+    // An image loads. The end of act flushes the render it causes, ahead of the frame.
+    Object.defineProperty(scroller, "scrollHeight", { configurable: true, value: 762 });
+    act(() => notifyResize());
+    expect(chat.dataset.nearBottom).toBe("false");
+    await act(async () => {
+      await new Promise((resolve) => requestAnimationFrame(resolve));
+    });
+
+    expect(scroller.scrollTop).toBe(262);
+    expect(chat.dataset.nearBottom).toBe("true");
   });
 
   it("keeps following output after geometry, nested-scroll, and zoom wheel events", () => {

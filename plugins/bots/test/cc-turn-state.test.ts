@@ -221,6 +221,48 @@ describe("M3: the daemon restarts mid-turn (the TUI goes on)", () => {
     const logged = e.memory.root.filter((x) => x.kind === "user");
     assert.deepEqual(logged.map((x) => [x.text, x.receipt]), [["long job", "m1"]]);
   });
+
+  for (const toolDigest of [false, true])
+    it(`a turn cut off by a restart or reload: its message is in memory once, though the resumed session's transcript has it too (tool digest ${toolDigest ? "on" : "off"})`, async () => {
+      const dir = join(TMP, `m3-${++n}`);
+      const start = async () => {
+        const tui = new FakeTui();
+        const e = await CcEngine.open("m3c", dir, { delivery: tui, tickMs: 5 });
+        open.push(e);
+        tui.engine = e;
+        return { e, tui };
+      };
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "config.json"), JSON.stringify({ toolDigest }));
+      const a = await start();
+      a.e.enqueue("long job", "m1");
+      await until(() => a.e.running);
+      await a.e.close();
+      const b = await start();
+      b.e.restarted();
+      // The bot is stopped once more before its next turn is logged: the recovered message is known from the log.
+      await b.e.close();
+      const c = await start();
+      c.e.restarted();
+      c.e.enqueue("long job", "m2"); // the same words sent again are a message of their own
+      await until(() => c.e.running);
+      await c.tui.end({ answered: true, reason: "answer" });
+      const turn = [
+        { kind: "user", text: "long job" },
+        { kind: "tool", text: 'Bash {"command":"sleep 60"}', name: "Bash", input: { command: "sleep 60" }, call: "t1" },
+        { kind: "echo", text: "Bash: cut off", name: "Bash", call: "t1", result: "cut off" },
+        { kind: "talk", text: "No response requested." },
+        { kind: "user", text: "long job" },
+        { kind: "talk", text: "done" },
+      ];
+      await c.e.handle("POST", "/append", q, { messages: turn });
+      const users = () => c.e.memory.root.filter((x) => x.kind === "user").map((x) => [x.text, x.receipt]);
+      assert.deepEqual(users(), [["long job", "m1"], ["long job", "m2"]]);
+      assert.ok(c.e.memory.root.some((x) => x.text.includes("cut off")), "what the cut-off turn did is logged");
+      // An answered message typed again in the terminal (no inbox item) is a new one.
+      await c.e.handle("POST", "/append", q, { messages: [{ kind: "user", text: "long job" }, { kind: "talk", text: "again" }] });
+      assert.equal(users().length, 3);
+    });
 });
 
 describe("MO2: every user row carries the ID the app sent it with", () => {

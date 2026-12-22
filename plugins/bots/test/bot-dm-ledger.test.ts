@@ -100,12 +100,16 @@ test("concurrent writers under flock never interleave or lose lines", async () =
 test("withLocks serialises holders and releases on throw", async () => {
   const dir = mkdtempSync(join(tmpdir(), "dm-"));
   const order: string[] = [];
+  // b starts only once a holds the lock (a fixed delay here let b win the race under load).
+  let aHolds!: () => void;
+  const aIn = new Promise<void>((r) => { aHolds = r; });
   const a = withLocks([dir], async () => {
     order.push("a-in");
+    aHolds();
     await new Promise((r) => setTimeout(r, 150));
     order.push("a-out");
   });
-  await new Promise((r) => setTimeout(r, 30));
+  await aIn;
   const b = withLocks([dir], () => order.push("b"));
   await Promise.all([a, b]);
   assert.deepEqual(order, ["a-in", "a-out", "b"]);
@@ -130,10 +134,14 @@ test("withLocks on macOS (no flock command) takes the same flock(2) lock, via pe
       spawn("/usr/bin/flock", ["-n", lock, "/bin/true"]).on("exit", resolve);
     });
   const order: string[] = [];
+  // b starts only once a holds the lock (a fixed delay here let b win the race under load).
+  let aHolds!: () => void;
+  const aIn = new Promise<void>((r) => { aHolds = r; });
   const a = withLocks(
     [dir],
     async () => {
       order.push("a-in");
+      aHolds();
       order.push(`flock-while-held:${await tryFlock()}`);
       await new Promise((r) => setTimeout(r, 150));
       order.push("a-out");
@@ -141,7 +149,7 @@ test("withLocks on macOS (no flock command) takes the same flock(2) lock, via pe
     10,
     "darwin",
   );
-  await new Promise((r) => setTimeout(r, 60));
+  await aIn;
   const b = withLocks([dir, dir], () => order.push("b"), 10, "darwin");
   await Promise.all([a, b]);
   assert.deepEqual(order, ["a-in", "flock-while-held:1", "a-out", "b"]);

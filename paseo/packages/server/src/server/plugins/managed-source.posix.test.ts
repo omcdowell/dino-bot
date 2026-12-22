@@ -314,7 +314,8 @@ describe("registry plugin sources", () => {
     roots.push(home);
     const requests: Array<string | undefined> = [];
     const server = createServer((request, response) => {
-      requests.push(request.url);
+      // Count only registry lookups: another test's reconnecting client can reach this port.
+      if (request.url?.startsWith("/plugins/")) requests.push(request.url);
       response.writeHead(404).end();
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -339,7 +340,8 @@ describe("registry plugin sources", () => {
     roots.push(home);
     const requests: Array<string | undefined> = [];
     const server = createServer((req, res) => {
-      requests.push(req.url);
+      // Count only registry lookups: another test's reconnecting client can reach this port.
+      if (req.url?.includes("/plugins/")) requests.push(req.url);
       res.statusCode = 404;
       res.end();
     });
@@ -409,6 +411,12 @@ describe("registry plugin sources", () => {
     }> = [];
     let missing = false;
     const server = createServer((req, res) => {
+      // Count only lookups of this plugin's document: under a loaded full run another test's
+      // reconnecting client can reach this ephemeral port once its own server has released it.
+      if (req.url !== "/internal/plugins/acme/example.json") {
+        res.writeHead(404).end();
+        return;
+      }
       requests.push({
         path: req.url,
         intent: req.headers["x-paseo-install"],
@@ -514,6 +522,13 @@ it("installs and updates only the npm artifacts pinned by the plugin registry", 
   const intents: Array<string | string[] | undefined> = [];
   let pin = await resolveNpm("paseo-fixture-plugin", "1.0.0", home);
   const server = createServer((request, response) => {
+    // Count only lookups of this plugin's document: under a loaded full run another test's
+    // reconnecting client can reach this ephemeral port once its own server has released it.
+    if (request.url !== "/plugins/acme/example.json") {
+      response.statusCode = 404;
+      response.end();
+      return;
+    }
     intents.push(request.headers["x-paseo-install"]);
     response.end(
       // Install reads only the ID and artifact, so the document omits the directory's display fields.

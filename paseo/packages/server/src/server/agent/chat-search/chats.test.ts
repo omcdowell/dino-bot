@@ -284,3 +284,17 @@ it("keys a shared history by its session, whichever provider replays it", () => 
   );
   expect(chatHistoryKey(null)).toBeNull();
 });
+
+it("keys a pi chat by its session file, where its history is read from", () => {
+  // Two pi chats can report the same session id while each reads its own session file: the
+  // shared id must not make the second chat's history unsearchable.
+  expect(
+    chatHistoryKey({ provider: "pi", sessionId: "s", nativeHandle: "/sessions/a.jsonl" }),
+  ).not.toBe(chatHistoryKey({ provider: "pi", sessionId: "s", nativeHandle: "/sessions/b.jsonl" }));
+  // A chat moved to another engine that resumes the same file still shows one history.
+  expect(
+    chatHistoryKey({ provider: "pi", sessionId: "s", nativeHandle: "/sessions/a.jsonl" }),
+  ).toBe(
+    chatHistoryKey({ provider: "optchat", sessionId: "s2", nativeHandle: "/sessions/a.jsonl" }),
+  );
+});

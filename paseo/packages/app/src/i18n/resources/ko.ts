@@ -139,16 +139,9 @@ export const ko: TranslationResources = {
       interrupt: "중단",
     },
     voice: {
-      enableVoiceMode: "음성 모드 켜기",
-      voiceMode: "음성 모드",
-      unmuteVoiceMode: "음성 모드 음소거 해제",
-      muteVoiceMode: "음성 모드 음소거",
       stopDictation: "받아쓰기 중지",
       startDictation: "받아쓰기 시작",
-      unmuteVoice: "음성 음소거 해제",
-      muteVoice: "음성 음소거",
       dictation: "받아쓰기",
-      interruptBeforeVoice: "음성 모드를 시작하기 전에 에이전트를 중단하세요",
     },
     attachments: {
       addImage: "사진 또는 동영상 추가",
@@ -1647,13 +1640,6 @@ export const ko: TranslationResources = {
       copied: "복사됨",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "실시간 음성 음소거",
-      unmute: "실시간 음성 음소거 해제",
-      stop: "실시간 음성 중지 및 턴 중단",
-    },
-  },
   rewind: {
     tooltip: "이 메시지로 되감기",
     warning: "이 작업은 되돌릴 수 없습니다",
@@ -1945,6 +1931,11 @@ export const ko: TranslationResources = {
       connectedHosts: "연결된 호스트",
       offline: "오프라인",
       versionDiffers: "이 기기와 버전이 다릅니다",
+      otaUpdate: {
+        ready: "업데이트 {{id}} 준비됨",
+        restart: "다시 시작하여 적용",
+        restartFailed: "다시 시작할 수 없음",
+      },
       releaseChannel: {
         label: "릴리스 채널",
         description: "Beta로 전환하면 업데이트를 더 빨리 받고 개선에 참여할 수 있습니다",
@@ -2082,12 +2073,10 @@ export const ko: TranslationResources = {
         cycleTheme: "테마 순환",
         focusMessageInput: "메시지 입력란에 포커스",
         cycleAgentMode: "에이전트 모드 전환",
-        toggleVoiceMode: "음성 모드 토글",
         startStopDictation: "받아쓰기 시작/중지",
         interruptAgent: "에이전트 중단",
         sendMessage: "메시지 보내기",
         queueMessage: "메시지 대기열에 추가",
-        muteUnmuteVoiceMode: "음성 모드 음소거/해제",
         switchProject: "프로젝트 전환",
       },
       helpNotes: {
@@ -2408,5 +2397,15 @@ export const ko: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "{{host}}에 다시 연결하는 중…",
+      reasons: {
+        magicDnsFailing: "MagicDNS가 이름을 확인하지 못합니다",
+        providerUnreachable: "호스트에서 제공자에 연결할 수 없습니다",
+      },
+    },
+  },
 };

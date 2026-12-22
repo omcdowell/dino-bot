@@ -12,6 +12,10 @@
 //   queues. A run left by an earlier daemon (state.running with a live process group) still counts.
 // - Time limit. Each run gets timeoutSec (default 30 min); then SIGTERM to its process group, and
 //   SIGKILL 10 s later. A run left by an earlier daemon keeps its deadline.
+// - One owner (SO2). Only the daemon holding `.state/owner.lock` runs this folder's schedules;
+//   another one waits, says so once, and takes over when the owner's process is gone. Each slot is
+//   claimed with an atomic compare-and-set of lastSlot (ScheduleFiles.claimSlot), so two schedulers
+//   on one folder can never both fire a slot. See owner.ts.
 // - Reporting. A run that fails, times out or ends unknown sends one DM to the job's `notify` bot
 //   (else the host's escalation bot) from worker:bot-schedule.<name> (worker:schedule.* belongs to agent schedules); `notified` in the history makes
 //   it at most one per run. A run that succeeds sends nothing: the job does its own reporting.
@@ -21,7 +25,9 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, openSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { nextFire, parseCalendar, parseSpan, type Calendar } from "./calendar.ts";
+import { OwnerLock, type OwnerInfo } from "./owner.ts";
 import { DEFAULT_TIMEOUT_SEC, ScheduleFiles, type Job, type JobState, type RunRecord, type RunStatus } from "./store.ts";
 
 export const GRACE_MS = 2 * 60_000;
@@ -47,6 +53,9 @@ export interface SchedulerDeps {
   /** Escalation bot used when a job has no `notify`. */
   fallbackNotify?: string | null;
   log?: (line: string) => void;
+  /** The single-owner lock (default `.state/owner.lock` with this process's PASEO_HOME); null =
+   * no owner lock (tests of the slot claim alone). */
+  owner?: OwnerLock | null;
 }
 
 export function realSpawn(job: Job, logPath: string): Spawned {
@@ -150,6 +159,9 @@ export class BotScheduler {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private ticking: Promise<number> | null = null;
   private stopped = true;
+  private readonly owner: OwnerLock | null;
+  /** What the last owner check said, so a change is logged once (not every tick). */
+  private ownerSaid: string | null = null;
 
   constructor(deps: SchedulerDeps) {
     this.files = deps.files;
@@ -159,6 +171,31 @@ export class BotScheduler {
     this.notify = deps.notify ?? null;
     this.fallbackNotify = deps.fallbackNotify ?? null;
     this.log = deps.log ?? (() => {});
+    this.owner =
+      deps.owner === undefined ? new OwnerLock(join(this.files.paths.stateDir, "owner.lock"), { paseoHome: process.env.PASEO_HOME ?? null }) : deps.owner;
+  }
+
+  /** True while this scheduler owns the folder; logs each change of owner once. */
+  private owns(): boolean {
+    if (!this.owner) return true;
+    let said: string;
+    let owned: boolean;
+    try {
+      const check = this.owner.check();
+      owned = check.owned;
+      said = check.owned
+        ? `[schedules] running the schedules in ${this.files.paths.dir} (owner lock ${this.owner.path}${check.tookOver ? `, taken over from ${describeOwner(check.tookOver)}, which is gone` : ""})`
+        : `[schedules] NOT running the schedules in ${this.files.paths.dir}: ${check.holder ? describeOwner(check.holder) : "another daemon"} owns them (${this.owner.path}); this daemon (${describeOwner(this.owner.me)}) takes over if it stops`;
+    } catch (error) {
+      owned = false;
+      said = `[schedules] NOT running the schedules in ${this.files.paths.dir}: owner lock ${this.owner.path}: ${error instanceof Error ? error.message : String(error)}`;
+    }
+    const key = owned ? "owned" : said;
+    if (key !== this.ownerSaid) {
+      this.ownerSaid = key;
+      this.log(said);
+    }
+    return owned;
   }
 
   start(): void {
@@ -172,6 +209,10 @@ export class BotScheduler {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
+    try {
+      this.owner?.release();
+    } catch {}
+    this.ownerSaid = null;
   }
 
   /** Wakes the loop now (after an edit through the app or CLI). */
@@ -211,6 +252,7 @@ export class BotScheduler {
   }
 
   private async tickOnce(): Promise<number> {
+    if (!this.owns()) return MAX_SLEEP_MS;
     const now = this.now();
     const { jobs, errors } = this.files.list();
     for (const error of errors) this.log(`[schedules] skipped: ${error}`);
@@ -258,6 +300,11 @@ export class BotScheduler {
     }
     const late = now.getTime() - due > GRACE_MS;
     const slot = latest.toISOString();
+    // Atomic compare-and-set of lastSlot: only one scheduler moves it on from what it read.
+    if (!this.files.claimSlot(job.name, state.lastSlot, job.createdAt)) {
+      this.log(`[schedules] ${job.name}: slot ${slot} already claimed by another scheduler; not fired here`);
+      return min(deadline, cadence.next(latest));
+    }
     const record = (status: RunRecord["status"], detail: string | null) => {
       state.lastSlot = slot;
       state.history.push({ slot, startedAt: now.toISOString(), endedAt: now.toISOString(), status, detail });
@@ -361,6 +408,8 @@ export class BotScheduler {
     }
   }
 }
+
+const describeOwner = (o: OwnerInfo) => `pid ${o.pid}${o.paseoHome ? `, PASEO_HOME ${o.paseoHome}` : ""}, since ${o.since}`;
 
 function stripRunning(r: NonNullable<JobState["running"]>): RunRecord {
   const { pid: _pid, pgid: _pgid, deadline: _deadline, ...rest } = r;

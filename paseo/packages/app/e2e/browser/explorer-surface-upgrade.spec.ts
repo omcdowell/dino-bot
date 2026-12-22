@@ -65,7 +65,10 @@ test.describe("explorer surface after upgrading from the docked sidebar", () => 
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(1, { timeout: 15_000 });
         await expect(explorerSidebar(page).getByTestId("workspace-tab-files")).toBeVisible();
-        await expect(explorerSidebar(page).getByTestId("workspace-tab-changes_tree")).toBeVisible();
+        // The Changes tab went with the Changes view in 1bbbca1a74.
+        await expect(explorerSidebar(page).getByTestId("workspace-tab-changes_tree")).toHaveCount(
+          0,
+        );
 
         await toggle.click();
         await expect(explorerSidebar(page)).toHaveCount(0, { timeout: 15_000 });

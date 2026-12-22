@@ -45,6 +45,7 @@ import {
 } from "./history-start-settle-scheduler";
 import { useChatFindSelectedMessageId } from "@/agent-stream/chat-find";
 import { getStreamItemMessageId } from "./presentation";
+import { createUpwardInputEvidence } from "./upward-input-evidence";
 import { useScrollToMessage } from "./use-scroll-to-message.web";
 
 interface CreateWebStreamStrategyInput {
@@ -61,7 +62,6 @@ const AUTO_SCROLL_RESUME_THRESHOLD_PX = 1;
 const HISTORY_START_SETTLE_FRAMES = 2;
 const HISTORY_START_SLOT_HEIGHT_PX = 32;
 const CONTENT_PADDING_TOP_PX = 16;
-const UPWARD_INPUT_EVIDENCE_TIMEOUT_MS = 100;
 const VIRTUALIZER_SCROLL_MARGIN_PX = HISTORY_START_SLOT_HEIGHT_PX + CONTENT_PADDING_TOP_PX;
 
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner);
@@ -348,7 +348,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       }
     | null
   >(null);
-  const upwardInputEvidenceUntilRef = useRef(0);
+  const [upwardInputEvidence] = useState(createUpwardInputEvidence);
   const lastTouchClientYRef = useRef<number | null>(null);
   const pendingAutoScrollFrameRef = useRef<number | null>(null);
   const pendingAutoScrollTimeoutRef = useRef<number | null>(null);
@@ -618,15 +618,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     mouseScrollGestureRef.current = null;
   }, []);
 
-  const clearUpwardInputEvidence = useCallback(() => {
-    upwardInputEvidenceUntilRef.current = 0;
-  }, []);
-
-  const markUpwardInputEvidence = useCallback(() => {
-    upwardInputEvidenceUntilRef.current =
-      window.performance.now() + UPWARD_INPUT_EVIDENCE_TIMEOUT_MS;
-  }, []);
-
   useLayoutEffect(() => {
     if (isActive) {
       return;
@@ -634,9 +625,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     cancelPendingStickToBottom();
     historyStartSettleSchedulerRef.current?.cancel();
     clearMouseScrollGesture();
-    clearUpwardInputEvidence();
+    upwardInputEvidence.clear();
     lastTouchClientYRef.current = null;
-  }, [cancelPendingStickToBottom, clearMouseScrollGesture, clearUpwardInputEvidence, isActive]);
+  }, [cancelPendingStickToBottom, clearMouseScrollGesture, isActive, upwardInputEvidence]);
 
   const scrollMessagesToBottom = useCallback(
     (behavior: ScrollBehaviorLike = "auto") => {
@@ -797,7 +788,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     const hasUpwardInputEvidence =
       mouseGesture?.kind === "scrollbar" ||
       (mouseGesture?.kind === "autoscroll" && mouseGesture.hasUpwardEvidence) ||
-      window.performance.now() < upwardInputEvidenceUntilRef.current;
+      upwardInputEvidence.isFresh();
 
     if (!followOutputRef.current && isAtBottom && scrolledDown && !isJumpSettling()) {
       setFollowOutput(true);
@@ -817,6 +808,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     readingAnchor,
     stopFollowingOutputFromUserIntent,
     updateScrollMetrics,
+    upwardInputEvidence,
   ]);
 
   useEffect(() => {
@@ -1009,7 +1001,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     }
 
     const markUpwardViewportInput = () => {
-      markUpwardInputEvidence();
+      upwardInputEvidence.mark();
       if (scrollContainer.scrollTop <= USER_SCROLL_DELTA_EPSILON) {
         rearmHistoryStartFromUserIntent();
       }
@@ -1139,15 +1131,14 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       scrollContainer.removeEventListener("touchmove", handleTouchMove);
       scrollContainer.removeEventListener("touchend", handleTouchEnd);
       scrollContainer.removeEventListener("touchcancel", handleTouchEnd);
-      clearUpwardInputEvidence();
+      upwardInputEvidence.clear();
     };
   }, [
     clearMouseScrollGesture,
-    clearUpwardInputEvidence,
     handleDomScroll,
     isActive,
-    markUpwardInputEvidence,
     rearmHistoryStartFromUserIntent,
+    upwardInputEvidence,
   ]);
 
   useEffect(() => {
@@ -1170,7 +1161,6 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       if (viewportRef.current === handle) {
         viewportRef.current = null;
       }
-      cancelPendingStickToBottom();
     };
   }, [
     cancelPendingStickToBottom,
@@ -1179,6 +1169,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     scrollToMessage,
     viewportRef,
   ]);
+
+  // Only on unmount: the handle above is replaced by ordinary renders, and content that grows can
+  // cause one before the frame that follows it to the bottom has run.
+  useEffect(() => cancelPendingStickToBottom, [cancelPendingStickToBottom]);
 
   const contentContainerStyle = useMemo((): CSSProperties => {
     return {

@@ -6,7 +6,7 @@ describe("isUserMessageTrailingRowVisible", () => {
     expect(isUserMessageTrailingRowVisible({ isPending: false, hasText: true })).toBe(true);
   });
 
-  it("hides it for pending bubbles, which carry their own clock/tick", () => {
+  it("hides the settled parts for pending bubbles, which show only their tick", () => {
     expect(isUserMessageTrailingRowVisible({ isPending: true, hasText: true })).toBe(false);
   });
 

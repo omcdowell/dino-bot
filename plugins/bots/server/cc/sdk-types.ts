@@ -33,6 +33,10 @@ export interface SdkOptions {
   systemPrompt?: string;
   canUseTool?: SdkCanUseTool;
   stderr?: (data: string) => void;
+  /** One-shot calls (claude-complete.ts): one turn, no saved session, stopped through this. */
+  maxTurns?: number;
+  persistSession?: boolean;
+  abortController?: AbortController;
 }
 
 export interface SdkUserMessage {
@@ -59,5 +63,6 @@ export interface SdkQuery extends AsyncIterable<unknown> {
 }
 
 export interface ClaudeSdk {
-  query(params: { prompt: AsyncIterable<SdkUserMessage>; options: SdkOptions }): SdkQuery;
+  /** A streaming-input session (sdk-runtime.ts), or one prompt (claude-complete.ts). */
+  query(params: { prompt: string | AsyncIterable<SdkUserMessage>; options: SdkOptions }): SdkQuery;
 }

@@ -1,5 +1,4 @@
 import type { AgentSnapshotPayload, SessionOutboundMessage } from "@getpaseo/protocol/messages";
-import { AppState } from "react-native";
 import type { SyncCursor } from "@/runtime/replica-cache";
 
 /**
@@ -35,6 +34,8 @@ export interface SyncCursorClient {
     after?: string;
   }): void;
   getLastServerInfoMessage(): { features?: { syncCursors?: boolean } } | null;
+  /** Called at once with the current state; every state but "connected" ends the socket. */
+  subscribeConnectionStatus(listener: (state: { status: string }) => void): () => void;
 }
 
 export interface HostSyncCursorsDeps {
@@ -56,6 +57,7 @@ export interface HostSyncCursorsDeps {
 
 interface PendingSnapshot {
   cursor: SyncCursor;
+  /** The continuation id this stream's later pages carry. */
   requestId: string;
   heads: Map<string, AgentSnapshotPayload>;
 }
@@ -66,11 +68,32 @@ function defaultRequestId(): string {
   return `sync-pull-${Date.now().toString(36)}-${nextRequest}`;
 }
 
+/**
+ * One heads snapshot stream at a time (overhaul A8). A stream starts with a first page (the
+ * answer to a hello, a pull or a watch flush) and continues with the pages this device asks for
+ * under its own continuation id. Its union is applied with `replace` only once its last page is
+ * in. A newer first page replaces the stream in flight (that one is dropped, never committed);
+ * a continuation of a dropped stream is ignored. A pull or a delta never cuts a stream: a pull
+ * leaves heads out while one is in flight, and a delta is applied without storing its cursor (the
+ * table is not a full snapshot until the stream ends; the daemon's watch after the last page sends
+ * what changed since the snapshot's cursor).
+ */
 export class HostSyncCursors {
   private headsCursor: SyncCursor | null = null;
   private loaded: Promise<void> | null = null;
   private pending: PendingSnapshot | null = null;
+  /** Continuation ids sent on this socket: their pages are never the start of a stream. */
+  private readonly continuations = new Set<string>();
+  /** A heads request whose answer has not arrived (requestId null: the hello's). */
+  private awaiting: { requestId: string | null } | null = null;
   private client: SyncCursorClient | null = null;
+  /**
+   * This socket's "connecting" was seen while attached, so its hello read rs from here and its
+   * answer comes without a pull.
+   */
+  private helloAsked = false;
+  /** A heads answer arrived on this socket. */
+  private answered = false;
   private readonly answeredChats = new Set<string>();
 
   constructor(private readonly deps: HostSyncCursorsDeps) {}
@@ -89,16 +112,12 @@ export class HostSyncCursors {
     return this.loaded;
   }
 
-  /** The hello `rs` (read by the client on every (re)connect). */
+  /**
+   * The hello `rs` (read by a client on every (re)connect). It changes nothing here: a probe of
+   * another connection says hello too, and the attached socket's state follows its own status.
+   */
   resumeCursors(): Record<string, SyncCursor | null> {
-    // A snapshot cut short by the reconnect is dropped: the stored cursor still covers the table.
-    this.pending = null;
-    this.answeredChats.clear();
-    const rs: Record<string, SyncCursor | null> = { [HEADS_KEY]: this.headsCursor };
-    for (const chat of this.deps.loadedChats().slice(0, MAX_RESUME_CHATS)) {
-      rs[`${CHAT_KEY_PREFIX}${chat.agentId}`] = chat.cursor;
-    }
-    return rs;
+    return this.cursorsToSend(true);
   }
 
   /** The heads cursor this device holds (null before the first applied answer). */
@@ -111,29 +130,56 @@ export class HostSyncCursors {
     return this.answeredChats.has(agentId);
   }
 
+  /**
+   * Listens to `client`. Attach before connect(): the client does not keep messages for late
+   * listeners, so the hello's answer needs a listener when it lands. Every socket of the client
+   * (each "connecting") starts clean: a snapshot cut short by a reconnect is dropped (the stored
+   * cursor still covers the table). A socket whose "connecting" was seen here sent its hello
+   * with rs from here (the client reads rs after "connecting"), so its answer is on the way. A
+   * client already connected when attached (a reused probe) said hello unheard: once connected
+   * with no heads answer seen, attach pulls.
+   */
   attach(client: SyncCursorClient): () => void {
     this.client = client;
-    this.pending = null;
-    const unsubscribe = client.subscribeRawMessages((message) => this.receive(message));
-    // A client that said hello before this attached (a reused probe has no resumeCursors): ask
-    // now, or nothing arrives until the next reconnect.
-    this.pull();
+    this.resetSocket();
+    const unsubscribeMessages = client.subscribeRawMessages((message) => {
+      if (this.client === client) this.receive(message);
+    });
+    const unsubscribeStatus = client.subscribeConnectionStatus((state) => {
+      if (this.client !== client) return;
+      if (state.status !== "connected") {
+        this.resetSocket();
+        if (state.status === "connecting") {
+          this.helloAsked = true;
+          this.awaiting = { requestId: null };
+        }
+        return;
+      }
+      if (!this.helloAsked && !this.answered) this.pull();
+    });
     return () => {
-      unsubscribe();
-      if (this.client === client) this.client = null;
-      this.pending = null;
+      unsubscribeMessages();
+      unsubscribeStatus();
+      if (this.client === client) {
+        this.client = null;
+        this.resetSocket();
+      }
     };
   }
 
-  /** Asks for everything since the stored cursors (an app foreground). */
+  /**
+   * Asks for everything since the stored cursors (an app foreground). Heads are left out while a
+   * heads answer is in flight: its stream already covers them.
+   */
   pull(): boolean {
     const client = this.client;
     if (!client || client.getLastServerInfoMessage()?.features?.syncCursors !== true) return false;
-    const { [HEADS_KEY]: heads, ...chats } = this.resumeCursors();
-    client.sendSyncPull({
-      requestId: (this.deps.createRequestId ?? defaultRequestId)(),
-      cursors: { [HEADS_KEY]: heads ?? null, ...chats },
-    });
+    const withHeads = this.pending === null && this.awaiting === null;
+    const cursors = this.cursorsToSend(withHeads);
+    if (Object.keys(cursors).length === 0) return false;
+    const requestId = (this.deps.createRequestId ?? defaultRequestId)();
+    if (withHeads) this.awaiting = { requestId };
+    client.sendSyncPull({ requestId, cursors });
     return true;
   }
 
@@ -151,28 +197,66 @@ export class HostSyncCursors {
     }
   }
 
+  private cursorsToSend(withHeads: boolean): Record<string, SyncCursor | null> {
+    const rs: Record<string, SyncCursor | null> = withHeads
+      ? { [HEADS_KEY]: this.headsCursor }
+      : {};
+    for (const chat of this.deps.loadedChats().slice(0, MAX_RESUME_CHATS)) {
+      rs[`${CHAT_KEY_PREFIX}${chat.agentId}`] = chat.cursor;
+    }
+    return rs;
+  }
+
+  private resetSocket(): void {
+    this.helloAsked = false;
+    this.answered = false;
+    this.pending = null;
+    this.continuations.clear();
+    this.awaiting = null;
+    this.answeredChats.clear();
+  }
+
   private receiveHeads(payload: SyncHeadsPayload): void {
-    if (payload.kind === "delta") {
-      // A delta is answered from a cursor this device applied; a snapshot in flight was dropped.
-      this.pending = null;
-      this.deps.applyHeads({ heads: payload.heads, removed: payload.removed, replace: false });
-      this.storeHeadsCursor(payload.cursor);
+    this.answered = true;
+    if (payload.requestId !== null && this.continuations.has(payload.requestId)) {
+      this.receiveContinuation(payload);
       return;
     }
-    const continues =
-      this.pending !== null &&
-      payload.requestId === this.pending.requestId &&
-      sameCursor(this.pending.cursor, payload.cursor);
-    if (!continues) {
-      this.pending = {
-        cursor: payload.cursor,
-        requestId: (this.deps.createRequestId ?? defaultRequestId)(),
-        heads: new Map(),
-      };
+    if (this.awaiting && this.awaiting.requestId === payload.requestId) this.awaiting = null;
+    if (payload.kind === "delta") {
+      this.deps.applyHeads({ heads: payload.heads, removed: payload.removed, replace: false });
+      // Mid-snapshot, the table is not yet whole at any cursor: the snapshot's end stores one.
+      if (this.pending === null) this.storeHeadsCursor(payload.cursor);
+      return;
     }
+    // The first page of a stream; a stream still in flight is dropped (latest wins).
+    this.pending = {
+      cursor: payload.cursor,
+      requestId: (this.deps.createRequestId ?? defaultRequestId)(),
+      heads: new Map(),
+    };
+    this.addPage(payload);
+  }
+
+  private receiveContinuation(payload: SyncHeadsPayload): void {
+    const pending = this.pending;
+    // A page of a dropped stream, or one that does not continue at the stream's cursor.
+    if (
+      payload.kind !== "snapshot" ||
+      pending === null ||
+      payload.requestId !== pending.requestId ||
+      !sameCursor(pending.cursor, payload.cursor)
+    ) {
+      return;
+    }
+    this.addPage(payload);
+  }
+
+  private addPage(payload: SyncHeadsPayload): void {
     const pending = this.pending!;
     for (const head of payload.heads) pending.heads.set(head.id, head);
     if (payload.next !== null) {
+      this.continuations.add(pending.requestId);
       this.client?.sendSyncPull({
         requestId: pending.requestId,
         cursors: { [HEADS_KEY]: pending.cursor },
@@ -208,21 +292,4 @@ export function getHostSyncCursors(serverId: string): HostSyncCursors | null {
 
 export function pullAllHostSyncCursors(): void {
   for (const sync of hosts.values()) sync.pull();
-}
-
-let foregroundPull: (() => void) | null = null;
-
-/** Contract item 6: on every return to the foreground, pull every connected host once. */
-export function startSyncCursorsForegroundPull(): () => void {
-  if (foregroundPull) return foregroundPull;
-  let last = AppState.currentState;
-  const subscription = AppState.addEventListener("change", (next) => {
-    if (next === "active" && last !== "active") pullAllHostSyncCursors();
-    last = next;
-  });
-  foregroundPull = () => {
-    subscription.remove();
-    foregroundPull = null;
-  };
-  return foregroundPull;
 }

@@ -11,6 +11,8 @@ export interface PersistenceScheduler {
 
 export interface DraftPersistStorage<T> extends PersistStorage<T> {
   flush: () => Promise<void>;
+  /** A change is waiting to be written, being written, or waiting to retry a failed write. */
+  hasUnsavedWrites: () => boolean;
 }
 
 let nextSystemTimerId = 0;
@@ -121,5 +123,6 @@ export function createDraftPersistStorage<T>(
       return storage.removeItem(name);
     },
     flush,
+    hasUnsavedWrites: () => pending !== null || inFlight.size > 0,
   };
 }

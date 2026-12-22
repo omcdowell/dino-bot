@@ -6,15 +6,15 @@
  * TUI components (on a pi bot in the app, usage and settings refuse with "requires interactive Pi"), and a Claude Code
  * bot's terminal takes no `/optchat` (it runs with slash commands off). Here usage and settings are text, settings are
  * changed in the app's Edit bot sheet or the profile's config.json, and an import is staged with pi-optchat's import
- * CLI (as onboarding does); this command finishes or discards it.
+ * CLI (as onboarding does); the daemon runs it and switches the bot to it (import-owner.ts), this command stops it.
  */
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import {
   backgroundState,
-  discardBackground,
   exportBrowser,
   finishBackground,
+  importStep,
   lockProfile,
   pendingImport,
   type Memory,
@@ -45,7 +45,7 @@ export interface ProfileToolsContext {
   reopen: (swap: () => void) => Promise<void>;
 }
 
-const IMPORT_CLI = "pi-optchat's import CLI (tsx src/import/cli.ts start|run <profile>)";
+const IMPORT_CLI = "pi-optchat's import CLI (tsx src/import/cli.ts start --go <profile>)";
 const dollars = (n: number) => `$${n.toFixed(2)}`;
 
 /** The text answer to `/optchat <args>`. Throws an Error a person can act on. */
@@ -135,10 +135,8 @@ async function importAction(step: string, c: ProfileToolsContext): Promise<strin
     case "":
     case "status": {
       if (pending) return `A paused import (${pending.mode}, ${pending.added} messages) waits in this profile: resume or discard it on a pi chat of this profile (/optchat import).`;
-      if (!bg) return `No import. Stage one with ${IMPORT_CLI}; when it is built, /optchat import finish switches this bot to it.`;
-      if (bg.status === "ready") return "The background import is built. /optchat import finish switches this bot's memory to it (old chats summarised); /optchat import discard drops it.";
-      const p = bg.progress ? ` · ${bg.progress.messages} of ${bg.progress.total} messages` : "";
-      return `Background import: ${bg.status}${p}${bg.reason ? ` (${bg.reason})` : ""}. Build it with ${IMPORT_CLI}; /optchat import discard drops it.`;
+      if (!bg) return `No import. Stage one with ${IMPORT_CLI}; it runs in the background and this bot is switched to it when it is built.`;
+      return importStep(dir, "status");
     }
     case "finish": {
       if (!bg || bg.status !== "ready") throw new Error("No built background import to finish (/optchat import shows its state).");
@@ -149,12 +147,12 @@ async function importAction(step: string, c: ProfileToolsContext): Promise<strin
       });
       return `Imported ${added} messages into ${dir.split("/").pop()}. The bot uses the new memory from its next turn; the previous memory is kept.`;
     }
+    case "pause":
+    case "resume":
     case "discard":
-      if (!bg) throw new Error("No background import to discard.");
-      discardBackground(dir);
-      return "Background import discarded. The bot's memory is unchanged.";
+      return importStep(dir, step);
     default:
-      throw new Error("Use /optchat import [status|finish|discard].");
+      throw new Error("Use /optchat import [status|pause|resume|finish|discard].");
   }
 }
 

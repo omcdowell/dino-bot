@@ -4,10 +4,25 @@
 //   logs/schedules/<name>.log         each run's output, appended
 // The daemon re-reads the folder on every tick, so `bot-schedule` edits apply without a restart.
 // Plain JSON, hand-validated: the CLI runs under Node's type stripping with no dependencies.
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { dataPaths } from "../data-root.mjs";
 import { parseCalendar, parseSpan } from "./calendar.ts";
+import { freshFile } from "./owner.ts";
+
+/** A slot claim whose maker never wrote lastSlot (it died in between) is taken over after this. */
+export const CLAIM_STALE_MS = 5 * 60_000;
+/** Claim files kept per job. */
+export const CLAIMS_KEPT = 4;
+
+function mtimeOf(p: string): number {
+  try {
+    return statSync(p).mtimeMs;
+  } catch {
+    return 0;
+  }
+}
 
 export const NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9._:-]*$/;
 /** A run that hangs is stopped after this unless the job says otherwise (cf. a 4 h hang). */
@@ -139,6 +154,10 @@ export class ScheduleFiles {
   remove(name: string): void {
     rmSync(join(this.paths.dir, `${name}.json`), { force: true });
     rmSync(join(this.paths.stateDir, `${name}.json`), { force: true });
+    const claims = join(this.paths.stateDir, ".claims");
+    try {
+      for (const f of readdirSync(claims)) if (f.startsWith(`${name}@`)) rmSync(join(claims, f), { force: true });
+    } catch {}
   }
 
   state(name: string): JobState {
@@ -148,6 +167,80 @@ export class ScheduleFiles {
     } catch {
       return { lastSlot: null, running: null, history: [] };
     }
+  }
+
+  /**
+   * Atomic compare-and-set of a job's lastSlot: answers true to exactly one caller, across
+   * processes, for moving it on from `expected` (the lastSlot this caller read; null = never ran),
+   * and only while the state file still says `expected`. The caller then writes the new lastSlot.
+   *
+   * The claim is a file named after the value being replaced, created with link(2) (atomic; fails
+   * when it exists): two schedulers that read the same lastSlot race for the same name and one
+   * loses. A scheduler that read an older lastSlot loses too (its claim exists, or the re-read
+   * below shows lastSlot has moved). A claim left by a caller that died before writing lastSlot
+   * (seconds at most) is taken over once it is CLAIM_STALE_MS old.
+   */
+  claimSlot(name: string, expected: string | null, createdAt: string): boolean {
+    const dir = join(this.paths.stateDir, ".claims");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    // Job names never hold "@"; "none" carries createdAt so a re-created job starts afresh.
+    const from = expected ?? `none-${createdAt}`;
+    const claim = join(dir, `${name}@${from.replace(/[^0-9A-Za-z.-]/g, "_")}`);
+    const tmp = `${claim}.${process.pid}.${randomBytes(6).toString("hex")}.tmp`;
+    writeFileSync(tmp, `${process.pid} ${new Date().toISOString()}\n`, { mode: 0o600 });
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          linkSync(tmp, claim);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+          if (attempt > 0 || freshFile(claim, CLAIM_STALE_MS) || !this.stillAt(name, expected)) return false;
+          // Old claim and lastSlot never moved: its maker died first. Move it aside (one caller
+          // wins the rename) and put back anything fresh it caught.
+          const aside = `${claim}.${process.pid}.old`;
+          try {
+            renameSync(claim, aside);
+          } catch {
+            return false;
+          }
+          if (freshFile(aside, CLAIM_STALE_MS)) {
+            try {
+              linkSync(aside, claim);
+            } catch {}
+            rmSync(aside, { force: true });
+            return false;
+          }
+          rmSync(aside, { force: true });
+          continue;
+        }
+        if (!this.stillAt(name, expected)) return false;
+        this.pruneClaims(dir, name, claim);
+        return true;
+      }
+      return false;
+    } finally {
+      rmSync(tmp, { force: true });
+    }
+  }
+
+  /** The state file (read now, from disk) still has lastSlot `expected`. */
+  private stillAt(name: string, expected: string | null): boolean {
+    let lastSlot: string | null = null;
+    try {
+      lastSlot = (JSON.parse(readFileSync(join(this.paths.stateDir, `${name}.json`), "utf8")) as JobState).lastSlot ?? null;
+    } catch {}
+    return lastSlot === expected;
+  }
+
+  /** Keeps a job's newest few claims (a scheduler a tick behind still finds the one it races for). */
+  private pruneClaims(dir: string, name: string, keep: string): void {
+    const mine = readdirSync(dir)
+      .filter((f) => f.startsWith(`${name}@`) && !f.endsWith(".tmp") && !f.endsWith(".old"))
+      .map((f) => join(dir, f))
+      .filter((p) => p !== keep)
+      .map((p) => ({ p, t: mtimeOf(p) }))
+      .sort((a, b) => b.t - a.t);
+    for (const { p } of mine.slice(CLAIMS_KEPT - 1)) rmSync(p, { force: true });
   }
 
   saveState(name: string, state: JobState): void {

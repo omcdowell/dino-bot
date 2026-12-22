@@ -90,6 +90,88 @@ export type StreamItem =
   | CompactionItem
   | PluginTimelineStreamItem;
 
+/**
+ * The array hydrateStreamState is building. Nobody else holds it until hydration returns, so the
+ * reducers write into it in place instead of copying the whole timeline on every event (which
+ * made hydration quadratic). Every other array stays immutable: the helpers below copy it.
+ */
+let hydrationState: StreamItem[] | null = null;
+/** Lowest index of the hydration array that may hold a thought that is not yet ready. */
+let hydrationLoadingFrom = Number.POSITIVE_INFINITY;
+/**
+ * Timeline identity -> indexes (ascending) of the hydration array items that have it, so finding a
+ * tool call's earlier row is not a scan of the whole timeline. Built on first use.
+ */
+let hydrationIdentities: Map<string, number[]> | null = null;
+
+function noteHydrationWrite(state: StreamItem[], index: number, item: StreamItem): void {
+  if (item.kind === "thought" && item.status !== "ready" && index < hydrationLoadingFrom) {
+    hydrationLoadingFrom = index;
+  }
+  if (hydrationIdentities) {
+    const previous = state[index];
+    const before = previous ? streamTimelineItemIdentity(previous) : null;
+    const after = streamTimelineItemIdentity(item);
+    if (before !== after) {
+      if (before !== null) {
+        const indexes = hydrationIdentities.get(before);
+        const at = indexes?.indexOf(index) ?? -1;
+        if (at >= 0) indexes?.splice(at, 1);
+      }
+      if (after !== null) addHydrationIdentity(hydrationIdentities, after, index);
+    }
+  }
+  state[index] = item;
+}
+
+function addHydrationIdentity(map: Map<string, number[]>, identity: string, index: number): void {
+  const indexes = map.get(identity);
+  if (!indexes) {
+    map.set(identity, [index]);
+    return;
+  }
+  let at = indexes.length;
+  while (at > 0 && (indexes[at - 1] ?? -1) > index) at -= 1;
+  indexes.splice(at, 0, index);
+}
+
+function hydrationIdentityIndex(state: StreamItem[], identity: string): number {
+  if (!hydrationIdentities) {
+    hydrationIdentities = new Map();
+    for (const [index, item] of state.entries()) {
+      const itemIdentity = streamTimelineItemIdentity(item);
+      if (itemIdentity !== null) addHydrationIdentity(hydrationIdentities, itemIdentity, index);
+    }
+  }
+  return hydrationIdentities.get(identity)?.[0] ?? -1;
+}
+
+/** `state` with `item` at `index` (a new array, or the hydration array written in place). */
+function withItemAt(state: StreamItem[], index: number, item: StreamItem): StreamItem[] {
+  if (state === hydrationState) {
+    noteHydrationWrite(state, index, item);
+    return state;
+  }
+  const next = state.slice();
+  next[index] = item;
+  return next;
+}
+
+function withItemAppended(state: StreamItem[], item: StreamItem): StreamItem[] {
+  if (state === hydrationState) {
+    noteHydrationWrite(state, state.length, item);
+    return state;
+  }
+  return [...state, item];
+}
+
+function withItemInserted(state: StreamItem[], index: number, item: StreamItem): StreamItem[] {
+  if (state === hydrationState && index >= state.length) {
+    return withItemAppended(state, item);
+  }
+  return [...state.slice(0, index), item, ...state.slice(index)];
+}
+
 export type UserMessageImageAttachment = AttachmentMetadata;
 /**
  * A local attachment (this device sent it and still has the file) or a daemon reference
@@ -311,7 +393,7 @@ function produceUserMessage(
       return { items, index: -1, message: incoming, matched: false };
     }
     return {
-      items: [...items.slice(0, insertAt), incoming, ...items.slice(insertAt)],
+      items: withItemInserted(items, insertAt, incoming),
       index: insertAt,
       message: incoming,
       matched: false,
@@ -335,9 +417,7 @@ function produceUserMessage(
   if (isSameUserMessage(existing, merged)) {
     return { items, index, message: existing, matched: true };
   }
-  const next = [...items];
-  next[index] = merged;
-  return { items: next, index, message: merged, matched: true };
+  return { items: withItemAt(items, index, merged), index, message: merged, matched: true };
 }
 
 export interface UserMessageStreamUpsertInput {
@@ -1141,7 +1221,7 @@ function appendAssistantMessage(
     (messageId === undefined || last.messageId === messageId);
   if (shouldAppendToLast) {
     const updated = extendAssistantMessage(last, { chunk, timestamp, timelineCursor, rowSeq });
-    return [...state.slice(0, -1), updated];
+    return withItemAt(state, state.length - 1, updated);
   }
 
   // A submitted user row can follow the streaming assistant during interrupt.
@@ -1159,7 +1239,7 @@ function appendAssistantMessage(
       timelineCursor,
       rowSeq,
     });
-    return [...state.slice(0, -2), updated, last];
+    return withItemAt(state, state.length - 2, updated);
   }
 
   // A reply does not open on whitespace (it would paint an empty row). A reply that tool rows
@@ -1178,7 +1258,7 @@ function appendAssistantMessage(
     text: chunk,
     timestamp,
   };
-  return [...state, item];
+  return withItemAppended(state, item);
 }
 
 function appendThought(
@@ -1201,7 +1281,7 @@ function appendThought(
       timestamp,
       status: "loading",
     };
-    return [...state.slice(0, -1), updated];
+    return withItemAt(state, state.length - 1, updated);
   }
 
   if (!hasContent) {
@@ -1217,10 +1297,20 @@ function appendThought(
     timestamp,
     status: "loading",
   };
-  return [...state, item];
+  return withItemAppended(state, item);
 }
 
 function finalizeActiveThoughts(state: StreamItem[]): StreamItem[] {
+  if (state === hydrationState) {
+    for (let index = hydrationLoadingFrom; index < state.length; index += 1) {
+      const entry = state[index];
+      if (entry?.kind === "thought" && entry.status !== "ready") {
+        state[index] = markThoughtReady(entry);
+      }
+    }
+    hydrationLoadingFrom = Number.POSITIVE_INFINITY;
+    return state;
+  }
   let mutated = false;
   const nextState = state.map((entry) => {
     if (entry.kind === "thought" && entry.status !== "ready") {
@@ -1255,6 +1345,7 @@ function agentToolCallIdentity(input: AgentToolCallIdentityInput): string {
 }
 
 function findExistingTimelineIdentityIndex(state: StreamItem[], identity: string): number {
+  if (state === hydrationState) return hydrationIdentityIndex(state, identity);
   return state.findIndex((entry) => streamTimelineItemIdentity(entry) === identity);
 }
 
@@ -1426,9 +1517,7 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
       return state;
     }
 
-    const next = [...state];
-    next[existingIndex] = merged;
-    return next;
+    return withItemAt(state, existingIndex, merged);
   }
 
   const item: ToolCallItem = {
@@ -1446,17 +1535,15 @@ function appendAgentToolCall(input: AppendAgentToolCallInput): StreamItem[] {
     },
   };
 
-  return [...state, item];
+  return withItemAppended(state, item);
 }
 
 function appendNotification(state: StreamItem[], entry: NotificationItem): StreamItem[] {
   const index = state.findIndex((existing) => existing.id === entry.id);
   if (index >= 0) {
-    const next = [...state];
-    next[index] = entry;
-    return next;
+    return withItemAt(state, index, entry);
   }
-  return [...state, entry];
+  return withItemAppended(state, entry);
 }
 
 function appendPluginTimelineItem(
@@ -1479,12 +1566,10 @@ function appendPluginTimelineItem(
     ...(timelineCursor ? { timelineCursor } : {}),
   };
   const existingIndex = findExistingTimelineIdentityIndex(state, identity);
-  if (existingIndex < 0) return [...state, nextItem];
+  if (existingIndex < 0) return withItemAppended(state, nextItem);
   const existing = state[existingIndex];
   if (!existing || existing.kind !== "plugin") return state;
-  const next = [...state];
-  next[existingIndex] = { ...nextItem, id: existing.id };
-  return next;
+  return withItemAt(state, existingIndex, { ...nextItem, id: existing.id });
 }
 
 function appendTodoList(
@@ -1511,14 +1596,12 @@ function appendTodoList(
 
   if (activities.length === 0) {
     if (!previous || previous.kind !== "todo_list") return state;
-    const next = [...state];
-    next[previousIndex] = {
+    return withItemAt(state, previousIndex, {
       ...previous,
       ...(timelineCursor ? { timelineCursor } : {}),
       items: normalizedItems,
       timestamp,
-    };
-    return next;
+    });
   }
 
   const lastItem = state[state.length - 1];
@@ -1530,18 +1613,16 @@ function appendTodoList(
     lastItem.activity.type === "created" &&
     normalizedItems.every((item) => taskStatus(item) === "pending")
   ) {
-    const next = [...state];
-    next[next.length - 1] = {
+    return withItemAt(state, state.length - 1, {
       ...lastItem,
       ...(timelineCursor ? { timelineCursor } : {}),
       items: normalizedItems,
       activity: { type: "created", count: normalizedItems.length },
       timestamp,
-    };
-    return next;
+    });
   }
 
-  const next = [...state];
+  const next = state === hydrationState ? state : [...state];
   for (const activity of activities) {
     const idSeed = `${provider}:${JSON.stringify(activity)}:${JSON.stringify(normalizedItems)}`;
     next.push({
@@ -1684,7 +1765,7 @@ function reduceTimelineCompaction(
         trigger: item.trigger ?? existing.trigger,
         preTokens: item.preTokens ?? existing.preTokens,
       };
-      return [...state.slice(0, loadingIdx), updated, ...state.slice(loadingIdx + 1)];
+      return withItemAt(state, loadingIdx, updated);
     }
     if (loadingIdx >= 0) {
       return state;
@@ -1699,7 +1780,7 @@ function reduceTimelineCompaction(
     trigger: item.trigger,
     preTokens: item.preTokens,
   };
-  return [...state, compaction];
+  return withItemAppended(state, compaction);
 }
 
 function reduceTimelineEvent(
@@ -1851,11 +1932,7 @@ function applyTimelineTurnId(
   const index = items.length - 1;
   const last = items[index];
   if (!last || last.turnId === event.turnId) return items;
-  return [
-    ...items.slice(0, index),
-    { ...last, turnId: event.turnId } as StreamItem,
-    ...items.slice(index + 1),
-  ];
+  return withItemAt(items, index, { ...last, turnId: event.turnId } as StreamItem);
 }
 
 function reconcileCanonicalUserTurnMembership(
@@ -1879,7 +1956,7 @@ function reconcileCanonicalUserTurnMembership(
         const { turnId: _, ...withoutTurnId } = matched;
         return withoutTurnId;
       })();
-  return [...items.slice(0, index), next, ...items.slice(index + 1)];
+  return withItemAt(items, index, next);
 }
 
 /**
@@ -1893,11 +1970,29 @@ export function hydrateStreamState(
   }>,
   options?: Pick<StreamUpdateOptions, "source" | "reservedItemIds" | "openReplyIds">,
 ): StreamItem[] {
-  const hydrated = events.reduce<StreamItem[]>((state, { event, timestamp, timelineCursor }) => {
-    return reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
-  }, []);
-
-  return finalizeActiveThoughts(hydrated);
+  const outerState = hydrationState;
+  const outerLoadingFrom = hydrationLoadingFrom;
+  const outerIdentities = hydrationIdentities;
+  let state: StreamItem[] = [];
+  hydrationState = state;
+  hydrationLoadingFrom = Number.POSITIVE_INFINITY;
+  hydrationIdentities = null;
+  try {
+    for (const { event, timestamp, timelineCursor } of events) {
+      state = reduceStreamUpdate(state, event, timestamp, { ...options, timelineCursor });
+      if (state !== hydrationState) {
+        // A path that copied: the copy is just as private, so build on it from here.
+        hydrationState = state;
+        hydrationLoadingFrom = 0;
+        hydrationIdentities = null;
+      }
+    }
+    return finalizeActiveThoughts(state);
+  } finally {
+    hydrationState = outerState;
+    hydrationLoadingFrom = outerLoadingFrom;
+    hydrationIdentities = outerIdentities;
+  }
 }
 
 /**

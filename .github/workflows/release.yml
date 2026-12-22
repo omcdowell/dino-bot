@@ -6,7 +6,18 @@
 # JavaScript library on DinoBot's own Node (lib/sigstore-verify.mjs; R3b): no cosign download on
 # users' computers. --verify=cosign checks the same bundle with cosign, for one more release.
 #
-# Trigger: push a tag v<semver> (e.g. v0.1.0) on a reviewed commit of main.
+# Trigger: push a CANDIDATE tag v<semver>-rc.<n> (e.g. v0.1.28-rc.1) on a reviewed commit of main.
+# Draft first (RO1, 14 Dec: v0.1.26 and v0.1.27 left a public version tag with no Release when CI
+# failed after the tag push): this workflow builds, signs and verifies everything, then makes a
+# DRAFT Release for the version (v0.1.28), targeting the tagged commit. A draft is not public, has
+# no git tag yet and is not releases/latest. The release script (release-next.sh) checks the
+# draft's assets and only then publishes it; publishing creates the version tag at that commit.
+# So the version tag never exists without its Release. A failed run leaves only the candidate tag
+# (never installed by anyone: clients read releases/latest); the next try is rc.<n+1>.
+# The signing identity stays `release.yml@refs/tags/v[0-9]...` (lib/signing.json tagPattern is a
+# prefix: test/signing.test.mjs accepts @refs/tags/v1.2.3-rc.1), so clients already installed
+# verify these releases unchanged.
+# Nothing triggers on the version tag itself (publishing the draft creates it).
 # Secrets: none for signing. Every source is a folder of the tagged commit.
 #          DINOBOT_PRIVATE_GUARD (optional): build/private-guard.sh's patterns.
 #
@@ -18,11 +29,12 @@ name: release
 
 on:
   push:
-    tags: ["v[0-9]*"]
+    tags: ["v[0-9]*-rc.*"]
 
 permissions: {} # every job asks for exactly what it needs
 
 # Credit guard (28 Oct): a second push of the same tag cancels the first run instead of queueing.
+# (Each candidate tag is its own group; release-next.sh pushes one candidate at a time.)
 concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: true
@@ -33,6 +45,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+    outputs:
+      version: ${{ steps.tag.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,13 +56,18 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: ${{ steps.v.outputs.node }}
-      - name: tag is a release version (v<major>.<minor>.<patch>[-x])
+      - name: tag is a release candidate (v<major>.<minor>.<patch>[-x]-rc.<n>) of lib/product.json's version
+        id: tag
         run: |
-          case "$GITHUB_REF_NAME" in v[0-9]*.[0-9]*.[0-9]*) ;; *) echo "tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>[-x]"; exit 1 ;; esac
+          case "$GITHUB_REF_NAME" in v[0-9]*.[0-9]*.[0-9]*-rc.[0-9]*) ;; *) echo "tag $GITHUB_REF_NAME is not v<major>.<minor>.<patch>[-x]-rc.<n>"; exit 1 ;; esac
+          version=${GITHUB_REF_NAME%-rc.*}
           want="v$(jq -r .version lib/product.json)" # the version the install reports (MANIFEST.json, doctor)
-          [ "$GITHUB_REF_NAME" = "$want" ] || { echo "tag $GITHUB_REF_NAME, but lib/product.json says $want"; exit 1; }
-      - name: tag has release notes (release-notes/<tag>.md; the GitHub release body)
-        run: build/release-notes.sh "$GITHUB_REF_NAME"
+          [ "$version" = "$want" ] || { echo "candidate $GITHUB_REF_NAME is for $version, but lib/product.json says $want"; exit 1; }
+          echo "version=$version" >>"$GITHUB_OUTPUT"
+      - name: version has release notes (release-notes/<version>.md; the GitHub release body)
+        env:
+          VERSION: ${{ steps.tag.outputs.version }}
+        run: build/release-notes.sh "$VERSION"
       # The whole root suite, the same entry point as on a laptop (package.json: node --test
       # test/*.test.mjs, ~25 s, no npm install). It was a hand-picked 13 of the files.
       # (Step name: build/preflight-release.sh runs this step by name.)
@@ -249,7 +268,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: [build-linux, build-macos, desktop, cosign-assets]
+    needs: [test, build-linux, build-macos, desktop, cosign-assets]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     # An approval gate (environment: release, required reviewer) needs a public repo or GitHub Pro;
@@ -383,20 +402,31 @@ jobs:
             release/dinobot-*.tar.zst
             release/DinoBot-*.AppImage
             release/DinoBot-*.dmg
-      - name: publish the GitHub Release
+      - name: the DRAFT GitHub Release (published by release-next.sh once every asset is there)
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.test.outputs.version }}
         run: |
           # Body: the tag's short notes (release-notes/<tag>.md) and a link to the full CHANGELOG.md
           # (the test job already failed if the notes are missing), then how it was built and signed. Not marked pre-release, so releases/latest
-          # (install.sh, dinobot update) finds it.
+          # (install.sh, dinobot update) finds it once published.
           {
             build/release-notes.sh "$TAG"
             printf '\n---\n\n'
             echo "Built from this repo at $GITHUB_SHA (paseo/, plugins/bots/, optchat/; pins in build/sources.json) by run $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID. Every file has a keyless Sigstore signature (.sigstore.json); install.sh and \`dinobot update\` check it."
           } >"$RUNNER_TEMP/notes.md"
-          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
+          # The version tag must not exist yet: it is created when the draft is published.
+          if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" --silent 2>/dev/null; then
+            echo "tag $TAG already exists: that version is out (or half out); release a new version"; exit 1
+          fi
+          # An earlier candidate's draft of this version (never public): replaced by this one.
+          for id in $(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id"); do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" --silent; echo "removed the earlier draft $id of $TAG"
+          done
+          # Draft: no tag, not public, not releases/latest. Publishing it (release-next.sh:
+          # gh release edit $TAG --draft=false --latest) creates tag $TAG at $GITHUB_SHA.
+          gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --draft --target "$GITHUB_SHA" \
             --title "DinoBot $TAG" \
             --notes-file "$RUNNER_TEMP/notes.md" \
             release/*
+          echo "draft Release $TAG: $(ls release | wc -l) assets, target $GITHUB_SHA (candidate $GITHUB_REF_NAME)"

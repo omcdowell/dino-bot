@@ -82,13 +82,13 @@ test("compactor runner (FF1): per bot in config.json, automatic by default; ccBo
     mkdirSync(join(h.root, ".cc", "beta"), { recursive: true });
     writeFileSync(join(h.root, ".cc", "beta", "engine.json"), "{}");
     assert.deepEqual(await h.files.compactor("beta"), { ...sonnet, isDefault: false, runner: "auto", effectiveRunner: "in-session", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
-    // The host default applies to automatic bots.
+    // The host default applies to automatic bots, but not to a Claude model (CR1: pi is not used for them).
     writeFileSync(join(h.root, ".settings.json"), JSON.stringify({ compactorRunner: "pi" }));
-    assert.equal((await h.files.compactor("beta")).effectiveRunner, "pi");
+    assert.equal((await h.files.compactor("beta")).effectiveRunner, "in-session");
     assert.equal((await h.files.compactor("beta")).hostRunner, "pi");
     writeFileSync(join(h.root, ".settings.json"), "{}");
     // Set: pi is written next to compactor; auto removes it; leaving it out keeps it.
-    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "pi", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
+    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "in-session", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
     await h.files.setCompactor("beta", sonnet);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
@@ -114,8 +114,8 @@ test("compactor <-> Paseo model id", () => {
   assert.equal(compactorLabel({ provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" }), "anthropic/claude-sonnet-5-5 · medium");
 });
 
-test("sign-in compactor (owner, 15 Nov): Claude Sonnet 5.5 medium, ChatGPT GPT-6.1 Sol low, else none", () => {
-  assert.deepEqual(CLAUDE_COMPACTOR, { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" });
+test("sign-in compactor (owner, 15 Nov): Claude Sonnet 5.6 medium, ChatGPT GPT-6.1 Sol low, else none", () => {
+  assert.deepEqual(CLAUDE_COMPACTOR, { provider: "anthropic", model: "claude-sonnet-5-6", thinking: "medium" });
   assert.deepEqual(CHATGPT_COMPACTOR, { provider: "openai-codex", model: "gpt-6.1-sol", thinking: "low" });
   assert.deepEqual(signInCompactor({ chatProvider: "optchat-cc/opus", piSignIns: [] }), CLAUDE_COMPACTOR);
   assert.deepEqual(signInCompactor({ chatProvider: "optchat-cc", piSignIns: ["openai-codex"] }), CLAUDE_COMPACTOR);
@@ -140,7 +140,7 @@ test("create before setup chose models: config.json from the sign-in (or none); 
     assert.deepEqual(gpt.compactor, CHATGPT_COMPACTOR);
     assert.equal(gpt.setup, true, "a later Choose models moves it");
     assert.deepEqual(await h.files.compactor("nobody"), { ...CHATGPT_COMPACTOR, isDefault: true, ...PI_BOT, effectiveRunner: "pi" }, "a non-Claude compactor runs on pi (FF1)");
-    // A Claude Code bot: Sonnet 5.5 medium, and it has its AGENTS.md like any bot.
+    // A Claude Code bot: Sonnet 5.6 medium, and it has its AGENTS.md like any bot.
     await h.files.create({ name: "Cody", agentsMd: "", chat: { provider: "optchat-cc/opus" } });
     assert.deepEqual(JSON.parse(readFileSync(join(h.profile("cody"), "config.json"), "utf8")).compactor, CLAUDE_COMPACTOR);
     assert.match(readFileSync(join(h.profile("cody"), "AGENTS.md"), "utf8"), /^# Cody\n/);
@@ -158,9 +158,11 @@ test("runner preview and note (Edit sheet, FF1): same rules as the host", () => 
   const sonnet = { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" as const };
   assert.equal(runnerPreview("auto", sol, null), "pi");
   assert.equal(runnerPreview("auto", sonnet, null), "in-session");
-  assert.equal(runnerPreview("auto", sonnet, "pi"), "pi");
+  assert.equal(runnerPreview("auto", sonnet, "pi"), "in-session", "CR1: pi is not used for Claude models");
   assert.equal(runnerPreview("in-session", sol, "pi"), "in-session");
-  assert.equal(runnerPreview("pi", sonnet, null), "pi");
+  assert.equal(runnerPreview("pi", sonnet, null), "in-session");
+  assert.equal(runnerPreview("pi", sol, null), "pi");
+  assert.match(runnerNote("pi", sonnet, "in-session", CC_SUMMARIES), /pi is not used for Claude models/);
   assert.match(runnerNote("auto", sol, "pi", CC_SUMMARIES), /pi/);
   assert.match(runnerNote("in-session", sol, "in-session", CC_SUMMARIES), /Claude Code can only run Claude models.*Haiku/);
   assert.match(runnerNote("auto", sonnet, "in-session", CC_SUMMARIES), /Claude Code/);

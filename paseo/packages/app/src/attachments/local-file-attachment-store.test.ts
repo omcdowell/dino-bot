@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { createLocalFileAttachmentStore } from "./local-file-attachment-store";
-import { createTestAttachmentFileSystem } from "./test-attachment-file-system";
+import { createTestAttachmentFileSystem } from "@/test/attachment-file-system";
 
 function createStore() {
   const fileSystem = createTestAttachmentFileSystem();

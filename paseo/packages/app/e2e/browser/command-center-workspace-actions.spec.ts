@@ -2,7 +2,7 @@ import { test } from "../support/fixtures";
 import { gotoAppShell } from "../support/helpers/app";
 import { openCommandCenter } from "../support/helpers/command-center";
 import {
-  createTerminalFromCommandCenter,
+  openFilesFromCommandCenter,
   expectDefaultWorkspaceActions,
   expectWorkspaceActionsAvailableThroughSearch,
   makeWorkspacePrimaryGitActionCommit,
@@ -27,7 +27,7 @@ test("workspace actions use the Git policy and dispatch through the active works
     const panel = await openCommandCenter(page);
     await expectDefaultWorkspaceActions(panel);
     await expectWorkspaceActionsAvailableThroughSearch(panel);
-    await createTerminalFromCommandCenter(page, panel);
+    await openFilesFromCommandCenter(page, panel);
   } finally {
     await seeded.cleanup();
   }

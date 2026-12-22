@@ -1,36 +1,17 @@
 import type {
   StreamingTranscriptionCommittedEvent,
   StreamingTranscriptionEvent,
-  TranscriptionResult,
 } from "../../speech-provider.js";
 import type { LocalSpeechWorkerBytes } from "./worker-bytes.js";
 
 export interface LocalSpeechWorkerConfig {
   modelsDir: string;
-  voiceSttModel: string;
   dictationSttModel: string;
-  voiceTtsModel: string;
-  voiceTtsSpeakerId?: number;
-  voiceTtsSpeed?: number;
 }
 
-export type LocalSpeechSessionKind = "voiceStt" | "dictationStt" | "vad";
+export type LocalSpeechSessionKind = "dictationStt";
 
 export type LocalSpeechWorkerRequest =
-  | {
-      type: "tts.synthesize";
-      requestId: string;
-      config: LocalSpeechWorkerConfig;
-      text: string;
-    }
-  | {
-      type: "stt.transcribe";
-      requestId: string;
-      config: LocalSpeechWorkerConfig;
-      model: "voice" | "dictation";
-      audio: LocalSpeechWorkerBytes;
-      format: string;
-    }
   | {
       type: "session.create";
       requestId: string;
@@ -51,16 +32,6 @@ export type LocalSpeechWorkerRequest =
     }
   | {
       type: "session.clear";
-      requestId: string;
-      sessionId: string;
-    }
-  | {
-      type: "session.flush";
-      requestId: string;
-      sessionId: string;
-    }
-  | {
-      type: "session.reset";
       requestId: string;
       sessionId: string;
     }
@@ -96,14 +67,6 @@ export type LocalSpeechWorkerEvent =
       payload: StreamingTranscriptionEvent;
     }
   | {
-      type: "session.speech_started";
-      sessionId: string;
-    }
-  | {
-      type: "session.speech_stopped";
-      sessionId: string;
-    }
-  | {
       type: "session.error";
       sessionId: string;
       error: string;
@@ -116,10 +79,3 @@ export interface LocalSpeechCreateSessionResult {
   /** The session cuts its own segments (local dictation blocks). */
   managesSegments?: boolean;
 }
-
-export interface LocalSpeechTtsResult {
-  audio: LocalSpeechWorkerBytes;
-  format: string;
-}
-
-export type LocalSpeechTranscriptionResult = TranscriptionResult;

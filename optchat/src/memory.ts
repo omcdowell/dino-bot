@@ -17,7 +17,7 @@ import {
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { EventEmitter } from 'node:events';
-import { classify, failureOf, permanentReason } from './provider-error.ts';
+import { classify, failureOf, modelMissing, OUT_OF_CREDITS, permanentReason } from './provider-error.ts';
 import { isUser } from './user.ts';
 
 export const NODE = 512;
@@ -27,6 +27,8 @@ export const CAP = 30_000;
 /** The longest Retry-After the compactor honours, and its back-off when a busy provider gives none. */
 const MAX_RETRY_AFTER = 60 * 60_000;
 const MAX_BACKOFF = 15 * 60_000;
+/** Out of credits or without a model, the first look at whether that was put right comes after this many usual first waits (60 s). */
+const SETUP_WAITS = 6;
 /** Tries a node the provider refuses gets before it is built from a fallback line instead. */
 const PERMANENT_TRIES = 3;
 /** A turn waits through this many failed attempts at a line in its view, then shows the line unsummarized. */
@@ -54,6 +56,8 @@ export interface Escalation {
 export const COMPACTOR_ERRORS = 'compactor-errors.jsonl';
 /** How many messages ahead of the first unsummarized one may be summarized at once. */
 const PIPELINE = 8;
+/** The most messages taken up at once while the setup is at fault (`setup`), when those needing no model go ahead. */
+const SETUP_PIPELINE = 64;
 export type Kind = 'user' | 'talk' | 'tool' | 'echo' | 'note';
 export interface Origin {
   source: 'claude' | 'claude-memory' | 'codex' | 'chatgpt' | 'pi' | 'cursor' | 'gemini';
@@ -363,6 +367,13 @@ export class Memory {
   private holdUntil = 0;
   /** Busy answers since the last success; while there are any, one compaction runs at a time. */
   private backoffs = 0;
+  /**
+   * What is wrong with the setup, so that every node would fail: the account is out of credits, or the summary model is
+   * not there. Since the first such answer, until a compaction succeeds after a hold.
+   */
+  private setup?: 'credits' | 'no-model';
+  /** What was last said about it. */
+  private setupSaid?: string;
   private scheduled = false;
   private stopped = false;
   lastError?: string;
@@ -553,23 +564,43 @@ export class Memory {
   }
   /**
    * Leaves to summarize now, in order: the first PIPELINE messages not summarized yet (UniiChat §4: a message's node
-   * starts once fewer than 8 lines before it are unbuilt). Each one's context stops at the first unbuilt line.
+   * starts once fewer than 8 lines before it are unbuilt). Each one's context stops at the first unbuilt line. While
+   * the setup is at fault, messages further on that need no model are due too, so turns show them.
    */
   private leavesDue() {
     const due: Part[] = [];
     let low = this.low[0] ?? 0;
     while (this.node({ l: 0, i: low })) low++;
     this.low[0] = low;
-    for (let i = low; i < this.root.length && due.length < PIPELINE; i++) if (!this.node({ l: 0, i })) due.push({ l: 0, i });
+    for (let i = low; i < this.root.length && due.length < (this.setup ? SETUP_PIPELINE : PIPELINE); i++) {
+      const leaf = { l: 0, i };
+      if (!this.node(leaf) && (due.length < PIPELINE || !this.needsModel(leaf))) due.push(leaf);
+    }
     return due;
+  }
+  /** What a node is made from: its message with its tag, or its halves' lines. */
+  private source(part: Part) {
+    return part.l === 0
+      ? `${tag(this.root[part.i])}: ${this.root[part.i].text}`
+      : [0, 1].map(offset => this.text({ l: part.l - 1, i: 2 * part.i + offset })).join('\n');
+  }
+  /** Whether building the node calls the model: not when its source is a line already, or its fallback line is due. */
+  private needsModel(part: Part) {
+    return !this.fallbacks.has(key(part)) && (part.l === 0 ? this.root[part.i].size : bytes(this.source(part))) > NODE;
   }
   private pump() {
     if (this.stopped) return;
     // While the provider says it is busy, nothing starts; then one call goes first to see whether it has recovered.
-    if (Date.now() < this.holdUntil) return this.wake();
+    // A fault of the setup can last for days: lines that need no model are still built.
+    const held = Date.now() < this.holdUntil;
+    if (held && !this.setup) return this.wake();
     const jobs = this.backoffs ? 1 : this.jobs;
     for (const part of [...this.leavesDue(), ...this.mergeQueue.values()]) {
-      if (this.busy.size >= jobs) break;
+      const free = this.setup && !this.needsModel(part);
+      if (!free && (held || this.busy.size >= jobs)) {
+        if (this.setup) continue;
+        break;
+      }
       const id = key(part);
       if (this.node(part) || this.busy.has(id) || this.held(part) || (this.retryAt.get(id) ?? 0) > Date.now()) continue;
       const promise = this.build(part, this.fallbacks.get(id))
@@ -589,8 +620,10 @@ export class Memory {
   /**
    * Records a failed compaction in the profile's error log and schedules its retry. A busy provider (429, 503, 529)
    * holds the whole compactor for its Retry-After (at most an hour), or without one for 10 s, 20 s, 40 s… up to
-   * 15 minutes. A transient failure retries that node after 10 s, 20 s, 40 s… up to 15 minutes. A node the provider
-   * refuses (see `classify`) is tried twice more, 10 s and 20 s apart, then built from a fallback line without the model.
+   * 15 minutes. An account out of credits and a summary model that is not there hold it too, for 1, 2, 4, 8, then
+   * 15 minutes, never longer: no message is at fault, so none gets a fallback line for it. A transient failure
+   * retries that node after 10 s, 20 s, 40 s… up to 15 minutes. A node the provider refuses (see `classify`) is tried
+   * twice more, 10 s and 20 s apart, then built from a fallback line without the model.
    */
   private failed(part: Part, error: unknown) {
     const id = key(part),
@@ -600,25 +633,39 @@ export class Memory {
       count = this.failures.get(id) ?? { all: 0, transient: 0, permanent: 0 },
       now = Date.now();
     count.all++;
-    if (kind !== 'busy') count[kind]++;
+    if (kind === 'transient' || kind === 'permanent') count[kind]++;
     this.failures.set(id, count);
-    this.lastError = error instanceof Error ? error.message : String(error);
-    if (!this.reported.has(id)) {
+    const message = error instanceof Error ? error.message : String(error);
+    const setup = kind === 'credits' || kind === 'no-model' ? kind : undefined;
+    this.lastError =
+      kind === 'credits'
+        ? `${OUT_OF_CREDITS} Summaries carry on by themselves within 15 minutes after credits are added; nothing is lost meanwhile.`
+        : kind === 'no-model'
+          ? `${modelMissing(error)} Choose another summary model (in the app: the bot, then Edit; in pi: /optchat model). Summaries carry on by themselves within 15 minutes after that; nothing is lost meanwhile.`
+          : message;
+    if (setup) {
+      // Not the node's fault: said once, not for every message, and again when it is another fault or another model.
+      if (this.setupSaid !== this.lastError) this.warn(`Compactor: ${this.lastError}`);
+      this.setupSaid = this.lastError;
+      this.setup = setup;
+    } else if (!this.reported.has(id)) {
       this.reported.add(id);
       this.warn(`Compactor ${node}: ${this.lastError}`);
     }
-    const busy = kind === 'busy',
+    const busy = kind === 'busy' || !!setup,
       fallback = kind === 'permanent' && count.permanent >= PERMANENT_TRIES;
     if (busy) {
       // Calls that were already running when the hold began fail too; they do not lengthen it again.
       if (now >= this.holdUntil) this.backoffs++;
-      const wait =
-        retryAfterMs !== undefined
+      const wait = setup
+        ? // Not the Retry-After: it can be days (Copilot), and credits can be added at any time.
+          Math.min(this.retryMs * SETUP_WAITS * 2 ** (this.backoffs - 1), MAX_BACKOFF)
+        : retryAfterMs !== undefined
           ? Math.min(retryAfterMs, MAX_RETRY_AFTER)
           : Math.min(this.retryMs * 2 ** (this.backoffs - 1), MAX_BACKOFF);
       this.holdUntil = Math.max(this.holdUntil, now + wait);
     }
-    const tries = busy ? 0 : count[kind];
+    const tries = kind === 'transient' || kind === 'permanent' ? count[kind] : 0;
     const retryAt = busy ? this.holdUntil : now + Math.min(this.retryMs * 2 ** (tries - 1), MAX_BACKOFF);
     if (fallback) {
       this.fallbacks.set(id, permanentReason(error));
@@ -630,7 +677,7 @@ export class Memory {
         appendJson(this.errorLog, {
           time: new Date(now).toISOString(),
           node,
-          error: this.lastError,
+          error: message,
           ...(status !== undefined ? { status } : {}),
           ...(retryAfterMs !== undefined ? { retryAfter: Math.round(retryAfterMs / 1000) } : {}),
           ...(fallback ? { fallback: true } : { retryAt: new Date(retryAt).toISOString() }),
@@ -772,10 +819,8 @@ export class Memory {
     );
   }
   private async build(part: Part, fallback?: string) {
-    const source =
-      part.l === 0
-        ? `${tag(this.root[part.i])}: ${this.root[part.i].text}`
-        : [0, 1].map(offset => this.text({ l: part.l - 1, i: 2 * part.i + offset })).join('\n');
+    const source = this.source(part),
+      modelled = fallback === undefined && bytes(source) > NODE;
     const context = this.compactionView(part);
     const mergeSource = part.l > 0 ? [0, 1].map(offset => flat(this.text({ l: part.l - 1, i: 2 * part.i + offset }))).join('\n') : source;
     const text =
@@ -812,17 +857,26 @@ export class Memory {
       this.compaction.resize(part, node.size - UNBUILT_BYTES);
     }
     if (fallback !== undefined) this.escalateDue();
-    if (fallback === undefined) this.backoffs = 0;
+    // Only a call that was answered shows that the provider serves again, and a setup put right only one made after the hold:
+    // a cheaper one that was already running can still have been paid.
+    if (modelled && !(this.setup && Date.now() < this.holdUntil)) {
+      this.backoffs = 0;
+      if (this.setup) this.lastError = undefined;
+      this.setup = this.setupSaid = undefined;
+    }
     if (!this.retryAt.size) this.lastError = undefined;
     this.fit();
   }
   /**
    * Whether a turn may start: every line in the view is built, or has failed more than `TURN_WAITS_FOR` times and is
    * left for its retry. Such a line is shown as the unbuilt placeholder, whose size the view already counts, so one
-   * node the provider keeps refusing (or a long outage) never holds the bot's turns.
+   * node the provider keeps refusing (or a long outage) never holds the bot's turns. While the setup is at
+   * fault, no line that needs the model is waited for: only one is tried at a time, so the others would not fail twice.
    */
   get usable() {
-    return this.view.every(p => this.node(p) || (this.failures.get(key(p))?.all ?? 0) > TURN_WAITS_FOR);
+    return this.view.every(
+      p => this.node(p) || (this.failures.get(key(p))?.all ?? 0) > TURN_WAITS_FOR || (!!this.setup && this.needsModel(p)),
+    );
   }
   /**
    * Waits until a turn may start (`usable`). As in the recipe, the view may run over budget until pending merges land.

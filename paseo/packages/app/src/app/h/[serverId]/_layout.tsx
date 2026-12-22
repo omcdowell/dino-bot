@@ -7,6 +7,7 @@ import { ThemedStack } from "@/navigation/themed-stack";
 import { useHostRegistryStatus, useHosts } from "@/runtime/host-runtime";
 import { pluginScreenOptions, workspaceScreenOptions } from "@/navigation/mobile-home-stack";
 import { isInstalledPluginChatScreen, useMobileHome } from "@/plugins/mobile-home-runtime";
+import { pluginScreenStackId } from "@/plugins/routes";
 
 const HOST_STACK_SCREEN_OPTIONS = {
   headerShown: false,
@@ -14,6 +15,10 @@ const HOST_STACK_SCREEN_OPTIONS = {
 };
 
 const AGENT_SCREEN_OPTIONS = { gestureEnabled: false };
+
+function pluginScreenSingularId(_name: string, params: Record<string, unknown>) {
+  return pluginScreenStackId(params);
+}
 
 export default function HostRouteLayout() {
   return <KnownHostRoute />;
@@ -64,9 +69,13 @@ function KnownHostRoute() {
       <Stack.Screen name="index" />
       <Stack.Screen name="workspace/[workspaceId]/index" options={workspaceOptions} />
       <Stack.Screen name="agent/[agentId]" options={AGENT_SCREEN_OPTIONS} />
+      {/* Old sidebar-item URLs (bookmarks, notifications): redirect to the sidebar contribution. */}
+      <Stack.Screen name="plugin/[pluginId]/[surfaceId]" />
+      {/* One entry per screen: router.push of the open screen would stack a copy under it. */}
       <Stack.Screen
         name="plugin/[pluginId]/[contributionKind]/[contributionId]"
         options={pluginOptions}
+        dangerouslySingular={pluginScreenSingularId}
       />
     </ThemedStack>
   );

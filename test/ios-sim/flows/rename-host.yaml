@@ -1,0 +1,13 @@
+# Give the host a new name in the open rename modal of its settings page. Run with -e NAME=<name>.
+appId: ${APP_ID}
+---
+- tapOn:
+    id: host-page-rename-modal-input
+- eraseText: 200
+- inputText: ${NAME}
+- tapOn:
+    id: host-page-rename-modal-submit
+- extendedWaitUntil:
+    notVisible:
+      id: host-page-rename-modal
+    timeout: 10000

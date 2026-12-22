@@ -268,10 +268,8 @@ test("both die: the client reconnects as without a race", async () => {
   expect(client.getConnectionRaceStats()).toMatchObject({ dropped: 1 });
   first.dies(1006, "");
   expect(client.getConnectionState().status).toBe("disconnected");
-  // The normal 1 s first step after a plain close.
-  await vi.advanceTimersByTimeAsync(999);
-  expect(sockets).toHaveLength(2);
-  await vi.advanceTimersByTimeAsync(1);
+  // The first attempt after a plain close goes at once.
+  await vi.advanceTimersByTimeAsync(0);
   expect(sockets).toHaveLength(3);
   sockets[2]!.open();
   sockets[2]!.serverInfo();

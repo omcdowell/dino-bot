@@ -246,6 +246,7 @@ async function main() {
         botsHomeUrl: withBots ? botsHomeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         groupUrl: withBots ? groupUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
         homeUrl: withBots ? homeUrl({ scheme: a.scheme, serverId: daemon.serverId }) : null,
+        hostSettingsUrl: `${a.scheme}://settings/hosts/${encodeURIComponent(daemon.serverId)}/host`,
         chatUrl: (ref) => chatUrl({ scheme: a.scheme, serverId: daemon.serverId, workspaceId: ref.workspaceId, agentId: ref.agentId }),
       });
     } catch (e) {

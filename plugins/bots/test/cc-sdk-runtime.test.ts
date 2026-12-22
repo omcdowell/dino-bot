@@ -867,3 +867,42 @@ describe("idle-stop on the SDK runtime (J10)", () => {
     await rt.stop(bot);
   });
 });
+
+describe("close (the plugin stops)", () => {
+  it("ends the SDK sessions, leaves every TUI alone, and starts neither afterwards", async () => {
+    const { rt, sdk, opts, bot } = setup({ processes: async () => [] });
+    const calls: string[] = [];
+    const tui = {
+      ensure: async (b: string) => void calls.push(`ensure ${b}`),
+      interrupt: async (b: string) => void calls.push(`interrupt ${b}`),
+      delivery: () => ({}) as never,
+      retire: async (b: string) => !!calls.push(`retire ${b}`),
+      parkTab: async (b: string) => !!calls.push(`park ${b}`),
+    };
+    const both = new CcRuntimes(tui, rt, (_cwd, env) => (env.RUN === "tui" ? "tui" : "sdk"));
+    await both.ensure(bot, opts);
+    await both.ensure("term", { ...opts, env: { ...opts.env, RUN: "tui" } });
+    calls.length = 0;
+    await both.close();
+    assert.equal(sdk.last.closed, true);
+    await both.wake(bot);
+    await both.wake("term");
+    await both.ensure("new", opts);
+    assert.deepEqual(calls, [], "no TUI is closed, parked or started");
+    assert.equal(sdk.queries.length, 1, "no session is started");
+  });
+
+  it("only the processes there at its start are signalled: the next instance's look the same", async () => {
+    // Claude Code ignores everything; the next instance's (same parent, same settings file) shows up meanwhile.
+    const old = { pid: 900001, ppid: process.pid, args: "claude --settings /cc/settings.json" };
+    const tool = { pid: 900002, ppid: old.pid, args: "sleep 300" };
+    const next = { pid: 900003, ppid: process.pid, args: old.args };
+    const other = { pid: 900004, ppid: process.pid, args: "claude --settings /someone/else.json" };
+    let looks = 0;
+    const signals: string[] = [];
+    const { rt, opts, bot } = setup({ processes: async () => (looks++ ? [old, tool, next, other] : [old, tool, other]), kill: (pid, s) => void signals.push(`${s} ${pid}`) });
+    await rt.ensure(bot, opts);
+    await rt.close();
+    assert.deepEqual(signals, ["SIGTERM 900001", "SIGTERM 900002", "SIGKILL 900001", "SIGKILL 900002"]);
+  });
+});

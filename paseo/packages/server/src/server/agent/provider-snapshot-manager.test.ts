@@ -25,6 +25,7 @@ import {
   type ProviderSnapshot,
   resolveSnapshotCwd,
 } from "./provider-snapshot-manager.js";
+import { MOCK_PROVIDER_FACTORIES } from "./providers/mock-providers.js";
 
 const TEST_CAPABILITIES = {
   supportsStreaming: false,
@@ -1072,7 +1073,7 @@ describe("ProviderSnapshotManager public surface", () => {
   test("getProviderDiagnostic materializes the client and proceeds for an unmaterialized configured provider", async () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       extraClients: {},
     });
     try {
@@ -1236,7 +1237,7 @@ describe("ProviderSnapshotManager public surface", () => {
       vi.useFakeTimers();
       const manager = new ProviderSnapshotManager({
         logger: createTestLogger(),
-        isDev: true,
+        devProviders: MOCK_PROVIDER_FACTORIES,
         refreshTimeoutMs: TEST_REFRESH_TIMEOUT_MS,
       });
       try {
@@ -1494,7 +1495,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
   test("drops disabled built-in providers from clients while preserving providerDefinitions", () => {
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       providerOverrides: {
         mock: { enabled: true },
         pi: { enabled: false },
@@ -1677,7 +1678,7 @@ describe("ProviderSnapshotManager applyMutableProviderConfig", () => {
     };
     const manager = new ProviderSnapshotManager({
       logger: createTestLogger(),
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       providerOverrides: config,
     });
     try {

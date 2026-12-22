@@ -144,14 +144,18 @@ test("after a liveness teardown it retries every ~0.75 s, dropping attempts that
   first.silent = true;
   // Ping at 10 s, silent until 16 s; the re-probe goes at once and is silent until 22 s.
   await vi.advanceTimersByTimeAsync(22_100);
-  expect(client.getConnectionState().status).toBe("disconnected");
+  // Torn down, and the first new attempt is already under way.
+  expect(client.getConnectionState().status).toBe("connecting");
   const teardownAt = disconnectedAt();
   expect(Math.round(teardownAt)).toBeGreaterThanOrEqual(22_000);
 
-  // Nothing answers: each attempt is dropped 2.5 s after it started (no RTT sample yet), and the
-  // next one goes 0.75 s later, instead of 1 s, 2 s, 4 s ... with a 15 s connect timeout each.
+  // Nothing answers: the first attempt goes at once; each is dropped 2.5 s after it started (no
+  // RTT sample yet), and the next one goes 0.75 s later, instead of 1 s, 2 s, 4 s ... with a 15 s
+  // connect timeout each. (setTimeout(0) runs 1 ms later, as in Node.)
   await vi.advanceTimersByTimeAsync(20_000);
-  expect(attemptTimesAfter(sockets, teardownAt)).toEqual([750, 4000, 7250, 10500, 13750, 17000]);
+  expect(attemptTimesAfter(sockets, teardownAt)).toEqual([
+    1, 3251, 6501, 9751, 13001, 16251, 19501,
+  ]);
 });
 
 test("after the fast window it backs off as before", async () => {
@@ -212,9 +216,10 @@ test("probes about once a second and leaves the socket alone while nothing opens
   expect(client.getConnectionState().status).toBe("connected");
   expect(probe.mock.calls.length).toBeGreaterThanOrEqual(5);
   expect(probe.mock.calls.length).toBeLessThanOrEqual(7);
-  // The second heartbeat still tears it down as before.
+  // The second heartbeat still tears it down as before (and the first new attempt goes at once).
   await vi.advanceTimersByTimeAsync(200);
-  expect(client.getConnectionState().status).toBe("disconnected");
+  expect(client.getConnectionState().status).toBe("connecting");
+  expect(sockets).toHaveLength(2);
 });
 
 test("stops probing as soon as the old socket shows life", async () => {
@@ -303,4 +308,43 @@ test("a wrong password is still an auth failure that stops reconnecting", async 
   expect(client.authFailureReason).toBe("incorrect_password");
   expect(sockets).toHaveLength(1);
   expect(await connected).toBeInstanceOf(Error);
+});
+
+test("after a plain close the first attempt goes at once, then the backoff runs 1, 2, 4 s", async () => {
+  const { client, sockets } = setup({});
+  const first = await connectFirst(client, sockets);
+  const closedAt = performance.now();
+  first.daemonCloses(1006, "");
+  // Nothing answers: each attempt's socket closes without opening.
+  for (let i = 0; i < 4; i += 1) {
+    const count = sockets.length;
+    while (sockets.length === count) await vi.advanceTimersByTimeAsync(10);
+    sockets.at(-1)!.daemonCloses(1006, "");
+  }
+  const times = attemptTimesAfter(sockets, closedAt);
+  // setTimeout(0) runs 1 ms later; the backoff steps are within the 10 ms polling.
+  expect(times[0]).toBeLessThanOrEqual(10);
+  expect(times.slice(1).map((t, i) => Math.round((t - times[i]!) / 100) * 100)).toEqual([
+    1000, 2000, 4000,
+  ]);
+});
+
+test("a daemon that drops each socket straight after hello gets one immediate retry per 10 s", async () => {
+  const { client, sockets } = setup({});
+  await connectFirst(client, sockets);
+  const startedAt = performance.now();
+  // For 30 s, every socket connects and is dropped at once.
+  while (performance.now() - startedAt < 30_000) {
+    const socket = sockets.at(-1)!;
+    socket.daemonCloses(1006, "");
+    const count = sockets.length;
+    while (sockets.length === count) await vi.advanceTimersByTimeAsync(10);
+    sockets.at(-1)!.open();
+    sockets.at(-1)!.serverInfo();
+  }
+  const times = attemptTimesAfter(sockets, startedAt);
+  const immediate = times.filter((t, i) => t - (i === 0 ? 0 : times[i - 1]!) <= 20);
+  // Without the guard every attempt would go at once (hundreds of sockets).
+  expect(immediate.length).toBeLessThanOrEqual(4);
+  expect(sockets.length).toBeLessThan(40);
 });

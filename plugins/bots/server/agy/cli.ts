@@ -170,7 +170,7 @@ export interface AgyPrintResult {
   usage?: { input_tokens?: number; output_tokens?: number; thinking_tokens?: number; cache_read_tokens?: number; total_tokens?: number };
 }
 
-/** Longest prompt passed as an argument (Linux allows 128 KiB per argument); longer ones go on stdin (stream-json). */
+/** Longest prompt passed as an argument (Linux allows 128 KiB per argument); longer ones go on stdin (stream-json), as codex exec and pi take every prompt. */
 const ARGV_PROMPT_BYTES = 100_000;
 
 /**
@@ -184,9 +184,12 @@ export async function agyPrint(o: { prompt: string; model?: string; cwd: string;
   mkdirSync(o.cwd, { recursive: true, mode: 0o700 });
   const timeoutMs = o.timeoutMs ?? 10 * 60_000;
   const base = ["--disable-slash-commands", ...(o.model ? ["--model", o.model] : [])];
-  const long = Buffer.byteLength(o.prompt) > ARGV_PROMPT_BYTES;
-  const args = long ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", ...base] : ["-p", o.prompt, "--output-format", "json", ...base];
-  const input = long ? JSON.stringify({ event: "user", message: { content: o.prompt } }) + "\n" : undefined;
+  // A NUL byte (a tool's binary output in the memory, as Bitzer's run_command echo of an ELF file) cannot go in an
+  // argument at all (Node refuses it), and tells the model nothing: it is dropped, for argv and stdin alike.
+  const prompt = o.prompt.includes("\0") ? o.prompt.replaceAll("\0", "") : o.prompt;
+  const long = Buffer.byteLength(prompt) > ARGV_PROMPT_BYTES;
+  const args = long ? ["-p", "--input-format", "stream-json", "--output-format", "stream-json", ...base] : ["-p", prompt, "--output-format", "json", ...base];
+  const input = long ? JSON.stringify({ event: "user", message: { content: prompt } }) + "\n" : undefined;
   const r = await run(bin, args, { env: agyEnv(env), cwd: o.cwd, timeoutMs, signal: o.signal, ...(input !== undefined ? { input } : {}) });
   const result = long ? streamResult(r.stdout) : parseJson(r.stdout);
   if (!result) throw new AgyError(classify(r.stderr || r.stdout), (r.stderr || r.stdout).trim().slice(0, 500) || `agy exited with ${r.code}`);

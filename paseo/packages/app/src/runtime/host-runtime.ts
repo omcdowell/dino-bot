@@ -45,6 +45,10 @@ import {
   type ConnectionOffer,
   type DirectConnectionOffer,
 } from "@getpaseo/protocol/connection-offer";
+import {
+  createMemoryFeatureCache,
+  type CompactV2FeatureCache,
+} from "@getpaseo/protocol/compact-v2";
 import { raceDirectEndpoints } from "./direct-pairing";
 import { directEndpointProblem } from "@/utils/direct-endpoint-policy";
 import { HostConfirmations, type HostConfirmationRequest } from "./host-confirmation";
@@ -91,13 +95,15 @@ import { ReplicaCache } from "@/runtime/replica-cache";
 import { getDeviceCacheMaxBytes } from "@/runtime/replica-cache/budget";
 import { getPhoneBudget } from "@/runtime/replica-cache/phone-budget";
 import type { ReplicaRowStore } from "@/runtime/replica-cache/row-store";
+import { createDeviceUnloadJournal } from "@/runtime/replica-cache/unload-journal-factory";
+import type { UnloadJournal } from "@/runtime/replica-cache/unload-journal";
 import { getPhoneStore, isPhoneStoreEnabled, phoneStoreReady } from "@/runtime/phone-store";
 import {
   getHostSyncCursors,
   HostSyncCursors,
   registerHostSyncCursors,
-  startSyncCursorsForegroundPull,
 } from "@/runtime/sync-cursors";
+import { startSyncCursorsForegroundPull } from "@/runtime/sync-cursors/foreground-pull";
 import {
   applyCachedOlderTimelinePage,
   createTimelineReplica,
@@ -244,6 +250,11 @@ export interface HostRuntimeControllerDeps {
     host: HostProfile;
     connection: HostConnection;
   }) => () => void;
+  /**
+   * Mounted before the client connects (overhaul A8): DaemonClient keeps no message for a late
+   * listener, and the answer to the hello's resume cursors can land before connect() returns.
+   */
+  mountSyncReceiver?: (input: { client: DaemonClient; host: HostProfile }) => () => void;
   /** Reconnect timing (measurement only); none when absent. */
   createReconnectTiming?: (input: { serverId: () => string }) => HostReconnectTiming;
 }
@@ -612,6 +623,35 @@ function appCapabilities(): DaemonClientConfig["capabilities"] {
   return isPhoneStoreEnabled() ? { sync_cursors: true } : {};
 }
 
+/**
+ * Whose per-host state a probed client uses. A host added by its address (or one still under a
+ * placeholder id) is probed before anyone knows its server id, and the probe client stays the
+ * host's client for the rest of the run. So the id is read on each use, not once at the start:
+ * until the daemon names it there are no cursors to resume, and the feature map it sent is held
+ * here; from then on both are that host's own.
+ */
+function createProbedHostIdentity(probedServerId: string) {
+  let serverId = probedServerId && !isPlaceholderServerId(probedServerId) ? probedServerId : null;
+  const unnamedFeatures = createMemoryFeatureCache();
+  const features = () =>
+    serverId === null ? unnamedFeatures : getFeatureCacheRegistry().cacheFor(serverId);
+  return {
+    resumeCursors: () =>
+      serverId === null ? null : (getHostSyncCursors(serverId)?.resumeCursors() ?? null),
+    featureCache: {
+      get: () => features().get(),
+      set: (entry) => features().set(entry),
+    } satisfies CompactV2FeatureCache,
+    /** The daemon answered: `actualServerId` is the host behind this client. */
+    learn(actualServerId: string): void {
+      if (serverId !== null) return;
+      serverId = actualServerId;
+      const received = unnamedFeatures.get();
+      if (received) features().set(received);
+    },
+  };
+}
+
 function createDefaultDeps(): HostRuntimeControllerDeps {
   return {
     createClient: ({ host, connection, clientId, runtimeGeneration }) => {
@@ -690,33 +730,33 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
       });
     },
     createReconnectTiming: createHostReconnectTiming,
-    connectToDaemon: ({ host, connection, timeoutMs, pairingTicket }) =>
-      connectToDaemon(connection, {
+    connectToDaemon: async ({ host, connection, timeoutMs, pairingTicket }) => {
+      const identity = createProbedHostIdentity(host.serverId);
+      const connected = await connectToDaemon(connection, {
         ...(host.serverId ? { serverId: host.serverId } : {}),
         ...(host.password ? { password: host.password } : {}),
         ...(pairingTicket ? { pairingTicket } : {}),
         sessionTokens: sessionTokensFor(host, connection),
-        featureCache: getFeatureCacheRegistry().cacheFor(host.serverId),
+        featureCache: identity.featureCache,
         localCredential: () => readDesktopManagedLocalCredential(connection),
         ...(timeoutMs !== undefined ? { timeoutMs } : {}),
         capabilities: appCapabilities(),
         // The probe client becomes the host's client: its hello (and every reconnect) carries rs.
-        resumeCursors: () => getHostSyncCursors(host.serverId)?.resumeCursors() ?? null,
+        resumeCursors: identity.resumeCursors,
         trace: nativePerformanceTrace,
-      }),
+      });
+      identity.learn(connected.serverId);
+      return connected;
+    },
     getClientId: () => getOrCreateClientId(),
-    mountClientHandlers: ({ client, host }) => {
-      const unmountServerData = mountServerDataPushRouter({
+    mountSyncReceiver: ({ client, host }) =>
+      getHostSyncCursors(host.serverId)?.attach(client) ?? (() => {}),
+    mountClientHandlers: ({ client, host }) =>
+      mountServerDataPushRouter({
         client,
         queryClient,
         serverId: host.serverId,
-      });
-      const detachSync = getHostSyncCursors(host.serverId)?.attach(client);
-      return () => {
-        detachSync?.();
-        unmountServerData();
-      };
-    },
+      }),
   };
 }
 
@@ -1497,11 +1537,21 @@ export class HostRuntimeController {
         void this.runProbeCycleNow();
       }
     };
+    // The sync receiver listens before the hello goes out; the other handlers mount once connected.
+    const unmountSync = this.deps.mountSyncReceiver?.({ client, host: this.host }) ?? null;
+    this.unsubscribeClientHandlers = unmountSync;
     try {
       if (!existingClient) await client.connect();
       if (!this.isCurrentSwitchRequest(requestVersion) || this.activeClient !== client) return;
-      this.unsubscribeClientHandlers =
+      const unmountHandlers =
         this.deps.mountClientHandlers?.({ client, host: this.host, connection }) ?? null;
+      this.unsubscribeClientHandlers =
+        unmountSync || unmountHandlers
+          ? () => {
+              unmountHandlers?.();
+              unmountSync?.();
+            }
+          : null;
       this.unsubscribeClientStatus = client.subscribeConnectionStatus((state) => {
         if (!this.isCurrentSwitchRequest(requestVersion) || this.activeClient !== client) return;
         if (client.authFailureReason) {
@@ -1697,6 +1747,8 @@ export class HostRuntimeStore {
     deps?: HostRuntimeControllerDeps;
     storage?: HostRuntimeStorage;
     replicaRowStore?: ReplicaRowStore;
+    /** Web: the replica cache's unload journal (default: localStorage on web, none on native). */
+    unloadJournal?: UnloadJournal | null;
     revokePushNotifications?: typeof revokePushNotifications;
     /** QR2: where device tokens are announced (default: the app's session token registry). */
     deviceTokens?: Pick<SessionTokenRegistry, "onDeviceToken">;
@@ -1714,6 +1766,8 @@ export class HostRuntimeStore {
     this.replicaCache = new ReplicaCache(rowStore, {
       maxBytes: getDeviceCacheMaxBytes(),
       budget,
+      unloadJournal:
+        input?.unloadJournal !== undefined ? input.unloadJournal : createDeviceUnloadJournal(),
     });
     // B2b: tool bodies by hash, on the same store; at most 50 MB, less when the phone is full.
     setDurableBodyCache(new DurableBodyCache(rowStore, undefined, undefined, budget));
@@ -1836,7 +1890,9 @@ export class HostRuntimeStore {
       this.hosts = profiles;
       this.replicaCache.setHosts(profiles.map((profile) => profile.serverId));
       projectIconCache.setHosts(profiles.map((profile) => profile.serverId));
-      await projectIconCache.restore();
+      // Connections and the cached directory start at once; the icons read alongside them. The
+      // registry turns ready (and routes render) after the icons are in, so cached icons show.
+      const icons = projectIconCache.restore();
       this.syncHosts(profiles);
       for (const profile of profiles) {
         void this.directorySyncByServer
@@ -1844,6 +1900,7 @@ export class HostRuntimeStore {
           ?.restoreCachedDirectory()
           .catch(() => undefined);
       }
+      await icons;
     } catch (error) {
       console.error("[HostRuntime] Failed to load host registry from storage", error);
     } finally {
@@ -2899,6 +2956,25 @@ export class HostRuntimeStore {
     }
 
     this.ensureConnectedAll({ verify: true, trigger: "foreground" });
+  }
+
+  /**
+   * The page is unloading (web `pagehide`; synchronous). Chats on screen hand what they show to
+   * the replica cache, and every change IndexedDB does not hold yet goes to the unload journal.
+   */
+  saveBeforeUnload(): void {
+    for (const [serverId, replica] of this.timelineReplicaByServer) {
+      const visible =
+        useSessionStore.getState().sessions[serverId]?.viewedTimelineSync?.visibleAgentIds() ?? [];
+      for (const agentId of visible) {
+        try {
+          replica.saveForUnload(agentId);
+        } catch {
+          // One chat failing to serialize does not cost the others their journal entry.
+        }
+      }
+    }
+    this.replicaCache.writeUnloadJournal();
   }
 
   runProbeCycleNow(serverId?: string): Promise<void> {

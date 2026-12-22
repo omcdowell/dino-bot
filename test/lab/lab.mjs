@@ -52,8 +52,37 @@ function preflight() {
     if (!existsSync(f)) throw new Error(`missing ${f}: build it first: (cd paseo && npm run build:server-deps && npm run build -w @getpaseo/server)`);
 }
 
+// The tc commands that shape a container's eth0 for a profile, and the netem line they leave on the
+// root qdisc (link.mjs restores that line after a blackout).
+// deterministicLoss (journey option): the profile's random `loss P%` becomes a drop of every
+// (100/P)th arriving data packet. Same rate, but every window of a stream loses the same share, so
+// two windows of one stream can be compared. With random loss, how many TCP retransmit stalls land
+// in a window of 60-140 words is luck, and it decides that window's p90. The drop runs on ingress
+// (clsact) on purpose: a drop on the sender's own egress is reported to its TCP stack, which resends
+// at once, so it would not behave as loss on the path. Packets of DATA_MIN_IP_BYTES or less are bare
+// ACKs (20 B IP + up to 60 B TCP with SACK blocks) and are not counted.
+const DATA_MIN_IP_BYTES = 100;
+export function shaping(profile, { deterministicLoss = false } = {}) {
+  const full = PROFILES[profile].netem;
+  const loss = /\bloss (\d+(?:\.\d+)?)%/.exec(full);
+  if (!deterministicLoss || !loss) return { netem: full, cmd: `tc qdisc add dev eth0 root netem ${full} limit 10000` };
+  const netem = full.replace(loss[0], "").replace(/\s+/g, " ").trim();
+  const every = Math.round(100 / Number(loss[1]));
+  return {
+    netem,
+    cmd: `tc qdisc add dev eth0 root netem ${netem} limit 10000 && tc qdisc add dev eth0 clsact && tc filter add dev eth0 ingress basic match "cmp(u16 at 2 layer network gt ${DATA_MIN_IP_BYTES})" action gact pass random determ drop ${every}`,
+  };
+}
+
+// `docker network create` arguments for one lab's bridge. --internal: the containers reach each other
+// and nothing else, so no download (a fresh home's speech models, an update check) can share the
+// shaped link with what a journey measures.
+export function labNetworkArgs(id, subnet, label = []) {
+  return ["network", "create", "--internal", ...label, "--subnet", `${subnet}.0/24`, id];
+}
+
 // One isolated lab: its own bridge network, daemon container and (per run) client container.
-async function startLab(name, profile) {
+async function startLab(name, profile, shapeOpts = {}) {
   const id = `dinolab-${RUN}-${name}`.toLowerCase().replace(/[^a-z0-9-]/g, "-");
   const home = join(TMP, name);
   mkdirSync(join(home, ".paseo"), { recursive: true });
@@ -61,17 +90,22 @@ async function startLab(name, profile) {
   let subnet = null;
   for (let i = 0; i < 20 && !subnet; i += 1) {
     const s = `10.213.${Math.floor(Math.random() * 250) + 1}`;
-    if ((await docker(["network", "create", ...label, "--subnet", `${s}.0/24`, id], { allowFail: true })).ok) subnet = s;
+    if ((await docker(labNetworkArgs(id, s, label), { allowFail: true })).ok) subnet = s;
   }
   if (!subnet) throw new Error("could not create a lab network");
   const srvIp = `${subnet}.10`;
-  const netem = PROFILES[profile].netem;
+  const { netem, cmd: shapeCmd } = shaping(profile, shapeOpts);
   await docker([
     "run", "-d", ...label, "--name", `${id}-srv`, "--network", id, "--ip", srvIp, "--cap-add", "NET_ADMIN", "--user", UIDGID,
     "-v", `${NODE_DIR}:/opt/node:ro`, "-v", `${TREE}:${TREE}:ro`, "-v", `${home}:/work/home`,
     "-e", "HOME=/work/home", "-e", "TZ=UTC", "-w", "/work/home",
     "-e", "PASEO_HOME=/work/home/.paseo", "-e", `PASEO_LISTEN=0.0.0.0:${PORT}`, "-e", `PASEO_PASSWORD=${PASSWORD}`,
     "-e", "PASEO_RELAY_ENABLED=false", "-e", "PASEO_MOCK_PROVIDERS=1",
+    // A fresh home would start downloading the local speech models (hundreds of MB from GitHub) in
+    // the background: their ACKs queue in the daemon's shaped egress ahead of the chat, and the
+    // download and unpacking take CPU from the daemon. The network is internal now, but a failing
+    // download attempt still costs the daemon work. No journey uses speech.
+    "-e", "PASEO_DICTATION_ENABLED=false", "-e", "PASEO_VOICE_MODE_ENABLED=false",
     "-e", "PASEO_DIRECT_E2EE=required", "-e", `PASEO_DIRECT_ENDPOINTS=${srvIp}:${PORT}`,
     // R11: daemon env for rollback runs, e.g. LAB_SRV_ENV=PASEO_UPLOAD_ACKS=0,PASEO_CONSTRAINED_LANES=0
     ...(process.env.LAB_SRV_ENV ?? "").split(",").filter(Boolean).flatMap((kv) => ["-e", kv]),
@@ -92,7 +126,7 @@ async function startLab(name, profile) {
         "-e", "DAEMON_KEY_FILE=/srvhome/.paseo/daemon-keypair.json", "-e", `NETEM=${netem}`, "-e", `RUN_ID=${RUN}`,
         // R11: DaemonClient config overrides (JSON) for rollback runs, e.g. {"uploadAcks":false}
         "-e", `LAB_CLIENT_CFG=${process.env.LAB_CLIENT_CFG ?? "{}"}`,
-        IMAGE, "bash", "-c", `tc qdisc add dev eth0 root netem ${netem} limit 10000 && cd /tmp && exec node /lab/agent/run.mjs "$@"`, "run", ...argv,
+        IMAGE, "bash", "-c", `${shapeCmd} && cd /tmp && exec node /lab/agent/run.mjs "$@"`, "run", ...argv,
       ], { allowFail: true, timeout: timeoutMs });
       const line = r.stdout.trim().split("\n").filter(Boolean).pop();
       try {
@@ -114,7 +148,7 @@ async function startLab(name, profile) {
     }
     await sleep(250);
   }
-  await docker(["exec", "-u", "0", `${id}-srv`, "bash", "-c", `tc qdisc add dev eth0 root netem ${netem} limit 10000`]);
+  await docker(["exec", "-u", "0", `${id}-srv`, "bash", "-c", shapeCmd]);
   return lab;
 }
 
@@ -188,8 +222,15 @@ async function journeys(argv) {
     let lab = null;
     let r;
     try {
-      lab = await startLab(`${c.j.id}-${c.profile}`, c.profile);
-      r = await lab.client(["journey", c.j.file, c.profile]);
+      lab = await startLab(`${c.j.id}-${c.profile}`, c.profile, { deterministicLoss: c.j.deterministicLoss === true });
+      if (c.j.trials) {
+        // A journey with `trials` runs that many client runs on this lab and gates on its verdict().
+        const trials = [];
+        for (let i = 0; i < c.j.trials; i++) trials.push(await lab.client(["journey", c.j.file, c.profile]));
+        r = { ...c.j.verdict(trials, c.profile), ms: trials.reduce((t, x) => t + (x.ms ?? 0), 0) };
+      } else {
+        r = await lab.client(["journey", c.j.file, c.profile]);
+      }
     } catch (e) {
       r = { ok: false, error: String(e?.message ?? e) };
     } finally {

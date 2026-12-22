@@ -180,7 +180,9 @@ describe("Settings → Providers: two engines", () => {
     expect(html.indexOf("engine-pi")).toBeLessThan(html.indexOf("engine-claude-code"));
     // LO1: Claude Code is marked recommended. Its bots run on the Agent SDK by default (3 Dec): no terminal app.
     expect(byId("engine-claude-recommended")!.textContent).toContain("(recommended)");
-    expect(byId("engine-claude-code")!.textContent).toContain("Runs your bots on Claude Code on your computer, with OptChat memory.");
+    expect(byId("engine-claude-code")!.textContent).toContain(
+      "Runs your bots on Claude Code on your computer, with OptChat memory.",
+    );
     expect(byId("engine-claude-code")!.textContent).not.toMatch(/terminal|TUI/);
     expect(byId("engine-pi")!.textContent).toContain("pi terminal app (pi TUI)");
     expect(byId("engine-pi")!.textContent).not.toContain("(recommended)");
@@ -341,6 +343,18 @@ describe("Settings → Providers: two engines", () => {
     h.rpc.mockResolvedValue({ available: false, pi: null, claudeCode: null, error: null });
     await render();
     expect(container!.textContent).toBe("");
+    expect(onAvailability).toHaveBeenLastCalledWith(false);
+  });
+
+  it("a host without the bots plugin counts as no DinoBot: nothing, no error", async () => {
+    h.rpc.mockRejectedValue(
+      new Error(
+        "Request failed: Plugin is not available: bots requestType=plugin.rpc.invoke.request code=handler_error",
+      ),
+    );
+    await render();
+    expect(container!.textContent).toBe("");
+    expect(byId("engines-error")).toBeNull();
     expect(onAvailability).toHaveBeenLastCalledWith(false);
   });
 });

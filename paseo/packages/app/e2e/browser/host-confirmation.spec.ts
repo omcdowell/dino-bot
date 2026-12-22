@@ -1,5 +1,4 @@
-import { test, expect } from "../support/fixtures";
-import { openSettings } from "../support/helpers/app";
+import { test, expect, type Page } from "../support/fixtures";
 import { expectAppRoute } from "../support/helpers/route-assertions";
 import {
   buildPairingLink,
@@ -12,6 +11,14 @@ import {
   saveLinkedHostBeforeLoad,
   type LinkedHost,
 } from "../support/helpers/host-confirmation";
+
+// A connected pairing link goes to "/", which with no workspace to restore is a host's Plugins
+// page (1bbbca1a74 deleted the /open-project home this used to land on).
+async function expectHostHome(page: Page, options?: { timeout?: number }): Promise<void> {
+  await expect
+    .poll(() => new URL(page.url()).pathname, options)
+    .toMatch(/^\/settings\/hosts\/[^/]+\/plugins$/);
+}
 
 // An unreachable relay: the link saves the host without connecting first.
 const linkedHost: LinkedHost = {
@@ -31,12 +38,11 @@ test("a pairing link for a new host asks before saving it", async ({ page }) => 
     await expectHostInHostPicker(page, linkedHost.serverId, "not listed");
   });
 
-  await test.step("Connect saves the host and opens a project", async () => {
+  await test.step("Connect saves the host and leaves the pairing page", async () => {
     await openPairingLink(page, link);
     await expectHostConfirmationFor(page, linkedHost);
     await connectToConfirmedHost(page);
-    await expectAppRoute(page, "/open-project");
-    await openSettings(page);
+    await expectHostHome(page);
     await expectHostInHostPicker(page, linkedHost.serverId, "listed");
   });
 });
@@ -46,6 +52,6 @@ test("a pairing link for a saved host connects without asking", async ({ page })
 
   await openPairingLink(page, buildPairingLink(linkedHost));
 
-  await expectAppRoute(page, "/open-project", { timeout: 30_000 });
+  await expectHostHome(page, { timeout: 30_000 });
   await expect(hostConfirmation(page)).toHaveCount(0);
 });

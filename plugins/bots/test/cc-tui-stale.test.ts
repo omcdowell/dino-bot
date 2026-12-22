@@ -81,6 +81,10 @@ describe("a Claude Code TUI on older bot code is started again once idle", () =>
     const a = tuiCodeStamp(script);
     utimesSync(join(script, "..", "view", "hooks", "register.js"), new Date(0), new Date(0));
     assert.equal(tuiCodeStamp(script), a, "mtime only");
+    mkdirSync(join(script, "..", "view", ".claude-plugin", "types"), { recursive: true });
+    writeFileSync(join(script, "..", "view", ".claude-plugin", "types", "claude-code.d.ts"), "// 2.1.354\n");
+    writeFileSync(join(script, "..", "view", "tsconfig.json"), "{}\n");
+    assert.equal(tuiCodeStamp(script), a, "the type files Claude Code writes into a plugin folder are not our code");
     writeFileSync(join(script, "..", "view", "hooks", "register.js"), readFileSync(join(script, "..", "view", "hooks", "register.js"), "utf8") + "\n// v2\n");
     const b = tuiCodeStamp(script);
     assert.notEqual(b, a, "a mod changed");

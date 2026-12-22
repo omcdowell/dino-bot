@@ -10,7 +10,9 @@
  * Storage keys, all under `paseo:plugin-cache:v1:<serverId>`:
  * - `…`                    the host's catalog: plugin ids, bundle hashes and requirements;
  * - `…:bundle:<pluginId>`  `{ hash, clientBundle }`, rewritten only when the bundle changes;
- * - `…:queries:<pluginId>` the plugin's persisted queries (TanStack dehydrated state), debounced.
+ * - `…:queries:<pluginId>` the plugin's persisted queries (TanStack dehydrated state): a query the
+ *   device has no copy of yet is written on the next tick, later changes are debounced
+ *   (runtime/save-schedule.ts).
  *
  * A plugin missing from a live catalog (it failed to load, crashed, or was not loaded yet after a
  * daemon restart) keeps its bundle and queries; the index lists it under `absent` with the time it
@@ -30,6 +32,7 @@ import {
 } from "@tanstack/react-query";
 import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { z } from "zod";
+import { createSaveSchedule, type SaveSchedule } from "@/runtime/save-schedule";
 
 export type CatalogPlugin = Awaited<ReturnType<DaemonClient["getPluginCatalog"]>>[number];
 
@@ -222,7 +225,10 @@ export function createPluginCache(
   const bundles = new Map<string, Map<string, KnownBundle>>();
   const loads = new Map<string, Promise<CachedHost | null>>();
   const writtenQueries = new Map<string, string>();
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Per stored queries key: when its next write runs, and which queries it already holds. */
+  const schedules = new Map<string, SaveSchedule>();
+  /** Per stored queries key: the write of the plugin instance tracked under it. */
+  const writers = new Map<string, () => Promise<void>>();
   const tracked = new Map<string, Map<string, TrackedPlugin>>();
   /** Per host: when each plugin missing from the live catalog went missing, by plugin id. */
   const absentSince = new Map<string, Map<string, number>>();
@@ -240,6 +246,23 @@ export function createPluginCache(
     return byId;
   };
   const quietly = (work: Promise<unknown>) => work.then(() => undefined).catch(() => undefined);
+  const scheduleFor = (key: string) => {
+    let schedule = schedules.get(key);
+    if (!schedule) {
+      schedule = createSaveSchedule(() => writers.get(key)?.(), debounceMs);
+      schedules.set(key, schedule);
+    }
+    return schedule;
+  };
+  /** Queries already in a stored copy: their changes are batched, not written at once. */
+  const markSaved = (key: string, state: { queries: unknown[] } | null) => {
+    if (!state) return;
+    const schedule = scheduleFor(key);
+    for (const query of state.queries) {
+      const hash = (query as { queryHash?: unknown }).queryHash;
+      if (typeof hash === "string") schedule.markSaved(hash);
+    }
+  };
 
   async function read(serverId: string): Promise<CachedHost | null> {
     const index = parseJson(await storage.getItem(pluginCacheKey(serverId)), IndexSchema);
@@ -254,6 +277,7 @@ export function createPluginCache(
         // A bundle written for another catalog (an interrupted save) is not used.
         if (!bundle || bundle.hash !== plugin.hash) return null;
         const queries = parseJson(rawQueries, DehydratedSchema) as DehydratedState | null;
+        markSaved(queriesKey(serverId, plugin.id), queries);
         if (!hostBundles(serverId).has(plugin.id)) {
           hostBundles(serverId).set(plugin.id, {
             hash: plugin.hash,
@@ -296,6 +320,7 @@ export function createPluginCache(
     since.set(plugin.id, plugin.since);
     const queries = parseJson(rawQueries, DehydratedSchema) as DehydratedState | null;
     if (!queries) return;
+    markSaved(queriesKey(serverId, plugin.id), queries);
     let byId = parked.get(serverId);
     if (!byId) parked.set(serverId, (byId = new Map()));
     byId.set(plugin.id, queries);
@@ -303,10 +328,11 @@ export function createPluginCache(
 
   function writeQueries(serverId: string, plugin: TrackedPlugin): Promise<void> {
     const key = queriesKey(serverId, plugin.id);
-    timers.delete(key);
+    schedules.get(key)?.cancel();
     if (plugin.lifetime.signal.aborted) return Promise.resolve();
     const { state, trimmed } = trimPersisted(dehydratePersisted(plugin.queryClient), maxQueryBytes);
     const json = JSON.stringify(state);
+    markSaved(key, state);
     if (writtenQueries.get(key) === json) return Promise.resolve();
     writtenQueries.set(key, json);
     if (trimmed.length > 0) {
@@ -397,6 +423,7 @@ export function createPluginCache(
         parked.get(serverId)?.delete(id);
         await quietly(storage.removeItem(bundleKey(serverId, id)));
         await quietly(storage.removeItem(queriesKey(serverId, id)));
+        schedules.delete(queriesKey(serverId, id));
       }
       for (const entry of live) {
         const hash = entry.clientBundleHash ?? null;
@@ -432,8 +459,9 @@ export function createPluginCache(
     },
 
     /**
-     * Keeps these installed plugins' persisted queries: written now, then again (debounced)
-     * whenever their query cache changes, until each plugin's lifetime ends.
+     * Keeps these installed plugins' persisted queries until each plugin's lifetime ends: written
+     * now, on the next tick when a query the device has no copy of succeeds (a screen opened just
+     * before the app closes), and debounced after any other change.
      */
     track(serverId: string, plugins: readonly TrackedPlugin[]): Promise<void> {
       const byId = tracked.get(serverId) ?? new Map<string, TrackedPlugin>();
@@ -443,21 +471,27 @@ export function createPluginCache(
         if (byId.get(plugin.id) === plugin) continue;
         byId.set(plugin.id, plugin);
         const key = queriesKey(serverId, plugin.id);
+        const write = () => writeQueries(serverId, plugin);
+        writers.set(key, write);
+        const schedule = scheduleFor(key);
         const unsubscribe = plugin.queryClient.getQueryCache().subscribe((event) => {
-          if (plugin.lifetime.signal.aborted || timers.has(key)) return;
+          if (plugin.lifetime.signal.aborted) return;
           if (event.type !== "updated" && event.type !== "added" && event.type !== "removed")
             return;
           if (event.query.meta?.persist !== true) return;
-          timers.set(
-            key,
-            setTimeout(() => void writeQueries(serverId, plugin), debounceMs),
-          );
+          if (event.query.state.status === "success" && schedule.firstCopy(event.query.queryHash))
+            schedule.soon();
+          else schedule.later();
         });
         plugin.lifetime.signal.addEventListener(
           "abort",
           () => {
             unsubscribe();
             if (byId.get(plugin.id) === plugin) byId.delete(plugin.id);
+            if (writers.get(key) === write) {
+              writers.delete(key);
+              schedule.cancel();
+            }
           },
           { once: true },
         );
@@ -476,10 +510,9 @@ export function createPluginCache(
       const pending: Promise<void>[] = [];
       for (const [serverId, byId] of tracked) {
         for (const plugin of byId.values()) {
-          const key = queriesKey(serverId, plugin.id);
-          const timer = timers.get(key);
-          if (!timer) continue;
-          clearTimeout(timer);
+          const schedule = schedules.get(queriesKey(serverId, plugin.id));
+          if (!schedule?.scheduled()) continue;
+          schedule.cancel();
           pending.push(writeQueries(serverId, plugin));
         }
       }

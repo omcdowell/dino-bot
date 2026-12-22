@@ -7,6 +7,7 @@ import {
   connectNewWorkspaceDaemonClient,
   openProjectViaDaemon,
 } from "../support/helpers/new-workspace";
+import { legacyUsageIcon } from "../../../client/src/legacy-usage-icons";
 import { getServerId } from "../support/helpers/server-id";
 import { expectFooterSeparator } from "../support/helpers/sidebar-nav-settings";
 import { installUsageReportsFixture } from "../support/helpers/usage-reports";
@@ -250,9 +251,11 @@ test("released hosts supply source logos through the client conversion", async (
   await gotoAppShell(page);
   await expectPinnedUsage(page, ["31% 5h", "54% wk", "7% 5h", "12% wk"]);
   // Source logos are decorative SVGs with no accessible role. Their path data distinguishes
-  // the source artwork from the fallback gauge.
-  const claudePath = /<path[^>]* d="([^"]+)"/.exec(claudeAndCodexReports()[0]!.icon!)![1]!;
-  const codexPath = /<path[^>]* d="([^"]+)"/.exec(claudeAndCodexReports()[1]!.icon!)![1]!;
+  // the source artwork from the fallback gauge. A released host sends provider usage, and the
+  // client conversion supplies its own logos; the reports' stand-in icons (84303162d2 removed the
+  // built-in source plugins) are not that artwork.
+  const claudePath = /<path[^>]* d="([^"]+)"/.exec(legacyUsageIcon("claude")!)![1]!;
+  const codexPath = /<path[^>]* d="([^"]+)"/.exec(legacyUsageIcon("codex")!)![1]!;
   const summary = usageItem(page).getByTestId("sidebar-usage-source");
   await expect(summary.nth(0).locator("svg path").first()).toHaveAttribute("d", claudePath);
   await expect(summary.nth(1).locator("svg path").first()).toHaveAttribute("d", codexPath);

@@ -1002,7 +1002,7 @@ async function sdkBench(): Promise<Bench> {
       script: "/mods/start-bot.sh",
       sdk: async () => ({
         query: ({ prompt, options }) => {
-          const fq = new FakeQuery(options, prompt, () => engine!, world);
+          const fq = new FakeQuery(options, prompt as AsyncIterable<SdkUserMessage>, () => engine!, world);
           queries.push(fq);
           return fq;
         },

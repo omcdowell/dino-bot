@@ -1,39 +1,5 @@
-import { pairCommand } from "./commands/daemon/pair.js";
 import { Command, Option } from "commander";
-import { createAgentCommand } from "./commands/agent/index.js";
-import { createDaemonCommand } from "./commands/daemon/index.js";
-import { createPermitCommand } from "./commands/permit/index.js";
-import { createProviderCommand } from "./commands/provider/index.js";
-import { createPluginCommand } from "./commands/plugin/index.js";
-import { createProjectCommand } from "./commands/project/index.js";
-import { createScheduleCommand } from "./commands/schedule/index.js";
-import { createSpeechCommand } from "./commands/speech/index.js";
-import { createScriptCommand } from "./commands/script/index.js";
-import { createTerminalCommand } from "./commands/terminal/index.js";
-import { createWorktreeCommand } from "./commands/worktree/index.js";
-import { createWorkspaceCommand } from "./commands/workspace/index.js";
-import { createHeartbeatCommand } from "./commands/heartbeat/index.js";
-import { createHubCommand } from "./commands/hub/index.js";
-import { createHooksCommand } from "./commands/hooks.js";
-import { createSudoAskpassCommand, createSudoCommand } from "./commands/sudo/index.js";
-import { startCommand as daemonStartCommand } from "./commands/daemon/start.js";
-import { daemonStatusCommand } from "./commands/daemon/status.js";
-import { daemonRestartCommand } from "./commands/daemon/restart.js";
-import { daemonReloadCommand } from "./commands/daemon/reload.js";
-import { addLsOptions, runLsCommand } from "./commands/agent/ls.js";
-import { addRunOptions, runRunCommand } from "./commands/agent/run.js";
-import { addLogsOptions, runLogsCommand } from "./commands/agent/logs.js";
-import { addDeleteOptions, runDeleteCommand } from "./commands/agent/delete.js";
-import { addStopOptions, runStopCommand } from "./commands/agent/stop.js";
-import { addSendOptions, runSendCommand } from "./commands/agent/send.js";
-import { addInspectOptions, runInspectCommand } from "./commands/agent/inspect.js";
-import { addWaitOptions, runWaitCommand } from "./commands/agent/wait.js";
-import { addArchiveOptions, runArchiveCommand } from "./commands/agent/archive.js";
-import { addAttachOptions, runAttachCommand } from "./commands/agent/attach.js";
-import { addImportOptions, runImportCommand } from "./commands/agent/import.js";
 import { withOutput } from "./output/index.js";
-import { runCloneCommand } from "./commands/clone.js";
-import { onboardCommand } from "./commands/onboard.js";
 import {
   addDaemonHostOption,
   addJsonAndDaemonHostOptions,
@@ -43,7 +9,303 @@ import { resolveCliVersion } from "./version.js";
 
 const VERSION = resolveCliVersion();
 
-export function createCli(): Command {
+interface TopLevelCommand {
+  name: string;
+  hidden?: boolean;
+  /** Imports the command's modules and adds the command to the program. */
+  register: (program: Command) => Promise<void>;
+}
+
+const add = (program: Command, command: Command, hidden = false) =>
+  program.addCommand(command, hidden ? { hidden } : undefined);
+
+// Every top-level command, in help order. A command's modules are imported only when it is
+// registered, so `paseo ls` loads the ls command and nothing else.
+const TOP_LEVEL_COMMANDS: readonly TopLevelCommand[] = [
+  // Primary agent commands (top-level)
+  {
+    name: "ls",
+    register: async (program) => {
+      const { addLsOptions, runLsCommand } = await import("./commands/agent/ls.js");
+      addJsonAndDaemonHostOptions(addLsOptions(program.command("ls"))).action(
+        withOutput(runLsCommand),
+      );
+    },
+  },
+  {
+    name: "run",
+    register: async (program) => {
+      const { addRunOptions, runRunCommand } = await import("./commands/agent/run.js");
+      addJsonAndDaemonHostOptions(addRunOptions(program.command("run"))).action(
+        withOutput(runRunCommand),
+      );
+    },
+  },
+  {
+    name: "import",
+    register: async (program) => {
+      const { addImportOptions, runImportCommand } = await import("./commands/agent/import.js");
+      addJsonAndDaemonHostOptions(addImportOptions(program.command("import"))).action(
+        withOutput(runImportCommand),
+      );
+    },
+  },
+  {
+    name: "clone",
+    register: async (program) => {
+      const { runCloneCommand } = await import("./commands/clone.js");
+      addJsonAndDaemonHostOptions(
+        program
+          .command("clone")
+          .description("Clone a GitHub repo and register it as a Paseo workspace")
+          .argument("<repo>", "GitHub repo in owner/repo format or a full git remote URL")
+          .requiredOption(
+            "--dir <path>",
+            "Parent directory to clone into (for example: ~/workspace)",
+          ),
+      )
+        .addOption(
+          new Option(
+            "--protocol <protocol>",
+            "Protocol for owner/repo shorthand repositories",
+          ).choices(["https", "ssh"]),
+        )
+        .action(withOutput(runCloneCommand));
+    },
+  },
+  {
+    name: "attach",
+    register: async (program) => {
+      const { addAttachOptions, runAttachCommand } = await import("./commands/agent/attach.js");
+      addDaemonHostOption(addAttachOptions(program.command("attach"))).action(
+        withGlobalOptions(runAttachCommand),
+      );
+    },
+  },
+  {
+    name: "logs",
+    register: async (program) => {
+      const { addLogsOptions, runLogsCommand } = await import("./commands/agent/logs.js");
+      addDaemonHostOption(addLogsOptions(program.command("logs"))).action(
+        withGlobalOptions(runLogsCommand),
+      );
+    },
+  },
+  {
+    name: "stop",
+    register: async (program) => {
+      const { addStopOptions, runStopCommand } = await import("./commands/agent/stop.js");
+      addJsonAndDaemonHostOptions(addStopOptions(program.command("stop"))).action(
+        withOutput(runStopCommand),
+      );
+    },
+  },
+  {
+    name: "delete",
+    register: async (program) => {
+      const { addDeleteOptions, runDeleteCommand } = await import("./commands/agent/delete.js");
+      addJsonAndDaemonHostOptions(addDeleteOptions(program.command("delete"))).action(
+        withOutput(runDeleteCommand),
+      );
+    },
+  },
+  {
+    name: "send",
+    register: async (program) => {
+      const { addSendOptions, runSendCommand } = await import("./commands/agent/send.js");
+      addJsonAndDaemonHostOptions(addSendOptions(program.command("send"))).action(
+        withOutput(runSendCommand),
+      );
+    },
+  },
+  {
+    name: "inspect",
+    register: async (program) => {
+      const { addInspectOptions, runInspectCommand } = await import("./commands/agent/inspect.js");
+      addJsonAndDaemonHostOptions(addInspectOptions(program.command("inspect"))).action(
+        withOutput(runInspectCommand),
+      );
+    },
+  },
+  {
+    name: "wait",
+    register: async (program) => {
+      const { addWaitOptions, runWaitCommand } = await import("./commands/agent/wait.js");
+      addJsonAndDaemonHostOptions(addWaitOptions(program.command("wait"))).action(
+        withOutput(runWaitCommand),
+      );
+    },
+  },
+  {
+    name: "archive",
+    register: async (program) => {
+      const { addArchiveOptions, runArchiveCommand } = await import("./commands/agent/archive.js");
+      addJsonAndDaemonHostOptions(addArchiveOptions(program.command("archive"))).action(
+        withOutput(runArchiveCommand),
+      );
+    },
+  },
+  // Top-level local daemon shortcuts
+  {
+    name: "onboard",
+    register: async (program) => {
+      add(program, (await import("./commands/onboard.js")).onboardCommand());
+    },
+  },
+  {
+    name: "start",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/start.js")).startCommand());
+    },
+  },
+  {
+    name: "hooks",
+    register: async (program) => {
+      add(program, (await import("./commands/hooks.js")).createHooksCommand());
+    },
+  },
+  {
+    name: "status",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/status.js")).daemonStatusCommand());
+    },
+  },
+  {
+    name: "restart",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/restart.js")).daemonRestartCommand());
+    },
+  },
+  {
+    name: "reload",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/reload.js")).daemonReloadCommand());
+    },
+  },
+  {
+    name: "pair",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/pair.js")).pairCommand());
+    },
+  },
+  // Advanced agent commands (less common operations)
+  {
+    name: "agent",
+    register: async (program) => {
+      add(program, (await import("./commands/agent/index.js")).createAgentCommand());
+    },
+  },
+  // Daemon commands
+  {
+    name: "daemon",
+    register: async (program) => {
+      add(program, (await import("./commands/daemon/index.js")).createDaemonCommand());
+    },
+  },
+  {
+    name: "hub",
+    register: async (program) => {
+      add(program, (await import("./commands/hub/index.js")).createHubCommand());
+    },
+  },
+  // Terminal commands
+  {
+    name: "terminal",
+    register: async (program) => {
+      add(program, (await import("./commands/terminal/index.js")).createTerminalCommand());
+    },
+  },
+  // Workspace script commands
+  {
+    name: "script",
+    register: async (program) => {
+      add(program, (await import("./commands/script/index.js")).createScriptCommand());
+    },
+  },
+  // Schedule commands
+  {
+    name: "schedule",
+    register: async (program) => {
+      add(program, (await import("./commands/schedule/index.js")).createScheduleCommand());
+    },
+  },
+  {
+    name: "heartbeat",
+    register: async (program) => {
+      add(program, (await import("./commands/heartbeat/index.js")).createHeartbeatCommand());
+    },
+  },
+  // Permission commands
+  {
+    name: "permit",
+    register: async (program) => {
+      add(program, (await import("./commands/permit/index.js")).createPermitCommand());
+    },
+  },
+  // Sudo with the password from the paired app (sudo-askpass: the helper sudo runs)
+  {
+    name: "sudo",
+    register: async (program) => {
+      add(program, (await import("./commands/sudo/index.js")).createSudoCommand());
+    },
+  },
+  {
+    name: "sudo-askpass",
+    hidden: true,
+    register: async (program) => {
+      add(program, (await import("./commands/sudo/index.js")).createSudoAskpassCommand(), true);
+    },
+  },
+  // Provider commands
+  {
+    name: "provider",
+    register: async (program) => {
+      add(program, (await import("./commands/provider/index.js")).createProviderCommand());
+    },
+  },
+  {
+    name: "plugin",
+    register: async (program) => {
+      add(program, (await import("./commands/plugin/index.js")).createPluginCommand());
+    },
+  },
+  // Speech model commands
+  {
+    name: "speech",
+    register: async (program) => {
+      add(program, (await import("./commands/speech/index.js")).createSpeechCommand());
+    },
+  },
+  // Workspace commands
+  {
+    name: "project",
+    register: async (program) => {
+      add(program, (await import("./commands/project/index.js")).createProjectCommand());
+    },
+  },
+  {
+    name: "workspace",
+    register: async (program) => {
+      add(program, (await import("./commands/workspace/index.js")).createWorkspaceCommand());
+    },
+  },
+  // COMPAT(worktreeCli): legacy command alias added before workspace was the product unit.
+  // Added in v0.2.0; remove after 2027-01-17.
+  {
+    name: "worktree",
+    hidden: true,
+    register: async (program) => {
+      add(program, (await import("./commands/worktree/index.js")).createWorktreeCommand(), true);
+    },
+  },
+];
+
+/** Names of every top-level command, known without importing any command module. */
+export const TOP_LEVEL_COMMAND_NAMES: ReadonlySet<string> = new Set(
+  TOP_LEVEL_COMMANDS.map((command) => command.name),
+);
+
+function createRootProgram(): Command {
   const program = new Command();
 
   program
@@ -57,113 +319,45 @@ export function createCli(): Command {
     .option("--no-headers", "omit table headers")
     .option("--no-color", "disable colored output");
   addDaemonHostOption(program);
+  return program;
+}
 
-  // Primary agent commands (top-level)
-  addJsonAndDaemonHostOptions(addLsOptions(program.command("ls"))).action(withOutput(runLsCommand));
+/**
+ * The top-level command an argv runs, when it can be told without building the CLI; undefined
+ * when the argv needs the whole CLI (no command, `help`, an unknown command, `--`).
+ */
+export function resolveTopLevelCommand(argv: readonly string[]): string | undefined {
+  const valueOptions = new Set<string>();
+  for (const option of createRootProgram().options) {
+    if (!option.required && !option.optional) continue;
+    if (option.short) valueOptions.add(option.short);
+    if (option.long) valueOptions.add(option.long);
+  }
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === "--") return undefined;
+    if (!arg.startsWith("-") || arg === "-") {
+      return TOP_LEVEL_COMMAND_NAMES.has(arg) ? arg : undefined;
+    }
+    if (valueOptions.has(arg)) index += 1;
+  }
+  return undefined;
+}
 
-  addJsonAndDaemonHostOptions(addRunOptions(program.command("run"))).action(
-    withOutput(runRunCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addImportOptions(program.command("import"))).action(
-    withOutput(runImportCommand),
-  );
-
-  addJsonAndDaemonHostOptions(
-    program
-      .command("clone")
-      .description("Clone a GitHub repo and register it as a Paseo workspace")
-      .argument("<repo>", "GitHub repo in owner/repo format or a full git remote URL")
-      .requiredOption("--dir <path>", "Parent directory to clone into (for example: ~/workspace)"),
-  )
-    .addOption(
-      new Option("--protocol <protocol>", "Protocol for owner/repo shorthand repositories").choices(
-        ["https", "ssh"],
-      ),
-    )
-    .action(withOutput(runCloneCommand));
-
-  addDaemonHostOption(addAttachOptions(program.command("attach"))).action(
-    withGlobalOptions(runAttachCommand),
-  );
-
-  addDaemonHostOption(addLogsOptions(program.command("logs"))).action(
-    withGlobalOptions(runLogsCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addStopOptions(program.command("stop"))).action(
-    withOutput(runStopCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addDeleteOptions(program.command("delete"))).action(
-    withOutput(runDeleteCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addSendOptions(program.command("send"))).action(
-    withOutput(runSendCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addInspectOptions(program.command("inspect"))).action(
-    withOutput(runInspectCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addWaitOptions(program.command("wait"))).action(
-    withOutput(runWaitCommand),
-  );
-
-  addJsonAndDaemonHostOptions(addArchiveOptions(program.command("archive"))).action(
-    withOutput(runArchiveCommand),
-  );
-
-  // Top-level local daemon shortcuts
-  program.addCommand(onboardCommand());
-  program.addCommand(daemonStartCommand());
-  program.addCommand(createHooksCommand());
-
-  program.addCommand(daemonStatusCommand());
-  program.addCommand(daemonRestartCommand());
-  program.addCommand(daemonReloadCommand());
-  program.addCommand(pairCommand());
-
-  // Advanced agent commands (less common operations)
-  program.addCommand(createAgentCommand());
-
-  // Daemon commands
-  program.addCommand(createDaemonCommand());
-  program.addCommand(createHubCommand());
-
-  // Chat commands
-
-  // Terminal commands
-  program.addCommand(createTerminalCommand());
-
-  // Workspace script commands
-  program.addCommand(createScriptCommand());
-
-  // Schedule commands
-  program.addCommand(createScheduleCommand());
-  program.addCommand(createHeartbeatCommand());
-
-  // Permission commands
-  program.addCommand(createPermitCommand());
-
-  // Sudo with the password from the paired app (sudo-askpass: the helper sudo runs)
-  program.addCommand(createSudoCommand());
-  program.addCommand(createSudoAskpassCommand(), { hidden: true });
-
-  // Provider commands
-  program.addCommand(createProviderCommand());
-  program.addCommand(createPluginCommand());
-
-  // Speech model commands
-  program.addCommand(createSpeechCommand());
-
-  // Workspace commands
-  program.addCommand(createProjectCommand());
-  program.addCommand(createWorkspaceCommand());
-  // COMPAT(worktreeCli): legacy command alias added before workspace was the product unit.
-  // Added in v0.2.0; remove after 2027-01-17.
-  program.addCommand(createWorktreeCommand(), { hidden: true });
+/**
+ * Builds the CLI. With `only`, the program holds just that top-level command (its modules are
+ * the only command modules imported); without it, every command.
+ */
+export async function createCli(options: { only?: string } = {}): Promise<Command> {
+  const program = createRootProgram();
+  const commands =
+    options.only === undefined
+      ? TOP_LEVEL_COMMANDS
+      : TOP_LEVEL_COMMANDS.filter((command) => command.name === options.only);
+  if (options.only !== undefined && commands.length === 0) {
+    throw new Error(`Unknown top-level command: ${options.only}`);
+  }
+  for (const command of commands) await command.register(program);
 
   // Stop root parsing at the command so `plugin update --version` belongs to update.
   // Keep global options available after a command, as they were before positional parsing.

@@ -40,11 +40,29 @@ async function setup(name: string) {
     await host.close();
   });
   const events: ProviderEvent[] = [];
-  conn.onEvent((e) => events.push(e));
-  const until = async (pred: () => unknown) => {
-    for (let k = 0; k < 100 && !pred(); k++) await tick();
-    assert.ok(pred(), JSON.stringify(events.slice(-5)));
-  };
+  const waiters = new Set<() => void>();
+  conn.onEvent((e) => {
+    events.push(e);
+    for (const w of [...waiters]) w();
+  });
+  // Every wait here is for an event the provider sends (ready, a request's result, a command's result): it ends when
+  // that event arrives, not when a poll's 2 s budget runs out (an /optchat import finish reopens the bot's engine,
+  // which took longer than that on a loaded host). The 60 s guard only turns a missing event into a failure.
+  const until = (pred: () => unknown) =>
+    new Promise<void>((resolve, reject) => {
+      const check = () => {
+        if (!pred()) return;
+        waiters.delete(check);
+        clearTimeout(guard);
+        resolve();
+      };
+      const guard = setTimeout(() => {
+        waiters.delete(check);
+        reject(new assert.AssertionError({ message: `no such event: ${JSON.stringify(events.slice(-5))}` }));
+      }, 60_000);
+      waiters.add(check);
+      check();
+    });
   const open = async (sessionId: string, extra: Record<string, unknown> = {}) => {
     await conn.send({ type: "session.open", requestId: `o-${sessionId}`, sessionId, history: "replay", config: { cwd: join(root, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true }, ...extra } as any);
     await until(() => events.some((e) => e.type === "session.ready" && e.sessionId === sessionId));

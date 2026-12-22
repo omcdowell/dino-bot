@@ -18,7 +18,7 @@ import { EngineError, ledgerTokens, type EngineAccepted, type EngineEvent } from
 import { commandList, piImageText, promptImages, promptText, replayItems, resolveBot } from "../cc/provider";
 import { searchBotHistory } from "../cc/history-search";
 import { ccToolDetail } from "../cc/tool-detail";
-import { CcUsageLedger } from "../cc/usage";
+import { CcUsageLedger, summaryKey } from "../cc/usage";
 import { isBotTraffic } from "../cc/deliver";
 import { skillCommandText, skillPrompt, type CcSkill } from "../cc/skills";
 import { addHidden, ccPersistence, hiddenOf, listCcSessions, rewindRange, shown, type Hidden } from "../cc/sessions";
@@ -283,6 +283,7 @@ function connection(
       botDir: resolve(cwd),
       skillsDir: deps.skillsDir,
       catalogue: deps.catalogue,
+      models: deps.models,
     });
 
   const own = (s: Session) => {
@@ -304,6 +305,40 @@ function connection(
     emit({ type: "session.commands", sessionId: s.id, commands });
   };
 
+  /**
+   * Every chat of the bot onto `engine` (the host's open one): the bridge, and the model of the chat that shows the
+   * bot's turns.
+   */
+  const follow = (bot: string, engine: CodexEngine) => {
+    for (const o of sessions.values()) if (o.bot === bot) o.engine = engine;
+    bridgeFor(bot, engine);
+    const shower = sessions.get(owner.get(bot) ?? "");
+    if (shower) engine.setRun({ model: shower.model, effort: shower.effort });
+    engine.resume();
+  };
+
+  /**
+   * The bot's open engine, for a message from this chat. The one the chat had may be closed: another engine host took
+   * the bot's profile (an engine switch, or the bot's old chat on another engine opened again; 17 Dec: "the engine
+   * session is closed" after a switch to Antigravity). The host then opens a new one and every chat of the bot moves
+   * to it (follow): a closed engine is never sent to. One reopening per bot; messages wait for it in order.
+   */
+  const reopening = new Map<string, Promise<CodexEngine>>();
+  const live = (s: Session): Promise<CodexEngine> => {
+    if (!s.engine.closed && deps.host.engines.get(s.bot) === s.engine) return Promise.resolve(s.engine);
+    let p = reopening.get(s.bot);
+    if (!p) {
+      p = engineFor(s.bot, s.profileDir, s.env, s.cwd)
+        .then((engine) => {
+          follow(s.bot, engine);
+          return engine;
+        })
+        .finally(() => reopening.delete(s.bot));
+      reopening.set(s.bot, p);
+    }
+    return p;
+  };
+
   async function command(s: Session, id: string, args: string) {
     const note = (level: "info" | "error", message: string) =>
       emit({ type: "timeline.item", sessionId: s.id, item: { type: "notification", id: `cmd-${id}`, level, message } });
@@ -320,11 +355,7 @@ function connection(
           reopen: async (swap) => {
             await deps.host.close(s.bot);
             await withProfileLock(s.profileDir, s.bot, swap);
-            const engine = await engineFor(s.bot, s.profileDir, s.env, s.cwd);
-            for (const o of mine) o.engine = engine;
-            bridgeFor(s.bot, engine);
-            engine.setRun({ model: s.model, effort: s.effort });
-            engine.resume();
+            follow(s.bot, await engineFor(s.bot, s.profileDir, s.env, s.cwd));
           },
         }),
       );
@@ -396,7 +427,7 @@ function connection(
             context: { window: raw.contextSize, tokens: raw.contextUsed },
           });
         } else {
-          usage = l.extra(s.id, ledgerTokens(u), 0);
+          usage = l.extra(s.id, ledgerTokens(u), u.costUsd ?? 0, summaryKey(u));
         }
         emit({ type: "session.usage", sessionId: s.id, ...(s.current ? { turnId: s.current } : {}), usage });
         return;
@@ -535,11 +566,17 @@ function connection(
     engine.resume();
   }
 
-  function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>) {
+  async function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>) {
     const s = sessions.get(input.sessionId)!;
     const p = input.prompt;
     const fail = (message: string) =>
       emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: p.clientMessageId, result: { type: "failed", error: { message } } });
+    try {
+      await live(s);
+    } catch (error) {
+      return fail((error as Error).message);
+    }
+    if (!sessions.has(s.id)) return;
     publishCommands(s);
     let text: string;
     let display: string;
@@ -652,7 +689,7 @@ function connection(
         }
         return;
       case "session.prompt":
-        prompt(input);
+        await prompt(input);
         return;
       case "session.permission": {
         const s = sessions.get(input.sessionId);

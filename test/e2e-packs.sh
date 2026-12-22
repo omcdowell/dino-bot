@@ -26,20 +26,22 @@ SRV_PORT=$(free_port); LLM_PORT=$(free_port)
 ln -sf "$TAR" "$TAR.sha256" "$E2E/www/"
 ZTAR=${TAR%.gz}.zst; [ -f "$ZTAR" ] && ln -sf "$ZTAR" "$ZTAR.sha256" "$E2E/www/"
 for p in "$HERE/dist/$PRODUCT_ID-$OS-$ARCH"-pack-*.tar.zst; do [ -f "$p" ] && ln -sf "$p" "$p.sha256" "$E2E/www/"; done
-python3 -m http.server "$SRV_PORT" --bind 127.0.0.1 --directory "$E2E/www" >"$E2E/http.log" 2>&1 &
-SRV=$!
-REPLY="Hello from the stub model (e2e-packs)"
-python3 -I "$HERE/test/e2e-stub-llm.py" "$LLM_PORT" "$REPLY" 2>"$E2E/llm.log" &
-LLM=$!
 cleanup() {
   env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID" stop >/dev/null 2>&1 || true
+  # Whatever `stop` left, by recorded process group (never by command-line match): e2e-owner.sh.
+  e2e_reap
   HSD=$(node -p "require('$HOMEDIR/.$PRODUCT_ID/state.json').herdrSocketDir || ''" 2>/dev/null || true)
   [ -n "$HSD" ] && rm -rf "$HSD"
-  kill "$SRV" "$LLM" 2>/dev/null || true
-  pkill -f "$HOMEDIR/.$PRODUCT_ID/" 2>/dev/null || true
   [ "${KEEP:-0}" = 1 ] || rm -rf "$HOMEDIR" "$E2E/www"
 }
-trap cleanup EXIT
+# The daemon, herdr, the release server and the stub model stop with this script, however it ends.
+. "$HERE/test/e2e-owner.sh"
+e2e_owner_init "$HOMEDIR" "$HOMEDIR/.$PRODUCT_ID/pids.json" cleanup "$E2E/owner.log"
+python3 -m http.server "$SRV_PORT" --bind 127.0.0.1 --directory "$E2E/www" >"$E2E/http.log" 2>&1 &
+e2e_own $!
+REPLY="Hello from the stub model (e2e-packs)"
+python3 -I "$HERE/test/e2e-stub-llm.py" "$LLM_PORT" "$REPLY" 2>"$E2E/llm.log" &
+e2e_own $!
 wait_for() { # wait_for <seconds> <command...>: poll for a definite condition
   local end=$(( $(date +%s) + $1 )); shift
   until "$@" >/dev/null 2>&1; do [ "$(date +%s)" -ge "$end" ] && return 1; sleep 0.2; done
@@ -52,7 +54,7 @@ PI_IN_CORE=0; case ",$CORE," in *,pi,*|*,all,*) PI_IN_CORE=1 ;; esac
 echo "== release folder: $(cd "$E2E/www" && ls | grep -v sha256 | tr '\n' ' ')"
 echo "== core tarball $(du -hL "$TAR" | cut -f1) (.gz)$([ -f "$ZTAR" ] && echo ", $(du -hL "$ZTAR" | cut -f1) (.zst)"); packs kept in core: $CORE"
 
-BASE_ENV=(HOME="$HOMEDIR" USER="$USER" LOGNAME="$USER" PATH=/usr/bin:/bin TERM=dumb DINOBOT_ALLOW_UNSIGNED=1 DINOBOT_NAME="Test User" DINOBOT_BASE_URL="http://127.0.0.1:$SRV_PORT" ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR})
+BASE_ENV=(HOME="$HOMEDIR" USER="$USER" LOGNAME="$USER" PATH=/usr/bin:/bin TERM=dumb DINOBOT_ALLOW_UNSIGNED=1 DINOBOT_NAME="Test User" DINOBOT_BASE_URL="http://127.0.0.1:$SRV_PORT" PASEO_OWNER_PID=$$ ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR})
 echo "== install (J1) over http://127.0.0.1:$SRV_PORT"
 t0=$(date +%s)
 env -i "${BASE_ENV[@]}" OPENROUTER_API_KEY=sk-or-fake-e2e sh "$HERE/dist/install.sh" --service none --port "$E2E_PORT" --answers '{"extras":"coordinator"}' >"$E2E/install.log" 2>&1 || { tail -30 "$E2E/install.log"; echo "FAIL install"; exit 1; }
@@ -63,7 +65,7 @@ ok() { echo "ok   $*"; }
 bad() { echo "FAIL $*"; fails=$((fails + 1)); }
 GETS() { grep -cE "\"GET /[^ ]*-pack-$1\.tar\.zst " "$E2E/http.log" || true; }
 
-BW=(env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin DINOBOT_ALLOW_UNSIGNED=1 ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR} "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID")
+BW=(env -i HOME="$HOMEDIR" PATH=/usr/bin:/bin DINOBOT_ALLOW_UNSIGNED=1 PASEO_OWNER_PID=$$ ${XDG_RUNTIME_DIR:+XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR} "$HOMEDIR/.$PRODUCT_ID/bin/$PRODUCT_ID")
 echo "== du of the installed app: $(du -sh "$APP" | cut -f1)"
 echo "== $PRODUCT_ID pack list (after install)"
 "${BW[@]}" pack list | sed 's/^/   | /'

@@ -14,7 +14,6 @@ import {
   runAlternateSendAction,
   runDefaultSendAction,
   runMessageInputKeyboardAction,
-  stopRealtimeVoice,
 } from "./state";
 import { localDictatedFlag } from "../dictated-flag";
 import { DEFAULT_CLIENT_SETTINGS } from "@/hooks/use-settings/storage";
@@ -41,9 +40,6 @@ function createDictationKeyboard({ startsRecording }: { startsRecording: boolean
           isRecording = false;
         },
         cancelDictation: () => undefined,
-        toggleRealtimeVoice: () => undefined,
-        isRealtimeVoiceActive: false,
-        toggleRealtimeVoiceMute: () => undefined,
       }),
   };
 }
@@ -326,48 +322,6 @@ describe("composer send behavior", () => {
   });
 });
 
-describe("stopRealtimeVoice", () => {
-  it("keeps voice mode active when the running agent refuses cancellation", async () => {
-    const cancellationError = new Error("active run cancellation was not acknowledged");
-    const cancelAgent = vi.fn().mockRejectedValue(cancellationError);
-    const stopVoice = vi.fn().mockResolvedValue(undefined);
-
-    await expect(
-      stopRealtimeVoice({
-        voice: { stopVoice },
-        isRealtimeVoiceForCurrentAgent: true,
-        isAgentRunning: true,
-        client: { cancelAgent },
-        voiceAgentId: "agent-1",
-      }),
-    ).rejects.toBe(cancellationError);
-
-    expect(stopVoice).not.toHaveBeenCalled();
-  });
-
-  it("stops voice mode after the running agent acknowledges cancellation", async () => {
-    const calls: string[] = [];
-
-    await stopRealtimeVoice({
-      voice: {
-        stopVoice: async () => {
-          calls.push("stop voice");
-        },
-      },
-      isRealtimeVoiceForCurrentAgent: true,
-      isAgentRunning: true,
-      client: {
-        cancelAgent: async () => {
-          calls.push("cancel agent");
-        },
-      },
-      voiceAgentId: "agent-1",
-    });
-
-    expect(calls).toEqual(["cancel agent", "stop voice"]);
-  });
-});
-
 describe("per-agent send behaviour", () => {
   it("lets the paseo.send-behavior label override the setting", () => {
     expect(resolveAgentSendBehavior("interrupt", "queue")).toBe("queue");
@@ -460,8 +414,6 @@ describe("plain Send queues; only Send now steers", () => {
 
 describe("handleVoicePressImpl", () => {
   const ctx = (isDictating: boolean) => ({
-    isRealtimeVoiceForCurrentAgent: false,
-    voice: null,
     isDictating,
     confirmDictation: vi.fn(),
     startDictationIfAvailable: vi.fn(async () => {}),

@@ -1,7 +1,5 @@
-import { renderError, toCommandError, defaultOutputOptions } from "./output/render.js";
-import { createCli } from "./cli.js";
+import { createCli, resolveTopLevelCommand, TOP_LEVEL_COMMAND_NAMES } from "./cli.js";
 import { classifyInvocation } from "./classify.js";
-import { openDesktopWithProject } from "./commands/open.js";
 
 export interface RunCliOptions {
   cwd?: string;
@@ -13,11 +11,9 @@ export function createCliParseArgv(input: {
   cwd: string;
   nodeArgv?: [string, string];
 }): string[] | { kind: "open-project"; resolvedPath: string } {
-  const program = createCli();
-  const knownCommands = new Set(program.commands.map((command) => command.name()));
   const invocation = classifyInvocation({
     argv: input.argv,
-    knownCommands,
+    knownCommands: TOP_LEVEL_COMMAND_NAMES,
     cwd: input.cwd,
   });
 
@@ -58,14 +54,20 @@ export async function runCli(argv: string[], options: RunCliOptions = {}): Promi
   });
 
   if (!Array.isArray(parseArgv)) {
+    const { openDesktopWithProject } = await import("./commands/open.js");
     await openDesktopWithProject(parseArgv.resolvedPath);
     return typeof process.exitCode === "number" ? process.exitCode : 0;
   }
 
-  const program = createCli();
+  // Only the command that runs is imported; help and unknown commands build the whole CLI.
+  const program = await createCli({
+    only: resolveTopLevelCommand(parseArgv.slice(2)),
+  });
   try {
     await program.parseAsync(parseArgv, { from: "node" });
   } catch (error) {
+    const { renderError, toCommandError, defaultOutputOptions } =
+      await import("./output/render.js");
     process.stderr.write(
       renderError(toCommandError(error), {
         ...defaultOutputOptions,

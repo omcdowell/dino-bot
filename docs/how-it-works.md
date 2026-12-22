@@ -24,7 +24,7 @@ scheme comes from the name (`dinobot://pair`), as in the app.
 | Tailscale check | wizard | **Required.** Missing, off or logged out: setup stops before starting anything, prints the steps for your OS and the command to finish. No LAN mode. |
 | **QR** | wizard | Printed once the daemon **accepts app connections**, so the first connect works. After it, only what needs you (the PATH line, missing `git`/`bzip2` on Linux, a sleeping laptop) and the done line; addresses, timings and details with `setup --verbose` (and in `~/.dinobot/state.json`). The direct offer `dinobot://pair/#offer=…` carries one address, the tailnet IP (no MagicDNS name: with both, the phone switched routes under load and each switch remounted the bots screen), the password and the daemon key; the app sends the password only inside the end-to-end encrypted channel keyed to that key. |
 | sign-in | wizard or phone | Only if nothing was found. pi's own device-code / paste-code logins or an API key. The Claude login is labelled "billed as extra usage". |
-| extras | wizard | One checklist: starter bot [x], import past chats [ ] with an estimate. Import runs in the background. |
+| extras | wizard | One checklist: starter bot [x], import past chats [ ] with an estimate. The wizard only stages it; the bots plugin (`server/import-owner.ts`) runs it in the background, goes on after a limit or a restart, and switches the bot to it when it is built and the bot is idle. |
 | herdr for workers | services | Its own session `paseo-bots` (`dinobot-herdr.service`) and a daily cleanup timer. |
 
 Model choice is never asked: each subscription has a default (pi-optchat `src/model-defaults.ts`).

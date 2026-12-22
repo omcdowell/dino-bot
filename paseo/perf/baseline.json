@@ -32,7 +32,7 @@
     },
     "daemon.bootModules": {
       "gate": "x1.00",
-      "value": 1382,
+      "value": 1383,
       "unit": "modules",
       "kind": "count",
       "what": "modules loaded by import of the daemon entry (server dist exports.js)"

@@ -4,12 +4,14 @@
  *   tsx src/import/cli.ts scan  [--home DIR] [--subscription S] [--untick PROJECT]... [--json]
  *       Finds every local agent history, reads it, and prints projects, counts, the estimate and the warning.
  *       Reads only; sends nothing to any model.
- *   tsx src/import/cli.ts start <profile> [--home DIR] [--untick PROJECT]...
- *       Stages a background import into the profile (no model calls).
- *   tsx src/import/cli.ts run <profile> [--force]
- *       Builds the staged import with the profile's import compactor until done, Ctrl-C (pause) or a rate limit.
- *       Run it again to resume. The bot finishes the swap itself (/optchat import → Finish background import).
- *   tsx src/import/cli.ts status <profile> | discard <profile>
+ *   tsx src/import/cli.ts start <profile> [--go] [--home DIR] [--untick PROJECT]...
+ *       Stages a background import into the profile (no model calls), paused; --go: for the bot's DinoBot daemon to run.
+ *   tsx src/import/cli.ts run <profile> [--force] [--auto]
+ *       Builds the staged import with the profile's import compactor until done, Ctrl-C (pause), a rate limit,
+ *       an account out of credits or a model that is not available.
+ *       Run it again to resume. A DinoBot bot's daemon does that itself (--auto), and switches the bot to it when it is
+ *       built; elsewhere /optchat import does.
+ *   tsx src/import/cli.ts status [--text] | pause | resume | discard <profile>
  */
 import { homedir } from 'node:os';
 import { appendFileSync, existsSync } from 'node:fs';
@@ -18,7 +20,7 @@ import { pathToFileURL } from 'node:url';
 import { discover, readDiscovered, NOT_SUPPORTED, type Discovery } from './discover.ts';
 import { estimate, warning } from './estimate.ts';
 import { MODEL_DEFAULTS, SUBSCRIPTIONS, importModelFor, type Subscription, type Defaults } from '../model-defaults.ts';
-import { backgroundDir, backgroundState, discardBackground, runBackground, startBackground } from './auto.ts';
+import { backgroundDir, backgroundState, IMPORT_STEPS, importStep, INTERRUPTED, runBackground, startBackground } from './auto.ts';
 import { loadConfig, profilePath } from '../profiles.ts';
 
 function options(args: string[]) {
@@ -28,6 +30,9 @@ function options(args: string[]) {
     untick: [] as string[],
     json: false,
     force: false,
+    go: false,
+    auto: false,
+    text: false,
     rest: [] as string[],
   };
   for (let k = 0; k < args.length; k++) {
@@ -40,6 +45,9 @@ function options(args: string[]) {
     } else if (a === '--untick') o.untick.push(args[++k]);
     else if (a === '--json') o.json = true;
     else if (a === '--force') o.force = true;
+    else if (a === '--go') o.go = true;
+    else if (a === '--auto') o.auto = true;
+    else if (a === '--text') o.text = true;
     else o.rest.push(a);
   }
   return o;
@@ -94,16 +102,15 @@ export async function main(args: string[]) {
   if (command === 'scan') return scan(rest);
   const o = options(rest);
   const [profile] = o.rest;
-  if (!profile || !['start', 'run', 'status', 'discard'].includes(command ?? ''))
-    throw new Error('Usage: see the header of src/import/cli.ts');
+  if (!profile || !['start', 'run', ...IMPORT_STEPS].includes(command ?? '')) throw new Error('Usage: see the header of src/import/cli.ts');
   const dir = profilePath(profile);
   if (!existsSync(join(dir, 'config.json'))) throw new Error(`No profile ${profile}.`);
-  if (command === 'status') return console.log(JSON.stringify(backgroundState(dir) ?? null, null, 2));
-  if (command === 'discard') return discardBackground(dir);
+  if (command === 'status' && !o.text) return console.log(JSON.stringify(backgroundState(dir) ?? null, null, 2));
+  if (command !== 'start' && command !== 'run') return console.log(await importStep(dir, command!));
   if (command === 'start') {
     const found = await discover(o.home);
     const read = await readDiscovered(found, ticked(found, o.untick));
-    const state = startBackground(dir, read.entries);
+    const state = startBackground(dir, read.entries, { go: o.go });
     return console.log(state ? `Staged ${read.entries.length} messages for ${profile}.` : 'Nothing new to import.');
   }
   // run: the model registry and sign-ins come from pi's own auth.json, as for the bots.
@@ -114,7 +121,7 @@ export async function main(args: string[]) {
   const model = importModelFor(config);
   const controller = new AbortController();
   process.once('SIGINT', () => controller.abort());
-  process.once('SIGTERM', () => controller.abort());
+  process.once('SIGTERM', () => controller.abort(INTERRUPTED));
   const progress = (p: { messages: number; total: number; summaries: number; error?: string }) =>
     process.stderr.write(`\r${p.messages}/${p.total} messages · ${p.summaries} summaries${p.error ? ' · ' + p.error.slice(0, 60) : ''}   `);
   const usage = join(backgroundDir(dir), 'usage.jsonl');
@@ -123,7 +130,8 @@ export async function main(args: string[]) {
     () => model,
     message => appendFileSync(usage, JSON.stringify({ date: new Date().toISOString(), model: message.model, usage: message.usage }) + '\n'),
   );
-  const outcome = await runBackground(dir, compress, controller.signal, progress, { force: o.force });
+  const outcome = await runBackground(dir, compress, controller.signal, progress, { force: o.force, auto: o.auto });
+  if (outcome.status === 'out-of-credits' || outcome.status === 'no-model') process.stderr.write(`\n${outcome.reason}\n`);
   console.log(`\n${JSON.stringify(outcome)}`);
 }
 

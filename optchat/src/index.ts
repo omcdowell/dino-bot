@@ -20,7 +20,7 @@ import { memoryTools } from './tools.ts';
 import { exportBrowser } from './browser.ts';
 import { discardImport, pendingImport, prepareImport, runImport } from './import/job.ts';
 import { chooseImport, showProgress } from './import/ui.ts';
-import { backgroundState, finishBackground } from './import/auto.ts';
+import { backgroundState, finishBackground, importStep } from './import/auto.ts';
 import { importModelFor } from './model-defaults.ts';
 import { showUsage, usageText } from './usage-page.ts';
 import { showSettings } from './settings-page.ts';
@@ -234,6 +234,7 @@ export default function optchat(pi: ExtensionAPI) {
         ctx.ui.notify(`Imported ${done.added} messages into ${a.name}.`, 'info');
         return;
       }
+      if (background) return ctx.ui.notify(await importStep(a.dir, 'status'), 'info');
       let job = pendingImport(a.dir);
       if (job) {
         const selected = await ctx.ui.select(
@@ -316,7 +317,14 @@ export default function optchat(pi: ExtensionAPI) {
       case '':
         return;
       case 'import':
+      case 'import finish':
         return importHistory(ctx);
+      // An import its host runs in the background (import/auto.ts); the pickers above are for the others.
+      case 'import status':
+      case 'import pause':
+      case 'import resume':
+      case 'import discard':
+        return ctx.ui.notify(await importStep(session.required().dir, action.slice('import '.length)), 'info');
       case 'profile': {
         if (!ctx.isIdle()) throw new Error('Finish or stop active work before switching profiles.');
         const selected = await chooseProfile(ctx);

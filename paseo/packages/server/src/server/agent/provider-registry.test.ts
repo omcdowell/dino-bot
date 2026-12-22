@@ -1,10 +1,8 @@
 import { beforeEach, describe, expect, test, vi } from "vitest";
-import type { ToolPolicy } from "@getpaseo/protocol/agent-types";
 
 import { createTestLogger } from "../../test-utils/test-logger.js";
 import type {
   AgentClient,
-  AgentFeature,
   AgentModelDefinition,
   AgentMode,
   ProviderCatalog,
@@ -90,6 +88,7 @@ import {
   buildProviderRegistry,
   createAllClients,
 } from "./provider-registry.js";
+import { MOCK_PROVIDER_FACTORIES } from "./providers/mock-providers.js";
 
 const logger = createTestLogger();
 
@@ -105,9 +104,8 @@ test("builds registry with no overrides — same as built-in count", () => {
 
 test("includes mock provider only for development builds", () => {
   expect(buildProviderRegistry(logger).mock).toBeUndefined();
-  expect(buildProviderRegistry(logger, { isDev: false }).mock).toBeUndefined();
 
-  const registry = buildProviderRegistry(logger, { isDev: true });
+  const registry = buildProviderRegistry(logger, { devProviders: MOCK_PROVIDER_FACTORIES });
 
   expect(registry.mock).toMatchObject({
     id: "mock",
@@ -881,7 +879,7 @@ describe("fetchCatalog", () => {
       isAvailable: vi.fn(async () => true),
     } satisfies Partial<AgentClient> as AgentClient;
     const registry = buildProviderRegistry(logger, {
-      isDev: true,
+      devProviders: MOCK_PROVIDER_FACTORIES,
       providerOverrides: {
         mock: { models: [{ id: "profile-model", label: "Profile Model" }] },
       },

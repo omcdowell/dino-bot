@@ -116,7 +116,7 @@ describe("cc engine: /usage and the compactor's cost", () => {
     assert.deepEqual((await e.handle("POST", "/usage", new URLSearchParams(), {})).json, { ok: false });
   });
 
-  it("prices each compaction (Claude Code leaves $.model.complete out of its cost) and logs it", async () => {
+  it("prices each compaction and logs it", async () => {
     const dir = join(TMP, "u2");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "config.json"), JSON.stringify({ compactor: { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" } }));
@@ -176,7 +176,15 @@ describe("cc provider: session.usage for the app's context meter", () => {
     await tick(20);
     const [first, second] = usages();
     assert.deepEqual(first, { type: "session.usage", sessionId: "s1", turnId: "c1", usage: { inputTokens: 3000, cachedInputTokens: 20000, outputTokens: 50, totalCostUsd: 0.4, contextWindowMaxTokens: 200000, contextWindowUsedTokens: 23000 } });
-    assert.equal(second!.usage.totalCostUsd, 0.4155);
+    // Claude Code counts $.model.complete in its own session cost (2.1.354): the next report brings it, once.
+    assert.equal(second!.usage.totalCostUsd, 0.4);
+    assert.equal(second!.usage.outputTokens, 1050);
+    await engine.handle("POST", "/usage", new URLSearchParams(), { run: "cc1:1", costUsd: 0.4155 });
+    await tick(20);
+    assert.equal(usages().at(-1)!.usage.totalCostUsd, 0.4155);
+    // Its own sum per model keeps the price.
+    const kept = JSON.parse(readFileSync(join(root, ".cc", "kit", "usage.json"), "utf8")).sessions.s1.summaries;
+    assert.equal(kept["Claude Code claude-sonnet-5-5"].usd.toFixed(4), "0.0155");
     assert.equal(second!.usage.contextWindowUsedTokens, 23000);
     // The TUI starts again (new model): its figures restart at 0; the chat's keep growing.
     await engine.handle("POST", "/turn", new URLSearchParams(), { running: false, answered: true });

@@ -10,6 +10,7 @@ import { expect, test as base, type Page } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
 import { daemonWsRoutePattern } from "../support/helpers/daemon-port";
 import { getServerId } from "../support/helpers/server-id";
+import { buildHostWorkspaceRoute, buildSchedulesRoute } from "@/utils/host-routes";
 import { connectPlainJson } from "../support/helpers/plain-json-socket";
 import { connectNewWorkspaceDaemonClient } from "../support/helpers/new-workspace";
 import { waitForSettledPosition } from "../support/helpers/sheet-layout";
@@ -24,6 +25,9 @@ import {
   startNpmRegistry,
   npmPluginPackages,
 } from "../../../../scripts/test-support/npm-registry.mjs";
+
+// The Settings "Docs" link (plugins-page.tsx). The test serves a local stand-in for it.
+const PLUGIN_SOURCE_DOCS_URL = "https://paseo.sh/docs/plugins/reference#plugin-sources";
 
 interface PluginEnvironment {
   client: Awaited<ReturnType<typeof connectNewWorkspaceDaemonClient>>;
@@ -105,21 +109,27 @@ async function advertisePluginCapabilities(
   });
 }
 
-function observePluginCatalog(page: Page) {
+async function observePluginCatalog(page: Page) {
   let responses = 0;
-  page.on("websocket", (socket) => {
-    socket.on("framereceived", ({ payload }) => {
-      if (typeof payload !== "string") return;
-      try {
-        const envelope = JSON.parse(payload) as {
-          type?: unknown;
-          message?: { type?: unknown };
-        };
-        const message = envelope.type === "session" ? envelope.message : envelope;
-        if (message?.type === "plugin.catalog.get.response") responses += 1;
-      } catch {
-        return;
+  // Unrouted sockets carry compressed binary frames (ca655bdc93); a routed plain-JSON socket
+  // (a2e6419d49) is the one the test can read.
+  await page.routeWebSocket(daemonWsRoutePattern(), (browser) => {
+    const server = connectPlainJson(browser);
+    browser.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (typeof message === "string") {
+        try {
+          const envelope = JSON.parse(message) as {
+            type?: unknown;
+            message?: { type?: unknown };
+          };
+          const inner = envelope.type === "session" ? envelope.message : envelope;
+          if (inner?.type === "plugin.catalog.get.response") responses += 1;
+        } catch {
+          // not JSON: pass it on unread
+        }
       }
+      browser.send(message);
     });
   });
   return {
@@ -167,7 +177,8 @@ async function openPluginSettings(page: Page): Promise<void> {
 
 async function openCompactPluginSettings(page: Page): Promise<void> {
   const serverId = getServerId();
-  await openCompactSettings(page, "/");
+  // Callers start from the app shell, /schedules (eae19afb45).
+  await openCompactSettings(page, buildSchedulesRoute());
   await openHostSection(page, serverId, "plugins");
   await expect(page.getByRole("textbox", { name: "Plugin source", exact: true })).toBeVisible();
 }
@@ -243,23 +254,11 @@ async function installPlugin(page: Page, source: string): Promise<void> {
 }
 
 async function expectPluginSourceDocsOpen(page: Page): Promise<void> {
-  const requestedPage = page
-    .context()
-    .waitForEvent(
-      "request",
-      (request) => request.isNavigationRequest() && request.url().startsWith("https://paseo.sh/"),
-    );
   const docsPagePromise = page.context().waitForEvent("page");
   await page.getByRole("link", { name: "Docs", exact: true }).click();
-  const request = await requestedPage;
   const docsPage = await docsPagePromise;
   try {
-    expect(new URL(request.url()).pathname).toBe("/docs/plugins/reference");
-    // The deployed site can redirect while the matching website change is still in this PR.
-    await docsPage.waitForURL(
-      (url) => url.origin === "https://paseo.sh" && url.hash === "#plugin-sources",
-      { waitUntil: "commit" },
-    );
+    await docsPage.waitForURL(PLUGIN_SOURCE_DOCS_URL, { waitUntil: "commit" });
   } finally {
     await docsPage.close();
   }
@@ -330,8 +329,19 @@ async function installFailedPlugin(
 test("installs, reloads, recovers, disables, and removes a trusted local plugin", async ({
   page,
   pluginEnvironment,
+  withWorkspace,
+  externalPages,
 }, testInfo) => {
-  const directory = await installLocalPluginWithStatusExamples(page, pluginEnvironment, testInfo);
+  externalPages.serve(PLUGIN_SOURCE_DOCS_URL);
+  // Back from Settings returns to the last workspace; with none it stays in Settings
+  // (1bbbca1a74), so the plugin's sidebar items are opened from a workspace.
+  const workspace = await withWorkspace({ prefix: "plugin-lifecycle-" });
+  const directory = await installLocalPluginWithStatusExamples(
+    page,
+    pluginEnvironment,
+    workspace.workspaceId,
+    testInfo,
+  );
   await reloadAndRecoverLocalPlugin(page, pluginEnvironment.client, directory);
   await toggleRemoveAndReinstallLocalPlugin(page, directory);
 });
@@ -390,6 +400,7 @@ async function expectSourceHierarchy(page: Page, description: string, source: st
 async function installLocalPluginWithStatusExamples(
   page: Page,
   pluginEnvironment: PluginEnvironment,
+  workspaceId: string,
   testInfo: TestInfo,
 ) {
   const directory = await mkdtemp(path.join(pluginEnvironment.directory, "local-"));
@@ -416,8 +427,8 @@ async function installLocalPluginWithStatusExamples(
   );
   await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v1"));
 
-  const catalog = observePluginCatalog(page);
-  await gotoAppShell(page);
+  const catalog = await observePluginCatalog(page);
+  await page.goto(buildHostWorkspaceRoute(getServerId(), workspaceId));
   await openPluginSettings(page);
   await catalog.waitForInitialFetch();
   await expect(page.getByRole("textbox", { name: "Plugin installation ID" })).toHaveCount(0);
@@ -455,14 +466,16 @@ async function reloadAndRecoverLocalPlugin(
   client: PluginEnvironment["client"],
   directory: string,
 ) {
+  // A reload with an unchanged client bundle keeps the install: no cleanup, no remount
+  // (2d89f775e4). Each changed bundle below runs the previous one's cleanup.
   await openPluginSettings(page);
   await reloadPlugin(page);
-  await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 1");
+  await openContributionFromSettings(page, "Plugin v1", "Plugin v1 cleanup 0");
 
   await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v2"));
   await openPluginSettings(page);
   await reloadPlugin(page);
-  await openContributionFromSettings(page, "Plugin v2", "Plugin v2 cleanup 2");
+  await openContributionFromSettings(page, "Plugin v2", "Plugin v2 cleanup 1");
   await expect(page.getByRole("button", { name: "Plugin v1", exact: true })).not.toBeVisible();
 
   await writeFile(
@@ -476,22 +489,25 @@ async function reloadAndRecoverLocalPlugin(
   await openContribution(page, "Broken surface", "Plugin failed: render exploded");
 
   await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Recovered surface"));
-  await reloadActiveContribution(page, client, "Recovered surface cleanup 4");
+  await reloadActiveContribution(page, client, "Recovered surface cleanup 3");
   await expect(page.getByRole("button", { name: "Broken surface", exact: true })).not.toBeVisible();
 
   await writeFile(path.join(directory, "index.client.tsx"), "export default broken syntax !!!");
   await openPluginSettings(page);
   await selectPluginAction(page, "e2e-plugin", "Reload");
-  await expect(page.getByTestId("plugin-management-feedback")).toContainText("Request failed");
-  await expect(page.getByLabel("e2e-plugin failed")).toBeVisible();
+  // A source that does not build leaves the running version in place (f1296773b0).
+  await expect(page.getByTestId("plugin-management-feedback")).toContainText(
+    "the running version is kept",
+  );
+  await expect(page.getByLabel("e2e-plugin running")).toBeVisible();
   await leavePluginSettings(page);
-  await expectContributionRemoved(page, "Recovered surface");
+  await openContribution(page, "Recovered surface", "Recovered surface cleanup 3");
 
   await writeFile(path.join(directory, "index.client.tsx"), pluginSource("Plugin v3"));
   await openPluginSettings(page);
   await selectPluginAction(page, "e2e-plugin", "Reload");
   await expect(page.getByLabel("e2e-plugin running")).toBeVisible();
-  await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 5");
+  await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 4");
 }
 
 async function toggleRemoveAndReinstallLocalPlugin(page: Page, directory: string) {
@@ -504,7 +520,7 @@ async function toggleRemoveAndReinstallLocalPlugin(page: Page, directory: string
   await openPluginSettings(page);
   await page.getByRole("switch", { name: "e2e-plugin: Enable", exact: true }).click();
   await expect(page.getByLabel("e2e-plugin running")).toBeVisible();
-  await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 6");
+  await openContributionFromSettings(page, "Plugin v3", "Plugin v3 cleanup 5");
 
   await openPluginSettings(page);
   page.once("dialog", (dialog) => dialog.accept());
@@ -514,7 +530,7 @@ async function toggleRemoveAndReinstallLocalPlugin(page: Page, directory: string
   await installPlugin(page, directory);
   await expect(page.getByLabel("e2e-plugin running")).toBeVisible();
   await gotoAppShell(page);
-  await openContribution(page, "Plugin v3", "Plugin v3 cleanup 7");
+  await openContribution(page, "Plugin v3", "Plugin v3 cleanup 6");
 }
 
 async function prepareCompactGitInstall(page: Page, pluginEnvironment: PluginEnvironment) {

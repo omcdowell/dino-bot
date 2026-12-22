@@ -93,23 +93,42 @@ export async function expectWorkspaceHeader(
   });
 }
 
+/**
+ * The agent panel shows that it is reconnecting: one indicator (OB1). For the first seconds of an
+ * outage that is the "Reconnecting to host" toast; once the outage holds, the connection banner
+ * ("Reconnecting to <host>…") takes its place, and the toast is not drawn with it.
+ */
 export async function expectReconnectingToastVisible(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
   const toast = page.getByRole("alert").filter({ hasText: "Reconnecting to host" });
-  await expect(toast).toBeVisible({
-    timeout: options?.timeout ?? 30_000,
+  const banner = page.getByTestId("connection-banner").filter({ visible: true });
+  const indicator = toast.or(banner).first();
+  await expect(indicator).toBeVisible({ timeout: options?.timeout ?? 30_000 });
+  await expect(indicator).toContainText("Reconnecting to");
+  // Never both at once: read both in one go, so the toast giving way to the banner is no race.
+  const both = await page.evaluate(() => {
+    const drawn = (el: Element | null) => el !== null && (el as HTMLElement).offsetParent !== null;
+    const toastShown = [...document.querySelectorAll('[role="alert"]')].some(
+      (el) => drawn(el) && el.textContent?.includes("Reconnecting to host"),
+    );
+    return toastShown && drawn(document.querySelector('[data-testid="connection-banner"]'));
   });
-  await expect(toast).toHaveText("Reconnecting to host");
+  expect(both, "the reconnecting toast and the connection banner are drawn together").toBe(false);
 }
 
+/** Reconnected: neither the reconnecting toast nor the connection banner is drawn. */
 export async function expectReconnectingToastGone(
   page: Page,
   options?: { timeout?: number },
 ): Promise<void> {
+  const timeout = options?.timeout ?? 30_000;
   await expect(page.getByRole("alert").filter({ hasText: "Reconnecting to host" })).toHaveCount(0, {
-    timeout: options?.timeout ?? 30_000,
+    timeout,
+  });
+  await expect(page.getByTestId("connection-banner").filter({ visible: true })).toHaveCount(0, {
+    timeout,
   });
 }
 

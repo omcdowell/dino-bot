@@ -19,6 +19,8 @@ import {
   cancelAgent,
   composerLocator,
   fillComposerDraft,
+  expectQueuedForAgent,
+  sendDraftNow,
   sendDraftToQueue,
   startRunningMockAgent,
   submitMessage,
@@ -26,7 +28,6 @@ import {
 import { openAgentRoute, seedMockAgentWorkspace } from "../support/helpers/mock-agent";
 import { seedWorkspace, type SeededWorkspace } from "../support/helpers/seed-client";
 import { installDaemonWebSocketGate } from "../support/helpers/daemon-websocket-gate";
-import { gotoAppShell, openSettings } from "../support/helpers/app";
 import {
   scrollTimelineToNewestLoadedEdge,
   scrollTimelineUntilOlderHistoryIsReachable,
@@ -133,6 +134,7 @@ async function submitMessageWithImage(page: Page, prompt: string): Promise<Locat
     (composerElement, submittedPrompt) =>
       new Promise<{
         rowPresent: boolean;
+        rowPending: boolean;
         workingPresent: boolean;
         composerValue: string | null;
         attachmentPresent: boolean;
@@ -140,8 +142,10 @@ async function submitMessageWithImage(page: Page, prompt: string): Promise<Locat
         requestAnimationFrame(() => {
           const rows = Array.from(document.querySelectorAll('[data-testid="user-message"]'));
           const composerInput = composerElement as HTMLInputElement | HTMLTextAreaElement;
+          const row = rows.find((candidate) => candidate.textContent?.includes(submittedPrompt));
           resolve({
-            rowPresent: rows.some((row) => row.textContent?.includes(submittedPrompt)),
+            rowPresent: Boolean(row),
+            rowPending: row?.getAttribute("aria-busy") === "true",
             workingPresent: Boolean(
               document.querySelector('[data-testid="turn-working-indicator"]'),
             ),
@@ -154,9 +158,13 @@ async function submitMessageWithImage(page: Page, prompt: string): Promise<Locat
       }),
     prompt,
   );
+  // Send-state decision (19 Dec) and the outbox (ca655bdc93): in the frame after Send
+  // the row shows as pending and the composer is cleared, but nothing looks like work until the
+  // daemon confirms the turn has started.
   expect(nextFrame).toEqual({
     rowPresent: true,
-    workingPresent: true,
+    rowPending: true,
+    workingPresent: false,
     composerValue: "",
     attachmentPresent: false,
   });
@@ -218,34 +226,33 @@ async function beginTimelineRowStabilityCheck(
   };
 }
 
-async function submitMessageThatWillBeRejected(page: Page, prompt: string): Promise<void> {
+async function submitMessageThatWillBeRejected(
+  page: Page,
+  prompt: string,
+  options: { sendNow?: boolean } = {},
+): Promise<void> {
   await attachImageFromMenu(page, IMAGE);
   await expectAttachmentPill(page, "composer-image-attachment-pill");
   const composer = page.getByRole("textbox", { name: "Message agent..." }).first();
   await composer.fill(prompt);
-  await composer.press("Enter");
+  if (options.sendNow) await sendDraftNow(page);
+  else await composer.press("Enter");
 }
 
-async function expectRejectedSubmissionRestored(
-  page: Page,
-  input: { prompt: string; errorMessage: string; preservesActiveTurn?: boolean },
-): Promise<void> {
-  await expect(page.getByRole("alert").filter({ hasText: input.errorMessage })).toBeVisible({
-    timeout: 30_000,
-  });
-  await expectComposerDraft(page, input.prompt);
+/**
+ * The composer hands a message to the outbox (ca655bdc93): it is saved, shown as a pinned bubble
+ * with delivery ticks and sent from there, so the composer is cleared at Send and never gets the
+ * message back on a failure. Ready for the next message: empty, editable, no attachment.
+ */
+async function expectComposerClearedForNextMessage(page: Page): Promise<void> {
+  await expectComposerDraft(page, "");
   await expectComposerEditable(page);
-  await expectAttachmentPill(page, "composer-image-attachment-pill");
-  if (input.preservesActiveTurn) {
-    await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
-    return;
-  }
-  await expect(page.getByRole("button", { name: "Send message" })).toBeEnabled();
-  await expect(page.getByTestId("turn-working-indicator")).toHaveCount(0);
+  await expect(page.getByTestId("composer-image-attachment-pill")).toHaveCount(0);
 }
 
-async function retryRestoredSubmission(page: Page, prompt: string): Promise<void> {
-  await page.getByRole("textbox", { name: "Message agent..." }).first().press("Enter");
+/** The same message sent again after the rejection is taken like any other. */
+async function sendRejectedMessageAgain(page: Page, prompt: string): Promise<void> {
+  await submitMessageThatWillBeRejected(page, prompt);
   const attempts = page.getByTestId("user-message").filter({ hasText: prompt });
   await expect(attempts).toHaveCount(2);
   const userMessage = attempts.last();
@@ -261,23 +268,25 @@ async function expectRejectedPromptBeforeError(page: Page, prompt: string, error
   await expect(messages.nth(1)).toContainText(`[System Error] ${errorMessage}`);
 }
 
-async function configureSteerInSettings(page: Page): Promise<void> {
-  const modifier = process.platform === "darwin" ? "Meta" : "Control";
-  await page.keyboard.press(`${modifier}+Comma`);
-  await expect(page).toHaveURL(/\/settings\/general$/);
-  await selectSteerInSettings(page);
-}
-
-async function selectSteerInSettings(page: Page): Promise<void> {
-  await selectSendBehaviorInSettings(page, "Steer", "steer");
-}
-
-/** Steer is the default, so the interrupt path only gets exercised by opting back into it. */
+/**
+ * Steering is never a default: a plain Send queues and only "Send now" steers (0020068379, the
+ * 10 Dec ruling). The interrupt path only gets exercised by opting into it.
+ */
 async function configureInterruptInSettings(page: Page): Promise<void> {
   const modifier = process.platform === "darwin" ? "Meta" : "Control";
   await page.keyboard.press(`${modifier}+Comma`);
   await expect(page).toHaveURL(/\/settings\/general$/);
   await selectSendBehaviorInSettings(page, "Interrupt", "interrupt");
+}
+
+/**
+ * These scenarios send a prompt that interrupts the running turn. Since 0020068379 (the 10 Dec
+ * ruling) "Send now" steers and only the Interrupt default send interrupts, so they pick it.
+ */
+async function selectInterruptingSend(page: Page): Promise<void> {
+  await configureInterruptInSettings(page);
+  await page.goBack();
+  await expectComposerVisible(page);
 }
 
 async function selectSendBehaviorInSettings(
@@ -302,9 +311,6 @@ async function replaySteeredSleepTurnInBrowser(
 ): Promise<void> {
   const gate = await installDaemonWebSocketGate(page);
   gate.holdNextShellToolCall("completed");
-  await gotoAppShell(page);
-  await openSettings(page);
-  await selectSteerInSettings(page);
   const agent = await startRunningMockAgent(page, {
     prefix: `steer-replay-${shape}-${testInfo.workerIndex}-`,
     model: "ten-second-stream",
@@ -313,18 +319,25 @@ async function replaySteeredSleepTurnInBrowser(
   try {
     await expect(page.getByTestId("tool-call-badge").last()).toBeVisible({ timeout: 30_000 });
     await expectComposerVisible(page);
-    await submitMessage(page, "hello");
+    await fillComposerDraft(page, "hello");
+    await sendDraftNow(page);
 
+    // On web the turn footer shows "Worked for … · <end time>" as text: the tap-to-swap button
+    // is phone only (ca655bdc93, message-meta.ts resolveAssistantFooterLabels).
+    const workedFor = page.getByTestId("assistant-turn-footer-label").filter({
+      hasText: /^Worked for /,
+    });
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(0);
+    await expect(workedFor).toHaveCount(0);
 
     await gate.waitForHeldServerMessage();
     gate.releaseHeldServerMessage();
     await agent.client.waitForFinish(agent.agentId, 30_000);
 
     await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: /^Worked for/ })).toHaveCount(1);
-    await expect(page.getByRole("button", { name: "Fork chat" }).last()).toBeVisible();
+    await expect(workedFor).toHaveCount(1);
+    // The footer's "Fork chat" went with 1bbbca1a74; Copy turn is the footer action left.
+    await expect(page.getByRole("button", { name: "Copy turn" }).last()).toBeVisible();
   } finally {
     gate.restore();
     await agent.cleanup();
@@ -336,19 +349,37 @@ async function queueMessage(page: Page, prompt: string): Promise<void> {
   await sendDraftToQueue(page);
 }
 
-async function expectQueuedSendFailuresRestored(page: Page, prompts: string[]): Promise<void> {
-  await expect(page.getByRole("button", { name: "Send queued message now" })).toHaveCount(
-    prompts.length,
-  );
+/**
+ * Sends to a busy agent go through the outbox to the daemon's queue (ca655bdc93, 0020068379).
+ * When their connection fails while both are in flight, both stay pinned and pending, in order.
+ */
+async function expectQueuedSendFailuresKeptForRetry(page: Page, prompts: string[]): Promise<void> {
+  const pinned = page.getByTestId("pinned-messages").getByTestId("user-message");
   for (const prompt of prompts) {
-    await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);
+    const bubble = pinned.filter({ hasText: prompt });
+    await expect(bubble.getByTestId("delivery-tick-clock")).toBeVisible();
+    await expect(bubble.getByTestId("delivery-tick-taken")).toHaveCount(0);
+    await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
   }
+  const texts = await pinned.allInnerTexts();
+  const order = prompts.map((prompt) => texts.findIndex((text) => text.includes(prompt)));
+  expect(order).toEqual([...order].sort((a, b) => a - b));
+  await expectComposerClearedForNextMessage(page);
 }
 
-async function expectFailedSubmissionRestored(page: Page, prompt: string): Promise<void> {
-  await expectComposerDraft(page, prompt);
-  await expectComposerEditable(page);
-  await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);
+/**
+ * A send whose connection failed stays in the outbox, pinned with the clock tick and the
+ * retry note; it is retried under the same message ID (ca655bdc93), so it is never taken.
+ */
+async function expectFailedSubmissionKeptForRetry(page: Page, prompt: string): Promise<void> {
+  const pinned = page.getByTestId("pinned-messages").getByTestId("user-message").filter({
+    hasText: prompt,
+  });
+  await expect(pinned.getByTestId("delivery-tick-clock")).toBeVisible();
+  await expect(pinned).toContainText("Retrying:");
+  await expect(pinned.getByTestId("delivery-tick-taken")).toHaveCount(0);
+  await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
+  await expectComposerClearedForNextMessage(page);
 }
 
 async function expectInterruptedTurnOrderAfterReconnect(
@@ -365,12 +396,13 @@ async function expectInterruptedTurnOrderAfterReconnect(
   try {
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
     await expectComposerVisible(page);
+    await selectInterruptingSend(page);
     await agent.client.sendAgentMessage(agent.agentId, "Start the turn that will be interrupted.");
     await expect(page.getByRole("button", { name: /stop|cancel/i }).first()).toBeVisible();
     await expect(page.getByText("Cycle 1", { exact: true })).toBeVisible();
-    await queueMessage(page, prompt);
+    await fillComposerDraft(page, prompt);
     gate.setAgentStreamSuppressed(true);
-    await page.getByRole("button", { name: "Send queued message now" }).click();
+    await composerLocator(page).press("Enter");
     const promptRow = page.getByTestId("user-message").filter({ hasText: prompt });
     await expect(promptRow).toBeVisible();
     await gate.waitForServerMessage("send_agent_message_response");
@@ -446,10 +478,16 @@ async function expectProviderAcknowledgementBeforeRpcAcceptanceSettlesSubmission
     await gate.waitForHeldServerMessage();
     await gate.waitForAgentStreamItem("user_message");
     await gate.waitForAgentStreamEvent("turn_started");
+    // Send-state decision (19 Dec) and ca655bdc93: the daemon's turn_started is what
+    // shows the turn as working, even while the send's RPC response is still held.
+    await expectInlineWorkingIndicator(page);
     gate.releaseHeldServerMessage();
     await expect(userMessage).toHaveAttribute("aria-busy", "false");
     await gate.drop();
-    await expectInlineWorkingIndicator(page);
+    // Send-state decision (19 Dec) and 97122f504c (G13): with the host gone nothing
+    // confirms the turn is still running, so it shows as last known, not working. The settled
+    // row stays settled.
+    await expect(page.getByTestId("turn-working-indicator")).toHaveCount(0);
     await expect(userMessage).toHaveAttribute("aria-busy", "false");
 
     await agent.client.waitForFinish(agent.agentId, 30_000);
@@ -477,12 +515,13 @@ async function expectLegacyAssistantStartsAfterInterruptedPrompt(
   try {
     await openAgentRoute(page, { workspaceId: agent.workspaceId, agentId: agent.agentId });
     await expectComposerVisible(page);
+    await selectInterruptingSend(page);
     await agent.client.sendAgentMessage(agent.agentId, "Start the interrupted answer.");
     await expect(page.getByText("Cycle 1", { exact: true })).toBeVisible();
-    await queueMessage(page, prompt);
+    await fillComposerDraft(page, prompt);
     gate.setAssistantMessageIdsStripped(true);
     gate.setAgentStreamEventSuppressed("turn_canceled", true);
-    await page.getByRole("button", { name: "Send queued message now" }).click();
+    await composerLocator(page).press("Enter");
     const promptRow = page.getByTestId("user-message").filter({ hasText: prompt });
     const replacementAnswer = page.getByText("(end of synthetic stream)", { exact: true }).last();
     await expect(promptRow).toBeVisible();
@@ -840,14 +879,13 @@ test.describe("Agent message submission", () => {
 
       gate.holdNextClientRequest("send_agent_message_request");
       await fillComposerDraft(page, "Replace the running turn without duplicating its action.");
-      await expect(page.getByRole("button", { name: "Send and steer", exact: true })).toHaveCount(
-        1,
-      );
+      // A plain Send queues; "Send now" is the submit into the running turn (0020068379).
+      await expect(page.getByRole("button", { name: "Queue message", exact: true })).toHaveCount(1);
       await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toHaveCount(0);
       await expect(page.getByRole("button", { name: "Interrupt agent", exact: true })).toHaveCount(
         0,
       );
-      await composerLocator(page).press("Enter");
+      await sendDraftNow(page);
       await gate.waitForHeldClientRequest();
 
       await expect(page.getByRole("button", { name: "Stop agent", exact: true })).toHaveCount(1);
@@ -877,7 +915,7 @@ test.describe("Agent message submission", () => {
       await submitMessage(page, "Keep running until the queued turn is ready.");
       await expectRunningAgentChrome(page, title);
       await queueMessage(page, secondPrompt);
-      await expect(page.getByRole("button", { name: "Send queued message now" })).toBeVisible();
+      await expectQueuedForAgent(page, secondPrompt);
 
       gate.holdNextServerMessage("cancel_agent_response");
       await page.getByRole("button", { name: "Stop agent", exact: true }).click();
@@ -989,12 +1027,13 @@ test.describe("Agent message submission", () => {
   }) => {
     const prompt = "Restore this rejected submission.";
     await submitMessageThatWillBeRejected(page, prompt);
-    await expectRejectedSubmissionRestored(page, { prompt, ...rejectionScenario });
     await expectRejectedPromptBeforeError(page, prompt, rejectionScenario.errorMessage);
-    await retryRestoredSubmission(page, prompt);
+    await expectComposerClearedForNextMessage(page);
+    await expect(page.getByTestId("turn-working-indicator")).toHaveCount(0);
+    await sendRejectedMessageAgain(page, prompt);
   });
 
-  test("restores an ambiguous Steer failure without retrying or interrupting", async ({
+  test("steers once after an ambiguous Steer failure, without interrupting", async ({
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -1007,27 +1046,30 @@ test.describe("Agent message submission", () => {
       featureValues: { mockSteerAmbiguousFailures: 1 },
     });
     try {
-      await configureSteerInSettings(page);
-      await page.goBack();
       await expectComposerVisible(page);
       await expectAgentReadyToInterrupt(page);
       const sendsBefore = gate.getClientRequestCount("send_agent_message_request");
       const cancelsBefore = gate.getClientRequestCount("cancel_agent_request");
 
-      await submitMessageThatWillBeRejected(page, prompt);
-      await expectRejectedSubmissionRestored(page, {
-        prompt,
-        errorMessage: "Requested mock steer transport failure",
-        preservesActiveTurn: true,
-      });
-      await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(0);
+      // The outbox retries a transport failure under the same message ID, so the daemon's
+      // receipts take it once (ca655bdc93, outbox/sender.ts).
+      await submitMessageThatWillBeRejected(page, prompt, { sendNow: true });
+      await expectComposerClearedForNextMessage(page);
+      await expect
+        .poll(() => gate.getClientRequestCount("send_agent_message_request"))
+        .toBeGreaterThan(sendsBefore + 1);
+      await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toHaveCount(1);
+      await expect(
+        page.getByTestId("pinned-messages").getByTestId("user-message").filter({ hasText: prompt }),
+      ).toHaveCount(0, { timeout: 30_000 });
+      await expect(page.getByTestId("turn-working-indicator")).toBeVisible();
 
-      expect(gate.getClientRequestCount("send_agent_message_request")).toBe(sendsBefore + 1);
+      const sends = gate.getClientRequests("send_agent_message_request").slice(sendsBefore);
+      expect(new Set(sends.map((send) => send.messageId)).size).toBe(1);
+      for (const send of sends) {
+        expect(send).toMatchObject({ text: prompt, activeTurnBehavior: "steer" });
+      }
       expect(gate.getClientRequestCount("cancel_agent_request")).toBe(cancelsBefore);
-      expect(gate.getClientRequests("send_agent_message_request").at(-1)).toMatchObject({
-        text: prompt,
-        activeTurnBehavior: "steer",
-      });
     } finally {
       gate.restore();
       await agent.cleanup();
@@ -1045,12 +1087,11 @@ test.describe("Agent message submission", () => {
       prompt: "Keep this turn active while the user steers it.",
     });
     try {
-      await configureSteerInSettings(page);
-      await page.goBack();
       await expectComposerVisible(page);
       await expectAgentReadyToInterrupt(page);
       gate.holdNextServerMessage("send_agent_message_response");
-      await submitMessage(page, "hello");
+      await fillComposerDraft(page, "hello");
+      await sendDraftNow(page);
       await gate.waitForHeldServerMessage("send_agent_message_response");
       await expect(page.getByText("hello", { exact: true })).toHaveCount(1);
       await expect(page.getByText(/^Worked for/)).toHaveCount(0);
@@ -1105,7 +1146,7 @@ test.describe("Agent message submission", () => {
     await replaySteeredSleepTurnInBrowser(page, testInfo, "codex");
   });
 
-  test("restores overlapping queued sends when their connection fails", async ({
+  test("keeps overlapping queued sends for retry when their connection fails", async ({
     page,
   }, testInfo) => {
     test.setTimeout(120_000);
@@ -1118,13 +1159,13 @@ test.describe("Agent message submission", () => {
     const prompts = ["Restore the first queued send.", "Restore the second queued send."];
     try {
       await queueMessage(page, prompts[0]);
-      await queueMessage(page, prompts[1]);
-      await page.getByRole("button", { name: "Send queued message now" }).first().click();
       await gate.waitForRequest(1);
-      await page.getByRole("button", { name: "Send queued message now" }).first().click();
+      await queueMessage(page, prompts[1]);
       await gate.waitForRequest(2);
+      expect((await gate.waitForRequest(1)).activeTurnBehavior).not.toBe("steer");
+      expect((await gate.waitForRequest(2)).activeTurnBehavior).not.toBe("steer");
       await gate.disconnect();
-      await expectQueuedSendFailuresRestored(page, prompts);
+      await expectQueuedSendFailuresKeptForRetry(page, prompts);
     } finally {
       await agent.cleanup();
     }
@@ -1145,7 +1186,7 @@ test.describe("Agent message submission", () => {
       page.getByTestId("user-message").filter({ hasText: "Start an unrelated turn." }),
     ).toBeVisible();
     await unrelatedRunningScenario.gate.disconnect();
-    await expectFailedSubmissionRestored(page, prompt);
+    await expectFailedSubmissionKeptForRetry(page, prompt);
   });
 
   test("keeps a submitted prompt before its response when canonical history arrives", async ({

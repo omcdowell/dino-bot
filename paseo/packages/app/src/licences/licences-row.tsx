@@ -2,18 +2,19 @@
  * Settings -> About -> Licences (release/app): the product notice (public build), the app's own
  * licence (Apache-2.0, Paseo, Copyright (c) 2025-present Mohamed Boudra, modified by us), the host
  * software the installer sets up (bots and push plugins, pi-optchat, pi, herdr, Node), and every bundled
- * npm package's licence (scripts/gen-licences.mjs writes licences.generated.json).
+ * npm package's licence (scripts/gen-licences.mjs writes licences.generated.txt). The list (about
+ * 780 kB of JSON) ships as a text asset and is read when the screen opens, not bundled (R6).
  */
-import { memo, useCallback, useMemo, useState } from "react";
-import { FlatList, Modal, Pressable, Text, View } from "react-native";
-import type { ListRenderItem } from "react-native";
+import { memo, useCallback, useEffect, useState } from "react";
+import { ActivityIndicator, Modal, Pressable, Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import ChevronRight from "lucide-react-native/icons/chevron-right";
 import X from "lucide-react-native/icons/x";
 import { settingsStyles } from "@/styles/settings";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import type { Theme } from "@/styles/theme";
-import data from "./licences.generated.json";
+import licencesAsset from "./licences.generated.txt";
+import { readTextAsset } from "@/on-demand/text-asset";
 import { APP_DISPLAY_NAME } from "@/constants/flavour";
 import {
   electronRuntimeFromUserAgent,
@@ -21,6 +22,7 @@ import {
   type LicenceData,
   type LicenceRow,
 } from "./licences-model";
+import { LicencesList } from "./licences-list";
 import { isPublicDesktopApp } from "@/desktop/public-desktop";
 import { getDesktopHost } from "@/desktop/host";
 
@@ -40,7 +42,6 @@ const ThemedX = withUnistyles(X);
 const foregroundColorMapping = (theme: Theme) => ({
   color: theme.colors.foreground,
 });
-const keyOf = (row: LicenceRow) => row.key;
 
 export function LicencesRow() {
   const [open, setOpen] = useState(false);
@@ -98,18 +99,42 @@ const LicenceItem = memo(function LicenceItem({
   );
 });
 
+type LicencesLoad =
+  | { status: "loading" }
+  | { status: "error" }
+  | { status: "ready"; rows: LicenceRow[] };
+
+async function loadLicenceRows(): Promise<LicenceRow[]> {
+  const data = JSON.parse(await readTextAsset(licencesAsset)) as LicenceData;
+  return licenceRows(data, APP_DISPLAY_NAME, electronRuntime());
+}
+
 function LicencesModal({ onClose }: { onClose: () => void }) {
-  const rows = useMemo(
-    () => licenceRows(data as LicenceData, APP_DISPLAY_NAME, electronRuntime()),
-    [],
-  );
+  const [load, setLoad] = useState<LicencesLoad>({ status: "loading" });
+  useEffect(() => {
+    let live = true;
+    void (async () => {
+      let next: LicencesLoad;
+      try {
+        next = { status: "ready", rows: await loadLicenceRows() };
+      } catch {
+        next = { status: "error" };
+      }
+      if (live) setLoad(next);
+    })();
+    return () => {
+      live = false;
+    };
+  }, []);
   const [expanded, setExpanded] = useState<string | null>(null);
   const toggle = useCallback(
     (key: string) => setExpanded((current) => (current === key ? null : key)),
     [],
   );
-  const renderItem = useCallback<ListRenderItem<LicenceRow>>(
-    ({ item }) => <LicenceItem row={item} expanded={expanded === item.key} onToggle={toggle} />,
+  const renderRow = useCallback(
+    (row: LicenceRow) => (
+      <LicenceItem row={row} expanded={expanded === row.key} onToggle={toggle} />
+    ),
     [expanded, toggle],
   );
   return (
@@ -126,14 +151,15 @@ function LicencesModal({ onClose }: { onClose: () => void }) {
             <ThemedX size={20} uniProps={foregroundColorMapping} />
           </Pressable>
         </View>
-        <FlatList
-          data={rows}
-          keyExtractor={keyOf}
-          initialNumToRender={20}
-          extraData={expanded}
-          contentContainerStyle={styles.list}
-          renderItem={renderItem}
-        />
+        {load.status === "ready" ? <LicencesList rows={load.rows} renderRow={renderRow} /> : null}
+        {load.status === "loading" ? (
+          <ActivityIndicator style={styles.status} testID="licences-loading" />
+        ) : null}
+        {load.status === "error" ? (
+          <Text style={[styles.meta, styles.status]} testID="licences-error">
+            The licence list could not be read.
+          </Text>
+        ) : null}
       </View>
     </Modal>
   );
@@ -153,9 +179,9 @@ const styles = StyleSheet.create((theme) => ({
     fontWeight: "600",
     color: theme.colors.foreground,
   },
-  list: {
-    paddingHorizontal: theme.spacing[4],
-    paddingBottom: theme.spacing[8],
+  status: {
+    marginTop: theme.spacing[8],
+    alignSelf: "center",
   },
   item: {
     paddingVertical: theme.spacing[3],

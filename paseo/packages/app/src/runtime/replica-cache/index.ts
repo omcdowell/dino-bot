@@ -33,6 +33,8 @@ import {
   type ReplicaRowKind,
   type ReplicaRowStore,
 } from "./row-store";
+import { createSaveSchedule } from "../save-schedule";
+import { replayUnloadJournal, type UnloadJournal, type UnloadJournalGroup } from "./unload-journal";
 import { DEVICE_SERVER_ID } from "./row-store-schema";
 import { utf8ByteLength } from "./row-store-sqlite";
 import {
@@ -399,6 +401,11 @@ interface ReplicaCacheOptions {
    * more than the device cap minus what they still hold.
    */
   budget?: PhoneBudget;
+  /**
+   * Web only (unload-journal.ts): where pending and in-flight changes go at `pagehide`, replayed
+   * into the store before the next start's first read. Native passes none.
+   */
+  unloadJournal?: UnloadJournal | null;
 }
 
 const REPLICA_BUDGET_NAME = "replica";
@@ -1003,7 +1010,15 @@ export class ReplicaCache {
   private readonly invalidatedHosts = new Set<string>();
   private readonly maxBytes: number;
   private totalBytes = 0;
-  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  /**
+   * Later changes are batched (PERSIST_DELAY_MS); a row with no saved copy yet is written on the
+   * next tick (see save-schedule.ts: a chat opened just before the app closed was never saved).
+   */
+  private readonly saves = createSaveSchedule(() => this.flushPending(), PERSIST_DELAY_MS);
+  private firstCopyQueued = false;
+  /** Changes drained by the running write until the store has them (journaled at unload). */
+  private inFlight: PendingReplicaChanges | null = null;
+  private readonly unloadJournal: UnloadJournal | null;
   private writeQueue: Promise<void> = Promise.resolve();
   private preparePromise: Promise<void> | null = null;
   private storedIndexPromise: Promise<void> | null = null;
@@ -1016,6 +1031,7 @@ export class ReplicaCache {
     this.maxBytes = Math.max(options.maxBytes ?? MAX_CACHE_BYTES, 0);
     this.clearLegacyCache = options.clearLegacyCache ?? clearLegacyReplicaCache;
     this.budget = options.budget ?? null;
+    this.unloadJournal = options.unloadJournal ?? null;
     this.budget?.register(REPLICA_BUDGET_NAME, "log", { usedBytes: () => this.totalBytes });
   }
 
@@ -1432,6 +1448,88 @@ export class ReplicaCache {
     await this.syncPending();
   }
 
+  /**
+   * Whether the device holds a copy of this chat (stored or about to be written); undefined until
+   * the stored index has loaded.
+   */
+  hasStoredTimeline(serverId: string, agentId: string): boolean | undefined {
+    const key = { serverId, kind: "timeline" as const, id: agentId };
+    if (this.pendingUpserts.has(pendingRowKey(key))) return true;
+    if (!this.storedRowsLoaded) return undefined;
+    return this.storedRows.get(serverId)?.has(rowKey(key)) === true;
+  }
+
+  /**
+   * The page is unloading (web `pagehide`): IndexedDB drops writes started or still running now,
+   * so every change it does not hold yet goes to the unload journal, synchronously. Oldest first,
+   * so a journal cut to size keeps the newest. No-op without a journal (native).
+   */
+  writeUnloadJournal(): void {
+    if (!this.unloadJournal) return;
+    try {
+      const groups = [
+        ...(this.inFlight ? this.journalGroups(this.inFlight) : []),
+        ...this.journalGroups({
+          upserts: [...this.pendingUpserts.values()],
+          deletes: [...this.pendingDeletes.values()],
+          baselines: this.pendingBaselines,
+        }),
+      ];
+      this.unloadJournal.write(groups, Date.now());
+    } catch {
+      // Unloading: the batched write may still land.
+    }
+  }
+
+  /** The rows `persist` would write for these changes, one group per change that lands whole. */
+  private journalGroups(pending: PendingReplicaChanges): UnloadJournalGroup[] {
+    const groups: UnloadJournalGroup[] = [];
+    for (const key of pending.deletes) {
+      const deletes: ReplicaRowKey[] = [key];
+      if (key.kind === "timeline") {
+        deletes.push(chatCursorRowKey(key.serverId, key.id));
+        for (const page of this.agentPages(key.serverId, key.id)) deletes.push(page.key);
+      }
+      groups.push({ upserts: [], deletes, onlyIfComplete: key.kind === "cursor" });
+    }
+    for (const upsert of pending.upserts) {
+      if (upsert.kind === "timeline") {
+        const rows = this.materializeTimeline(upsert.serverId, upsert.id, upsert.value);
+        const cursorKey = chatCursorRowKey(upsert.serverId, upsert.id);
+        const range = upsert.value.range;
+        if (range) {
+          rows.upserts.push({
+            ...cursorKey,
+            payload: JSON.stringify({ e: range.epoch, s: range.endSeq }),
+          });
+        } else rows.deletes.push(cursorKey);
+        groups.push(rows);
+        continue;
+      }
+      const row = this.materializeUpsert(upsert);
+      const onlyIfComplete = upsert.kind === "cursor" || upsert.kind === "checkpoint";
+      groups.push(
+        row
+          ? { upserts: [row], deletes: [], onlyIfComplete }
+          : { upserts: [], deletes: [upsert], onlyIfComplete },
+      );
+    }
+    for (const serverId of pending.baselines) {
+      const replaced = new Set(
+        pending.upserts
+          .filter((row) => row.serverId === serverId && !isTimelineKind(row.kind))
+          .map(rowKey),
+      );
+      const deletes = [...(this.storedRows.get(serverId)?.values() ?? [])]
+        .filter(
+          (row) => !isTimelineKind(row.kind) && row.kind !== "cursor" && !replaced.has(rowKey(row)),
+        )
+        .map(({ serverId: host, kind, id }) => ({ serverId: host, kind, id }));
+      if (deletes.length > 0) groups.push({ upserts: [], deletes, onlyIfComplete: true });
+    }
+    return groups;
+  }
+
   /** Resolves to whether every pending change reached the store. */
   private async syncPending(): Promise<boolean> {
     const persisted = await this.persist();
@@ -1444,15 +1542,13 @@ export class ReplicaCache {
   }
 
   private async persist(): Promise<boolean> {
-    if (this.persistTimer) {
-      clearTimeout(this.persistTimer);
-      this.persistTimer = null;
-    }
+    this.saves.cancel();
     if (!this.hasPendingChanges()) return true;
     const write = this.writeQueue
       .catch(() => undefined)
       .then(async () => {
         const pending = this.drainPendingChanges();
+        this.inFlight = pending;
         try {
           await this.prepareStore();
           await this.ensureStoredIndex();
@@ -1466,10 +1562,12 @@ export class ReplicaCache {
             if (!evicted.has(serverId)) this.invalidatedHosts.delete(serverId);
           }
         } catch {
+          this.inFlight = null;
           this.restorePendingChanges(pending);
           if (this.hasPendingChanges()) this.schedulePersist();
           return false;
         }
+        this.inFlight = null;
         return true;
       });
     // The queue only sequences writes; every consumer decides for itself what a failure means.
@@ -1487,11 +1585,18 @@ export class ReplicaCache {
   private queueUpsert(row: StructuredReplicaUpsert): void {
     const key = pendingRowKey(row);
     this.pendingDeletes.delete(key);
+    // Re-inserted, so the map runs from least to most recently changed (the unload journal keeps
+    // the newest when it has to cut).
+    this.pendingUpserts.delete(key);
     this.pendingUpserts.set(key, row);
+    if (!this.storedRows.get(row.serverId)?.has(rowKey(row)) && this.saves.firstCopy(key)) {
+      this.firstCopyQueued = true;
+    }
   }
 
   private queueDelete(key: ReplicaRowKey): void {
     const pendingKey = pendingRowKey(key);
+    this.saves.forget(pendingKey);
     this.pendingUpserts.delete(pendingKey);
     this.pendingDeletes.set(pendingKey, key);
   }
@@ -1870,10 +1975,23 @@ export class ReplicaCache {
   private prepareStore(): Promise<void> {
     this.preparePromise ??= (async () => {
       await this.rowStore.open();
+      await this.replayUnloadJournal();
       // COMPAT(replica-blob-cache): remove after 2026-11
       await this.clearLegacyCache().catch(() => undefined);
     })();
     return this.preparePromise;
+  }
+
+  /** What the last page wrote at unload reaches the store before anything reads it. */
+  private async replayUnloadJournal(): Promise<void> {
+    const journal = this.unloadJournal?.take();
+    if (!journal) return;
+    try {
+      await replayUnloadJournal(this.rowStore, journal);
+      this.unloadJournal?.remove(journal);
+    } catch {
+      // Kept for the next start; replaying it again changes nothing newer.
+    }
   }
 
   private ensureStoredIndex(): Promise<void> {
@@ -1918,10 +2036,11 @@ export class ReplicaCache {
   }
 
   private schedulePersist(): void {
-    if (this.persistTimer) return;
-    this.persistTimer = setTimeout(() => {
-      this.persistTimer = null;
-      void this.flushPending();
-    }, PERSIST_DELAY_MS);
+    if (this.firstCopyQueued) {
+      this.firstCopyQueued = false;
+      this.saves.soon();
+    } else {
+      this.saves.later();
+    }
   }
 }

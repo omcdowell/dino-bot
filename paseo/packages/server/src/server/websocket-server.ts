@@ -493,6 +493,8 @@ function resolveCapabilityReason(params: {
   return state.message;
 }
 
+const VOICE_MODE_REMOVED_REASON = "Voice mode is no longer available. Dictation still works.";
+
 function buildServerCapabilities(params: {
   readiness: SpeechReadinessSnapshot | null;
 }): ServerCapabilities | undefined {
@@ -509,13 +511,11 @@ function buildServerCapabilities(params: {
           readiness,
         }),
       }),
-      voice: toServerCapabilityState({
-        state: readiness.realtimeVoice,
-        reason: resolveCapabilityReason({
-          state: readiness.realtimeVoice,
-          readiness,
-        }),
-      }),
+      // COMPAT(voice-mode-removed): added in v0.11.3, remove after 2027-06-19 once client floor >= v0.11.3.
+      // Apps released before voice mode was removed
+      // require `voice.voice`; without it they drop the whole capability object and lose the
+      // dictation state too. Remove once no supported app reads it.
+      voice: { enabled: false, reason: VOICE_MODE_REMOVED_REASON },
     },
   };
 }
@@ -734,8 +734,6 @@ export class VoiceAssistantWebSocketServer {
   private dictation!: {
     finalTimeoutMs?: number;
   } | null;
-  private readonly voiceSpeakHandlers = new Map<string, VoiceSpeakHandler>();
-  private readonly voiceCallerContexts = new Map<string, VoiceCallerContext>();
   private readonly workspaceSetupSnapshots = new Map<string, WorkspaceSetupSnapshot>();
   private readonly workspaceSetupRuntime: WorkspaceSetupRuntime;
   private readonly providerSnapshotManager: ProviderSnapshotManager;
@@ -2209,9 +2207,6 @@ export class VoiceAssistantWebSocketServer {
       pluginRuntime: this.pluginRuntime,
       orchestrationSkills: this.orchestrationSkills,
       mcpBaseUrl: this.mcpBaseUrl,
-      stt: () => this.speech?.resolveStt() ?? null,
-      sttLanguage: this.speech?.resolveSttLanguage() ?? "en",
-      tts: () => this.speech?.resolveTts() ?? null,
       terminalManager: this.terminalManager,
       providerSnapshotManager: this.providerSnapshotManager,
       hubExecutionAgents: options.hubExecutionAgents,
@@ -2225,25 +2220,6 @@ export class VoiceAssistantWebSocketServer {
       getDaemonTcpHost: this.getDaemonTcpHost ?? undefined,
       serviceProxyPublicBaseUrl: this.serviceProxyPublicBaseUrl,
       resolveScriptHealth: this.resolveScriptHealth ?? undefined,
-      voice: {
-        turnDetection: () => this.speech?.resolveTurnDetection() ?? null,
-      },
-      voiceBridge: {
-        registerVoiceSpeakHandler: (agentId, handler) => {
-          if (this.voiceSpeakHandlers.has(agentId))
-            throw new Error("Voice mode is already active for this agent");
-          this.voiceSpeakHandlers.set(agentId, handler);
-        },
-        unregisterVoiceSpeakHandler: (agentId) => {
-          this.voiceSpeakHandlers.delete(agentId);
-        },
-        registerVoiceCallerContext: (agentId, context) => {
-          this.voiceCallerContexts.set(agentId, context);
-        },
-        unregisterVoiceCallerContext: (agentId) => {
-          this.voiceCallerContexts.delete(agentId);
-        },
-      },
       dictation:
         this.dictation || this.speech
           ? {
@@ -2960,12 +2936,14 @@ export class VoiceAssistantWebSocketServer {
     });
   }
 
-  public resolveVoiceSpeakHandler(callerAgentId: string): VoiceSpeakHandler | null {
-    return this.voiceSpeakHandlers.get(callerAgentId) ?? null;
+  // Voice mode was removed, so no agent has a voice speak handler or caller context. These
+  // stay until bootstrap.ts stops passing them to the agent MCP tools (owned by another change).
+  public resolveVoiceSpeakHandler(_callerAgentId: string): VoiceSpeakHandler | null {
+    return null;
   }
 
-  public resolveVoiceCallerContext(callerAgentId: string): VoiceCallerContext | null {
-    return this.voiceCallerContexts.get(callerAgentId) ?? null;
+  public resolveVoiceCallerContext(_callerAgentId: string): VoiceCallerContext | null {
+    return null;
   }
 
   private async detachSocket(

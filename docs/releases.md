@@ -93,19 +93,27 @@ more per archive with the default).
    check must say PASS; it is not part of `npm test` because it spends real tokens.
 3. `build/publish-public.sh` (dry run by default) builds the one-commit public tree, checks it
    (`build/public-check.mjs`, `build/private-guard.sh`, gitleaks) and, with `--for-real`, pushes
-   `main` (one commit, every folder); with `TAG=v<semver>` it also pushes the tag. The tag must be `v` plus
-   `version` in `lib/product.json` (the release workflow checks it; the install shows it in
+   `main` (one commit, every folder); with `TAG=v<semver>-rc.<n>` it also pushes that candidate tag. The
+   candidate must be `v` plus `version` in `lib/product.json`, plus `-rc.<n>` (the release workflow checks it; the install shows it in
    `MANIFEST.json` and `dinobot doctor`). The tag also needs its short release notes,
    `release-notes/v<version>.md` (`### New` / `### Fixed`, one plain line per item): they become
    the GitHub release body, followed by a link to the full CHANGELOG.md (`build/release-notes.sh`).
    Without them the release workflow stops in its first job.
-4. The tag starts `.github/workflows/release.yml`: tests, builds linux-x64 and linux-arm64, then
+4. The candidate tag `v<version>-rc.<n>` starts `.github/workflows/release.yml` (draft first, RO1:
+   the version tag itself is never pushed; nothing triggers on it): tests, builds linux-x64 and linux-arm64, then
    darwin-arm64 (macOS minutes count 10x, so only after Linux passed), each on its own runner from
    the tagged commit's folders (`build/ci-build.sh`); adds the compressed cosign binaries
    (`build/cosign-assets.sh`); signs every file keyless with `cosign sign-blob` (only the release
    job has `id-token: write`), re-verifies each with `lib/sigstore-verify.mjs` as clients do,
    checks that each tarball's `node/bin/node` and verifier files match `install.sh`'s pins, and
-   creates the GitHub Release.
+   creates a DRAFT GitHub Release for `v<version>` targeting the built commit (a draft has no git tag
+   yet, is not public and is not `releases/latest`; an earlier candidate's draft is replaced).
+   The release script then checks the draft's assets and publishes it
+   (`gh release edit v<version> --draft=false --latest`), which creates the tag `v<version>`. So a
+   version tag never exists without its Release; a failed run leaves only the candidate tag, and the
+   next try is `-rc.<n+1>` (infrastructure: `gh run rerun <id> --failed` on the same candidate).
+   Signatures name the candidate tag (`release.yml@refs/tags/v<version>-rc.<n>`), which the client
+   identity check (`lib/signing.json` `tagPattern`, a prefix) accepts.
    The `desktop` job builds the desktop app in the same run (below).
 
 Credit guards: no tag while a release run is going; every workflow is tag-only and cancels an

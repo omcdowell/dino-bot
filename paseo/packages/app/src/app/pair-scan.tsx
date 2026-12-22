@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { routeAfterPairing } from "@/onboarding/setup-store";
 import { RELEASE_POLICY } from "@/constants/flavour";
 import { pairFailureHelp } from "@/hosts/pair-deep-link";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 const styles = StyleSheet.create((theme) => ({
   container: {
@@ -128,6 +129,7 @@ const styles = StyleSheet.create((theme) => ({
 }));
 
 export default function PairScanScreen() {
+  useOtaReloadHold("pairing", true);
   const { theme } = useUnistyles();
   const { t } = useTranslation();
   const insets = useSafeAreaInsets();

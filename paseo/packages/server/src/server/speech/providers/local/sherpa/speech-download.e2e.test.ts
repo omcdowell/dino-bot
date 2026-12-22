@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import pino from "pino";
@@ -43,32 +43,6 @@ async function readAllChunks(
   return { chunks, combined: Buffer.concat(chunks) };
 }
 
-function waitForSignal<T>(
-  timeoutMs: number,
-  setup: (resolve: (value: T) => void, reject: (error: Error) => void) => () => void,
-): Promise<T> {
-  return new Promise((resolve, reject) => {
-    let cleanup: (() => void) | null = null;
-    const timeout = setTimeout(() => {
-      cleanup?.();
-      reject(new Error(`Timeout waiting for event after ${timeoutMs}ms`));
-    }, timeoutMs);
-
-    cleanup = setup(
-      (value) => {
-        clearTimeout(timeout);
-        cleanup?.();
-        resolve(value);
-      },
-      (error) => {
-        clearTimeout(timeout);
-        cleanup?.();
-        reject(error);
-      },
-    );
-  });
-}
-
 function toAudioPcmFormat(format: string): string {
   const trimmed = format.trim();
   const lower = trimmed.toLowerCase();
@@ -102,8 +76,9 @@ downloadTest(
       speech: {
         providers: {
           dictationStt: { provider: "local", explicit: true },
-          voiceStt: { provider: "local", explicit: true },
-          voiceTts: { provider: "local", explicit: true },
+          voiceTurnDetection: { provider: "local", explicit: true, enabled: false },
+          voiceStt: { provider: "local", explicit: true, enabled: false },
+          voiceTts: { provider: "local", explicit: true, enabled: false },
         },
         local: {
           modelsDir,
@@ -146,48 +121,6 @@ downloadTest(
       const baseline = await readBaseline();
       expect(wordSimilarity(dictationFinal.text, baseline)).toBeGreaterThan(0.45);
       expect(partialCount).toBeGreaterThan(0);
-
-      const transcriptionPromise = waitForSignal<string>(30000, (resolve, reject) => {
-        const offResult = ctx.client.on("transcription_result", (message) => {
-          if (message.type !== "transcription_result") return;
-          resolve(message.payload.text);
-        });
-        const offError = ctx.client.on("activity_log", (message) => {
-          if (message.type !== "activity_log") return;
-          const payload = message.payload as { type?: unknown; content?: unknown };
-          if (payload.type !== "error") return;
-          const content = typeof payload.content === "string" ? payload.content : null;
-          if (!content) return;
-          reject(new Error(content));
-        });
-        return () => {
-          offResult();
-          offError();
-        };
-      });
-
-      const voiceCwd = mkdtempSync(path.join(tmpdir(), "speech-download-voice-agent-"));
-      const voiceAgent = await ctx.client.createAgent({
-        config: {
-          provider: "codex",
-          cwd: voiceCwd,
-          modeId: "full-access",
-          model: "gpt-5.4-mini",
-          thinkingOptionId: "low",
-        },
-      });
-      await ctx.client.setVoiceMode(true, voiceAgent.id);
-      for (let offset = 0; offset < pcm16.length; offset += chunkBytes) {
-        const chunk = pcm16.subarray(offset, Math.min(pcm16.length, offset + chunkBytes));
-        const isLast = offset + chunkBytes >= pcm16.length;
-        await ctx.client.sendVoiceAudioChunk(chunk.toString("base64"), format, isLast);
-      }
-      const voiceText = (await transcriptionPromise).trim().toLowerCase();
-      if (voiceText.length > 0) {
-        expect(voiceText).toContain("voice note");
-      }
-      await ctx.client.setVoiceMode(false);
-      rmSync(voiceCwd, { recursive: true, force: true });
 
       const ttsText = "This is a voice note.";
       const ttsModelDir = getSherpaOnnxModelDir(modelsDir, "kokoro-en-v0_19");

@@ -34,6 +34,16 @@ ceiling is breached.
 | `bad3g`  | 150 ms, 5% loss, 750 kbit/s        | 300 ms |
 | `loss5`  | 132.5 ms, 5% loss                  | 265 ms |
 
+Loss is random unless a journey sets `deterministicLoss: true` (J11): then each container drops every
+20th arriving data packet (5%) on ingress instead. A journey that compares two windows of one stream
+needs this, because random loss puts a different number of TCP retransmit stalls in each window.
+The drop is on ingress because a drop on the sender's egress is reported to its own TCP, which
+resends at once.
+
+Each lab's bridge network is `--internal`: the containers reach each other and nothing else, so no
+download (a fresh home's speech models, an update check) can share the shaped link. The daemon also
+runs with dictation and voice mode off, so it does not start that download at all.
+
 ## Contract C3
 
 `budgets.json`. A `ceiling` fails the check. A `target` is where the rebuild is heading: it is
@@ -49,11 +59,12 @@ the same change. A measurement that is missing counts as a failure. Sizes are de
 | J3  | merge   | 10 s blackout mid-stream: the visible reply resumes with no gaps or repeats |
 | J4  | merge   | compose offline: the outbox drains on reconnect, each message once, in order |
 | J5  | release | shell: a permission prompt reaches the phone while history loads        |
-| J11 | release | a photo upload during a stream delays tokens by at most 1 RTT (p90)      |
+| J11 | release | a photo upload during a stream delays tokens by at most 1 RTT: per trial, the p90 delay from the daemon's emit against the same stream outside the upload; gated on the median of 5 trials (one lab, 5 client runs, ~3.5 min per profile), because one trial's p90 has a loss-recovery tail that fails unchanged code now and then |
 | J12 | release | link drop mid-upload: the retry resumes from the daemon's offset, file intact |
 | J13 | release | 10 s blackout mid-stream, network back: time until a new send is accepted |
 | J14 | release | short drop with a send queued in it: the send lands without the verify stall |
-| J15 | release | 4 agents streaming beside the open chat: its word lateness (p50/p90), every reply whole |
+| J15 | release | 4 agents streaming beside the open chat: its word lateness from the daemon's emit time (p50/p90; the daemon's own slip reported apart), every reply whole |
+| J16 | release | socket reset with the link up (NAT expiry, daemon restart): time until back and a send is accepted, bytes |
 
 Rollback runs: `LAB_SRV_ENV=K=V,K2=V2` adds daemon env; `LAB_CLIENT_CFG='{"uploadAcks":false}'`
 merges into the client's `DaemonClient` config.
@@ -65,10 +76,10 @@ A journey is a module in `journeys/` exporting `{ id, title, gate, profiles, run
 ## Drivers: the iOS simulator hook
 
 Journeys reach the app only through the driver interface in `driver/interface.mjs`, never through
-Playwright, the `DaemonClient` or a simulator directly. Link control (`down()`/`up()`) is a separate
-object. Today's driver, `driver/client-driver.mjs`, is the real `@getpaseo/client` configured as the
-phone app configures it, plus the app's outbox, reconnect catch-up and sequence gate in their
-smallest form.
+Playwright, the `DaemonClient` or a simulator directly. Link control (`down()`/`up()`, and
+`reset(host)` for J16) is a separate object. Today's driver, `driver/client-driver.mjs`, is the
+real `@getpaseo/client` configured as the phone app configures it, plus the app's outbox,
+reconnect catch-up and sequence gate in their smallest form.
 
 To add the simulator layer: write `driver/simulator-driver.mjs` with the same methods (driving the
 app on the simulator), supply a link for the host's network conditioner, and pass both to the same

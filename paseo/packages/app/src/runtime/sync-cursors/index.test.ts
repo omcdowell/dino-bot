@@ -42,7 +42,9 @@ function chatMessage(agentId: string, requestId: string, reset: boolean): Sessio
 }
 
 /** A table of heads and a stored cursor, as the phone store holds them. */
-function harness(options: { stored?: Map<string, Cursor>; syncCursors?: boolean } = {}) {
+function harness(
+  options: { stored?: Map<string, Cursor>; syncCursors?: boolean; status?: string } = {},
+) {
   const table = new Map<string, AgentSnapshotPayload>();
   const log: string[] = [];
   const pulls: Array<{
@@ -53,6 +55,12 @@ function harness(options: { stored?: Map<string, Cursor>; syncCursors?: boolean 
   const chats: SyncChatPage[] = [];
   let storedHeads: Cursor | null = options.stored?.get("heads") ?? null;
   let handler: ((message: SessionOutboundMessage) => void) | null = null;
+  let status: { status: string } = { status: options.status ?? "connected" };
+  const statusListeners = new Set<(state: { status: string }) => void>();
+  const setStatus = (next: { status: string }) => {
+    status = next;
+    for (const listener of statusListeners) listener(next);
+  };
   let requestCount = 0;
   const sync = new HostSyncCursors({
     readStoredCursors: async () => options.stored ?? new Map(),
@@ -81,7 +89,22 @@ function harness(options: { stored?: Map<string, Cursor>; syncCursors?: boolean 
       };
     },
     sendSyncPull: (request) => pulls.push(request),
-    getLastServerInfoMessage: () => ({ features: { syncCursors: options.syncCursors ?? true } }),
+    getLastServerInfoMessage: () =>
+      status.status === "connected"
+        ? { features: { syncCursors: options.syncCursors ?? true } }
+        : null,
+    subscribeConnectionStatus: (listener) => {
+      statusListeners.add(listener);
+      listener(status);
+      return () => statusListeners.delete(listener);
+    },
+  };
+  /** DaemonClient (re)connect: "connecting", the hello reads rs, then "connected". */
+  const connect = () => {
+    setStatus({ status: "connecting" });
+    const rs = sync.resumeCursors();
+    setStatus({ status: "connected" });
+    return rs;
   };
   return {
     sync,
@@ -91,6 +114,7 @@ function harness(options: { stored?: Map<string, Cursor>; syncCursors?: boolean 
     chats,
     client,
     storedHeads: () => storedHeads,
+    connect,
     send: (message: SessionOutboundMessage) => handler?.(message),
   };
 }
@@ -193,7 +217,7 @@ describe("HostSyncCursors (R9 client contract)", () => {
       }),
     );
     // Reconnect: the client reads the cursors again for its hello.
-    expect(h.sync.resumeCursors().heads).toEqual({ e: "d1", s: 3 });
+    expect(h.connect().heads).toEqual({ e: "d1", s: 3 });
     // The answer to the new hello is a fresh first page, not a continuation.
     h.send(
       headsMessage({
@@ -218,6 +242,35 @@ describe("HostSyncCursors (R9 client contract)", () => {
     ]);
     expect(h.sync.chatAnswered("open")).toBe(true);
     expect(h.sync.chatAnswered("other")).toBe(false);
+  });
+
+  it("attached before connect, the hello asks and attach does not pull", () => {
+    const h = harness({ status: "idle" });
+    h.sync.attach(h.client);
+    expect(h.connect()).toMatchObject({ heads: null });
+    expect(h.pulls).toEqual([]);
+    // A foreground before the answer: heads are already asked for; the chats go again.
+    h.sync.pull();
+    expect(h.pulls.map((p) => Object.keys(p.cursors))).toEqual([["chat:open", "chat:fresh"]]);
+  });
+
+  it("a probe's hello (another client) leaves the attached socket's stream alone", () => {
+    const h = harness();
+    h.sync.attach(h.client);
+    h.pulls.length = 0;
+    const cursor = { e: "d2", s: 9 };
+    h.send(
+      headsMessage({
+        kind: "snapshot",
+        reason: "no_cursor",
+        cursor,
+        heads: [head("a")],
+        next: "a",
+      }),
+    );
+    h.sync.resumeCursors(); // a probe of another connection says hello
+    h.send(headsMessage({ requestId: "req-2", kind: "snapshot", cursor, heads: [head("b")] }));
+    expect(h.log).toEqual(["apply 2/0 replace", "cursor d2:9"]);
   });
 
   it("pulls on attach and on foreground only when the daemon has syncCursors", () => {

@@ -3,32 +3,34 @@ import { describe, expect, test } from "vitest";
 
 import { initializeOpenAiSpeechServices } from "./runtime.js";
 import { OpenAISTT } from "./stt.js";
-import { OpenAITTS } from "./tts.js";
+
+const providers = {
+  dictationStt: { provider: "openai" as const, explicit: true },
+  voiceTurnDetection: { provider: "local" as const, explicit: false, enabled: false },
+  voiceStt: { provider: "local" as const, explicit: false, enabled: false },
+  voiceTts: { provider: "local" as const, explicit: false, enabled: false },
+};
 
 describe("initializeOpenAiSpeechServices", () => {
-  test("uses REST OpenAI STT for voice and dictation", () => {
-    const services = initializeOpenAiSpeechServices({
-      providers: {
-        dictationStt: { provider: "openai", explicit: true },
-        voiceTurnDetection: { provider: "local", explicit: false, enabled: false },
-        voiceStt: { provider: "openai", explicit: true },
-        voiceTts: { provider: "openai", explicit: true },
-      },
-      openaiConfig: {
-        stt: { apiKey: "sk-test" },
-        tts: { apiKey: "sk-test" },
-      },
-      existing: {
-        turnDetectionService: null,
-        sttService: null,
-        ttsService: null,
-        dictationSttService: null,
-      },
+  test("uses REST OpenAI STT for dictation", () => {
+    const service = initializeOpenAiSpeechServices({
+      providers,
+      openaiConfig: { stt: { apiKey: "sk-test" } },
+      existingDictationSttService: null,
       logger: pino({ level: "silent" }),
     });
 
-    expect(services.sttService).toBeInstanceOf(OpenAISTT);
-    expect(services.dictationSttService).toBeInstanceOf(OpenAISTT);
-    expect(services.ttsService).toBeInstanceOf(OpenAITTS);
+    expect(service).toBeInstanceOf(OpenAISTT);
+  });
+
+  test("returns null when OpenAI dictation has no key", () => {
+    const service = initializeOpenAiSpeechServices({
+      providers,
+      openaiConfig: undefined,
+      existingDictationSttService: null,
+      logger: pino({ level: "silent" }),
+    });
+
+    expect(service).toBeNull();
   });
 });

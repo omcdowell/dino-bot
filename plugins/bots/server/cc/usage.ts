@@ -7,9 +7,11 @@
  * restart), so each process is a "run" and the ledger adds what each run grew by to the chat (the Paseo session)
  * that showed it, as pi's session stats do for a pi bot's chat.
  *
- * Compactions run in the TUI with `$.model.complete`, which Claude Code leaves out of its cost (proven: a 100k-token
- * `$.model.complete` left `$.session.usage().cost` at 0; the next turn of the same size cost $0.0105). The engine
- * prices each one from pi's model catalog (`compactorCost`) and the ledger adds it on top: no double counting.
+ * Compactions run in the TUI with `$.model.complete`. Claude Code counts them in its session cost (measured on 2.1.332
+ * and 2.1.354: a 100k-token `$.model.complete` raised it by that call's $0.10; in November it left them out), but not
+ * in its turns' tokens. So the ledger adds their tokens to the chat's figures and not their cost; the engine still
+ * prices each one from pi's model catalog for the per-model sums (`summaries`). A summary run anywhere else (pi, an
+ * engine's own completion, the one-shot SDK call) is in no session's cost: the ledger adds its cost too.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -30,7 +32,7 @@ export interface CcRunUsage {
   run: string;
   /** The context window and its fill (`tokens`: the last response's input side; `estimate`: a local count). */
   context?: { window?: number; tokens?: number; estimate?: number };
-  /** Claude Code's session cost so far, in US$ (its /cost; without `$.model.complete` calls). */
+  /** Claude Code's session cost so far, in US$ (its /cost, `$.model.complete` calls included). */
   costUsd?: number;
   /** The tokens of this process's turns so far, summed. */
   tokens?: CcTokens;
@@ -51,7 +53,7 @@ interface LedgerFile {
   /** Each TUI process's figures as last seen (newest last). */
   runs: Record<string, Totals>;
   /** Each chat's sums and last context. */
-  sessions: Record<string, Totals & { window?: number; used?: number }>;
+  sessions: Record<string, Totals & { window?: number; used?: number; summaries?: Record<string, Totals & { n: number }> }>;
   rateLimits?: CcRunUsage["rateLimits"];
   /** When Claude Code last reported `rateLimits` (ISO): the usage card says how old its windows are. */
   rateLimitsAt?: string;
@@ -125,11 +127,20 @@ export class CcUsageLedger {
     this.save();
   }
 
-  /** A cost Claude Code does not count (a compaction): added to `session`. */
-  extra(session: string, t: CcTokens | undefined, usd: number): ProviderUsage {
+  /**
+   * A cost outside a run's figures (a compaction, an agy prompt's tokens): added to `session`. `summary` names what a
+   * summary ran on ("<engine> <model>"): its sums are kept apart too, under the chat's `summaries`. `inRun`: the
+   * session's own cost has it (a `$.model.complete`), so only its tokens are added to the chat.
+   */
+  extra(session: string, t: CcTokens | undefined, usd: number, summary?: string, inRun = false): ProviderUsage {
     const s = this.session(session);
     const add = totalsOf(t, usd);
-    for (const k of ["usd", "input", "cached", "output"] as const) s[k] += add[k];
+    for (const k of ["usd", "input", "cached", "output"] as const) if (!(inRun && k === "usd")) s[k] += add[k];
+    if (summary) {
+      const by = ((s.summaries ??= {})[summary] ??= { n: 0, ...ZERO });
+      by.n += 1;
+      for (const k of ["usd", "input", "cached", "output"] as const) by[k] += add[k];
+    }
     this.save();
     return this.usage(session)!;
   }
@@ -223,4 +234,10 @@ export function priceOf(t: CcTokens, price: ModelPrice): number {
   const tier = [...(price.tiers ?? [])].sort((a, b) => b.inputTokensAbove - a.inputTokensAbove).find((x) => input + read + write > x.inputTokensAbove);
   const p = tier ?? price;
   return (input * p.input + num(t.output_tokens) * p.output + read * p.cacheRead + write * p.cacheWrite) / 1e6;
+}
+
+/** Where a summary's usage is kept in the ledger (`sessions.<chat>.summaries`): "<engine> <model>". */
+export function summaryKey(u: { kind: string; engine?: string; model?: string | null }): string | undefined {
+  if (u.kind !== "compaction") return undefined;
+  return `${u.engine ?? "?"} ${u.model ?? "(default model)"}`;
 }

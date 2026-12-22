@@ -139,16 +139,9 @@ export const zhCN: TranslationResources = {
       interrupt: "中断",
     },
     voice: {
-      enableVoiceMode: "启用语音模式",
-      voiceMode: "语音模式",
-      unmuteVoiceMode: "取消静音语音模式",
-      muteVoiceMode: "静音语音模式",
       stopDictation: "停止听写",
       startDictation: "开始听写",
-      unmuteVoice: "取消静音",
-      muteVoice: "静音",
       dictation: "听写",
-      interruptBeforeVoice: "启动语音模式前请先中断 Agent",
     },
     attachments: {
       addImage: "添加照片或视频",
@@ -1616,13 +1609,6 @@ export const zhCN: TranslationResources = {
       copied: "已复制",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "静音 realtime voice",
-      unmute: "取消静音 realtime voice",
-      stop: "停止 realtime voice 并中断 turn",
-    },
-  },
   rewind: {
     tooltip: "回退到此消息",
     warning: "此操作无法撤销",
@@ -1911,6 +1897,11 @@ export const zhCN: TranslationResources = {
       connectedHosts: "已连接的 Host",
       offline: "离线",
       versionDiffers: "版本与此设备不同",
+      otaUpdate: {
+        ready: "更新 {{id}} 已就绪",
+        restart: "重启以应用",
+        restartFailed: "无法重启",
+      },
       releaseChannel: {
         label: "发布通道",
         description: "切换到 Beta 可更早获取更新并参与改进",
@@ -2047,12 +2038,10 @@ export const zhCN: TranslationResources = {
         cycleTheme: "循环切换主题",
         focusMessageInput: "聚焦消息输入框",
         cycleAgentMode: "循环切换代理模式",
-        toggleVoiceMode: "切换语音模式",
         startStopDictation: "开始/停止听写",
         interruptAgent: "中断 Agent",
         sendMessage: "发送消息",
         queueMessage: "消息排队",
-        muteUnmuteVoiceMode: "静音/取消静音语音模式",
         switchProject: "切换项目",
       },
       helpNotes: {
@@ -2363,5 +2352,15 @@ export const zhCN: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "正在重新连接 {{host}}…",
+      reasons: {
+        magicDnsFailing: "MagicDNS 无法解析名称",
+        providerUnreachable: "无法从主机访问提供商",
+      },
+    },
+  },
 };

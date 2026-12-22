@@ -21,9 +21,11 @@ export async function readVerticalGap(upper: Locator, lower: Locator): Promise<n
 
 /**
  * A compact sheet slides up into place, so anything measured across two reads
- * has to wait for the surface to stop moving first.
+ * has to wait for the surface to stop moving first. Before it slides, it is parked
+ * below the screen and does not move either, so it must be on screen as well.
  */
 export async function waitForSettledPosition(locator: Locator): Promise<void> {
+  await expect(locator).toBeInViewport();
   let previousTop: number | null = null;
   await expect
     .poll(

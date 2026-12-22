@@ -1,6 +1,7 @@
 const { getDefaultConfig } = require("expo/metro-config");
 const { resolve } = require("metro-resolver");
 const path = require("path");
+const { createHash } = require("node:crypto");
 
 const projectRoot = __dirname;
 const appNodeModulesRoot = path.resolve(projectRoot, "node_modules");
@@ -17,6 +18,24 @@ const customWebPlatform = (process.env.PASEO_WEB_PLATFORM ?? "")
 
 const config = getDefaultConfig(projectRoot);
 const defaultResolveRequest = config.resolver.resolveRequest ?? resolve;
+
+// The app config is inlined into transformed modules (expo-constants' manifest: flavour, app name,
+// version), but Metro's transform cache is keyed by file contents, not by the config. A warm cache
+// from a build of another flavour (PASEO_FLAVOUR=public) would hand this build that build's
+// config. Keying the cache by the evaluated public config, as the bundle sees it, makes a build
+// with another flavour, version or OTA setting transform afresh.
+config.cacheVersion = [config.cacheVersion, resolveAppConfigCacheKey()].filter(Boolean).join(":");
+
+function resolveAppConfigCacheKey() {
+  // expo depends on @expo/config (the app does not): resolve it the way expo's own CLI does.
+  const expoRoot = path.dirname(require.resolve("expo/package.json"));
+  const { getConfig } = require(require.resolve("@expo/config", { paths: [expoRoot] }));
+  const { exp } = getConfig(projectRoot, {
+    skipSDKVersionRequirement: true,
+    isPublicConfig: true,
+  });
+  return `app-config-${createHash("sha256").update(JSON.stringify(exp)).digest("hex")}`;
+}
 
 // Keep app exports deterministic across dev machines and CI. Metro's Watchman
 // crawler behavior depends on the host Watchman build/capabilities, while the
@@ -84,7 +103,15 @@ const lucideContextPath = path.join(
   "../esm/context.mjs",
 );
 
+// The browser e2e suite runs against a production web export (e2e/support/global-setup.ts) and
+// some specs count React commits through <Profiler> (utils/render-profiler.tsx), which only
+// reports in development or in React DOM's profiling build. That export sets this flag.
+const useReactProfilingBuild = process.env.PASEO_WEB_REACT_PROFILING === "1";
+
 config.resolver.resolveRequest = (context, moduleName, platform) => {
+  if (useReactProfilingBuild && platform === "web" && moduleName === "react-dom/client") {
+    return defaultResolveRequest(context, "react-dom/profiling", platform);
+  }
   if (moduleName === "lucide-react-native/context") {
     return { type: "sourceFile", filePath: lucideContextPath };
   }

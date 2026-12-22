@@ -9,6 +9,7 @@ import {
   updatePidLock,
 } from "../src/server/pid-lock.js";
 import { resolvePaseoHome } from "../src/server/paseo-home.js";
+import { OWNER_PID_ENV, parseOwnerPid, watchOwner } from "../src/server/owner-watch.js";
 import { daemonLogPath } from "../src/server/daemon-instance.js";
 import { PRIVATE_FILE_MODE } from "../src/server/private-files.js";
 import { loadPersistedConfig } from "../src/server/persisted-config.js";
@@ -102,6 +103,16 @@ async function main(): Promise<void> {
   const workerEntry = config.devMode ? resolveDevWorkerEntry() : resolveWorkerEntry();
   const workerExecArgv = resolveWorkerExecArgv(workerEntry, config.devMode);
   const workerEnv: NodeJS.ProcessEnv = { ...process.env };
+  // Test and lab launchers set PASEO_OWNER_PID: this daemon then lives only as long as that
+  // process (see owner-watch.ts). The worker and the agents it starts must not inherit it.
+  let ownerPid: number | null;
+  try {
+    ownerPid = parseOwnerPid(process.env[OWNER_PID_ENV]);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    failStartup(message, message);
+  }
+  delete workerEnv[OWNER_PID_ENV];
   const packagedNodeEntrypointRunner =
     process.env.ELECTRON_RUN_AS_NODE === "1"
       ? resolvePackagedNodeEntrypointRunnerPath(fileURLToPath(import.meta.url))
@@ -177,6 +188,10 @@ async function main(): Promise<void> {
     onSupervisorExit: releaseLock,
   });
   requestSupervisorShutdown = supervisor.requestShutdown;
+  if (ownerPid !== null) {
+    process.stderr.write(`[DaemonRunner] tied to owner pid ${ownerPid} (${OWNER_PID_ENV})\n`);
+    watchOwner(ownerPid, (reason) => supervisor.requestShutdown(reason));
+  }
 }
 
 // The supervisor opens its log only after config and the PID lock succeed. A background

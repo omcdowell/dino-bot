@@ -39,7 +39,7 @@ Expo, Metro and Electron need it); `npm run` and `npm pack` work as before. Add 
 dependency with `pnpm add`/`pnpm install` in that folder, never `npm install` (it would write a
 `package-lock.json`). `build/sigstore/` stays on npm (`npm ci`; see `build/vendor-sigstore.sh`).
 
-The release workflow (`.github/workflows/release.yml`) runs the same `npm test`, on `v*` tags only
+The release workflow (`.github/workflows/release.yml`) runs the same `npm test`, on `v*-rc.*` candidate tags only
 (no push or PR runs: Actions minutes; `build/workflow-check.py` enforces it). Do not run
 `test/run-mac-e2e.sh`, `build/publish-public.sh` or `build/preflight-release.sh` unless asked.
 
@@ -51,7 +51,7 @@ The release workflow (`.github/workflows/release.yml`) runs the same `npm test`,
 - The repo is published: no private host names, tailnet addresses (100.64.0.0/10 outside the
   documentation test blocks), personal email addresses or home paths anywhere in the tree.
   `test/public-tree.test.mjs` checks it (`build/public-check.mjs`).
-- A release tag `v<x.y.z>` needs `release-notes/v<x.y.z>.md` (12 lines at most) and the same
+- A release (candidate tag `v<x.y.z>-rc.<n>`, draft Release `v<x.y.z>`) needs `release-notes/v<x.y.z>.md` (12 lines at most) and the same
   `version` in `lib/product.json`.
 - Product names live in `lib/product.json`; `install.sh` carries stamped copies
   (`test/wave2.test.mjs` fails on drift).

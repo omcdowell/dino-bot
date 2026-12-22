@@ -879,6 +879,41 @@ export default function contribute(server: any) { server.registerProvider(provid
     await runtime.stopAll();
   });
 
+  it("loads a just-validated directory from the validation's bundles", async () => {
+    const source = `export default function contribute(plugin: unknown) { void plugin; return () => undefined; }`;
+    const validated = await createPlugin("validated", source);
+    const other = await createPlugin("other", source);
+    const compiler = createIsolatedPluginCompiler();
+    const compiled: string[] = [];
+    const runtime = createTestRuntime({
+      compiler: {
+        compile(entryPaths) {
+          compiled.push(path.dirname(entryPaths.server ?? ""));
+          return compiler.compile(entryPaths);
+        },
+        close: () => compiler.close(),
+      },
+      spawnChild: () => createReloadChild("child", []),
+    });
+    try {
+      await runtime.validatePlugin(validated);
+      await runtime.startPlugin("validated", validated);
+      expect(compiled).toEqual([validated]);
+
+      // The slot is single-use, and a load of another directory discards it.
+      await runtime.stopPluginById("validated");
+      await runtime.startPlugin("validated", validated);
+      await runtime.validatePlugin(validated);
+      await runtime.startPlugin("other", other);
+      await runtime.stopPluginById("validated");
+      await runtime.startPlugin("validated", validated);
+      expect(compiled).toEqual([validated, validated, validated, other, validated]);
+    } finally {
+      await runtime.stopAll();
+      compiler.close();
+    }
+  });
+
   it("rejects pending RPCs when the plugin stops", async () => {
     const directory = await createPlugin(
       "pending",

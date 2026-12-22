@@ -1,5 +1,11 @@
+import { readFileSync } from "node:fs";
 import { describe, it, expect } from "vitest";
-import { highlightCode, highlightLine } from "../highlighter.js";
+import {
+  highlightCode,
+  highlightCodeIncremental,
+  highlightLine,
+  type CodeHighlight,
+} from "../highlighter.js";
 
 describe("highlightCode", () => {
   it("highlights JavaScript code with correct token styles", () => {
@@ -326,5 +332,132 @@ describe("highlightLine", () => {
     const tokens = highlightLine("hello", "test.xyz");
 
     expect(tokens).toEqual([{ text: "hello", style: null }]);
+  });
+});
+
+// A code fence that is still streaming: each chunk resumes from the previous highlight.
+function streamInChunks(code: string, filename: string, chunkSize: number) {
+  const steps: { code: string; result: CodeHighlight; retokenized: number }[] = [];
+  let previous: CodeHighlight | null = null;
+  for (let end = chunkSize; ; end += chunkSize) {
+    const text = code.slice(0, Math.min(end, code.length));
+    const result = highlightCodeIncremental(text, filename, previous);
+    const kept = previous
+      ? result.lines.filter((line, i) => line === previous!.lines[i]).length
+      : 0;
+    steps.push({ code: text, result, retokenized: result.lines.length - kept });
+    previous = result;
+    if (text.length === code.length) return steps;
+  }
+}
+
+function tsModule(lines: number): string {
+  const out = ['import { readFile } from "node:fs/promises";', "", "export class Store {"];
+  for (let i = 0; out.length < lines - 1; i++) {
+    out.push(
+      `  /** Entry ${i}: reads and counts. */`,
+      `  async read${i}(path: string, limit = ${i * 3}): Promise<number> {`,
+      `    const text = await readFile(\`\${path}/${i}.txt\`, "utf8"); // ${i}`,
+      `    return text.split(/\\n/).filter((line) => line.length > limit).length + 0x${i.toString(16)};`,
+      "  }",
+      "",
+    );
+  }
+  out.length = lines - 1;
+  out.push("}");
+  return out.join("\n");
+}
+
+function swiftFile(lines: number): string {
+  const out = ["import Foundation", ""];
+  for (let i = 0; out.length < lines; i++) {
+    out.push(
+      `/* block ${i}`,
+      "   spans lines */",
+      `struct Item${i}: Codable {`,
+      `    let name = "item \\(${i})"`,
+      `    var count: Int = ${i}`,
+      `    func scaled(by factor: Double) -> Double { Double(count) * factor }`,
+      "}",
+      "",
+    );
+  }
+  out.length = lines;
+  return out.join("\n");
+}
+
+function pythonModule(lines: number): string {
+  const out = ["import os", "", "class Store:"];
+  for (let i = 0; out.length < lines; i++) {
+    out.push(
+      `    def read_${i}(self, path: str, limit: int = ${i * 3}) -> int:`,
+      `        """Entry ${i}: reads and counts."""`,
+      `        with open(os.path.join(path, f"{${i}}.txt")) as handle:  # ${i}`,
+      `            return len([line for line in handle if len(line) > limit]) + 0x${i.toString(16)}`,
+      "",
+    );
+  }
+  out.length = lines;
+  return out.join("\n");
+}
+
+describe("highlightCodeIncremental", () => {
+  const cases: [string, string, string][] = [
+    ["TypeScript", "block.ts", tsModule(500)],
+    ["Swift (stream mode)", "block.swift", swiftFile(500)],
+    ["Python", "block.py", pythonModule(500)],
+  ];
+
+  for (const [name, filename, code] of cases) {
+    it(`streams a 500-line ${name} block with the tokens of a one-shot highlight`, () => {
+      const steps = streamInChunks(code, filename, 97);
+      for (const step of steps.filter((_, index) => index % 8 === 3)) {
+        expect(step.result.lines).toEqual(highlightCode(step.code, filename));
+      }
+      expect(steps.at(-1)!.result.lines).toEqual(highlightCode(code, filename));
+    }, 60_000);
+  }
+
+  // Unbalanced C++ (a stray brace, a function without its end, a condition cut in half) that the
+  // grammar only gets through with error recovery. Reusing tree nodes from a recovered region gave
+  // different tokens than a full parse; resuming before the first error keeps them equal.
+  it("matches a one-shot highlight at every chunk of code that needs error recovery", () => {
+    const code = readFileSync(new URL("./fixtures/error-recovery.cc.txt", import.meta.url), "utf8");
+    for (const step of streamInChunks(code, "block.cc", 40)) {
+      expect(step.result.lines).toEqual(highlightCode(step.code, "block.cc"));
+    }
+  }, 60_000);
+
+  it("re-tokenizes only the end of the text per chunk", () => {
+    for (const [filename, code] of [
+      ["block.ts", tsModule(500)],
+      ["block.swift", swiftFile(500)],
+    ]) {
+      const steps = streamInChunks(code, filename, 97);
+      const retokenized = steps.slice(1).reduce((sum, step) => sum + step.retokenized, 0);
+      const lines = steps.slice(1).reduce((sum, step) => sum + step.result.lines.length, 0);
+      // From scratch every line of every chunk is tokenized again.
+      expect(retokenized / lines).toBeLessThan(0.05);
+    }
+  }, 60_000);
+
+  it("starts over when the text does not extend the previous text", () => {
+    const first = highlightCodeIncremental("const a = 1;\nconst b", "x.ts");
+    const edited = highlightCodeIncremental("let a = 1;\nconst b = 2;", "x.ts", first);
+    expect(edited.lines).toEqual(highlightCode("let a = 1;\nconst b = 2;", "x.ts"));
+    const otherLanguage = highlightCodeIncremental("const a = 1;\nconst b = 2", "x.py", first);
+    expect(otherLanguage.lines).toEqual(highlightCode("const a = 1;\nconst b = 2", "x.py"));
+  });
+
+  it("returns the previous highlight when the text is unchanged", () => {
+    const first = highlightCodeIncremental("const a = 1;", "x.ts");
+    expect(highlightCodeIncremental("const a = 1;", "x.ts", first)).toBe(first);
+  });
+
+  it("splits unsupported languages into plain lines", () => {
+    expect(highlightCodeIncremental("a\nb", "notes.unknown").lines).toEqual([
+      [{ text: "a", style: null }],
+      [{ text: "b", style: null }],
+    ]);
   });
 });

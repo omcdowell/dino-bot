@@ -34,3 +34,8 @@ process.once("SIGTERM", async () => {
   await daemon.close();
   process.exit(0);
 });
+// The IPC channel closes when the test process that started this daemon dies, however it dies
+// (SIGKILL, a closed pane): stop with it instead of running on as a stray.
+process.once("disconnect", () => {
+  void daemon.close().finally(() => process.exit(0));
+});

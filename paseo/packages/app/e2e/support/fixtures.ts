@@ -1,6 +1,12 @@
 import { test as base, expect, type Page } from "@playwright/test";
 import { startOutdatedDaemon, type OutdatedDaemon } from "./helpers/daemon-update";
 import { startE2EWorker } from "./helpers/e2e-worker";
+import {
+  externalNetworkViolation,
+  installExternalNetworkGuard,
+  type ExternalNetworkGuard,
+  type ExternalPages,
+} from "./helpers/external-network";
 import { getE2EDaemonPort } from "./helpers/daemon-port";
 import { buildCreateAgentPreferences, buildSeededHost } from "./helpers/daemon-registry";
 import {
@@ -22,13 +28,29 @@ interface TrackedProjectPickerFixture extends ProjectPickerFixture {
 // across spec-file boundaries — Playwright sometimes skips it for the first test of a
 // subsequent spec when multiple specs run in the same worker. Auto fixtures run
 // reliably for every test that uses this `test` object.
-const metroTest = base.extend({
+const metroTest = base.extend<{
+  externalNetworkGuard: ExternalNetworkGuard;
+  externalPages: ExternalPages;
+}>({
   baseURL: async ({}, provide) => {
     const metroPort = process.env.E2E_METRO_PORT;
     if (!metroPort) {
       throw new Error("E2E_METRO_PORT not set - globalSetup must run first");
     }
     await provide(`http://localhost:${metroPort}`);
+  },
+  // No test may load a page or resource from the public internet (see external-network.ts).
+  externalNetworkGuard: [
+    async ({ context }, provide) => {
+      const guard = await installExternalNetworkGuard(context);
+      await provide(guard);
+      const blocked = guard.blocked();
+      if (blocked.length > 0) throw new Error(externalNetworkViolation(blocked));
+    },
+    { auto: true },
+  ],
+  externalPages: async ({ externalNetworkGuard }, provide) => {
+    await provide(externalNetworkGuard.pages);
   },
 });
 

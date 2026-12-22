@@ -75,9 +75,10 @@ test("Schedules lists the host's systemd timers, marked no model; system ones be
     await page.goto(buildSchedulesRoute());
     const card = page.getByTestId("systemd-timers");
     await expect(card).toContainText("Systemd timers · no model", { timeout: 30_000 });
-    // No Paseo schedules: the timers replace the empty state, the New schedule button stays.
+    // No Paseo schedules: the timers replace the empty state. (1bbbca1a74 removed schedule
+    // create/edit, and with it the New schedule button.)
     await expect(page.getByTestId("schedules-empty")).toHaveCount(0);
-    await expect(page.getByTestId("schedules-new")).toBeVisible();
+    await expect(page.getByTestId("schedules-new")).toHaveCount(0);
     const oauth = page.getByTestId("systemd-timer-oauth-watch");
     await expect(oauth).toContainText("every 5min · Last run 2m ago");
     await expect(oauth).toContainText("Next run in 3m");

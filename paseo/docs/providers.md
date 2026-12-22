@@ -52,7 +52,7 @@ model; it does not override the model list returned by a resolver.
 
 Implement the `AgentClient` and `AgentSession` interfaces from `agent-sdk-types.ts` yourself. This gives full control but requires you to handle process management, streaming, permissions, and session persistence from scratch.
 
-The only core direct provider is `pi` (`providers/pi/agent.ts`). DinoBot deleted the ACP, Codex, OpenCode, OMP and Claude Agent SDK providers; Claude Code runs as a terminal agent (and as the bots CC engine). The dev-only `mock` provider (`mock-load-test-agent.ts`) is also direct.
+The only core direct provider is `pi` (`providers/pi/agent.ts`). DinoBot deleted the ACP, Codex, OpenCode, OMP and Claude Agent SDK providers; Claude Code runs as a terminal agent (and as the bots CC engine). The dev-only `mock` and `mock-slow` providers (`providers/mock-*.ts`) are also direct. Their factories live in `providers/mock-providers.ts`, which the daemon imports only when dev providers are on (`loadMockProviderFactories` in `provider-registry.ts`), so a production daemon neither lists nor loads them.
 
 Paseo tools are not implemented as MCP tools internally. They live in a shared tool catalog under `packages/server/src/server/agent/tools/`; MCP is only the fallback adapter. The daemon resolves `agents.providers.<provider>.paseoTools` by the exact provider ID. The catalog policy belongs to the caller: it filters the tools exposed to the current agent. When that agent calls `create_agent`, the child receives the policy for the child provider ID; the caller's policy is not inherited.
 
@@ -92,13 +92,7 @@ Provider session import has its own contract. The picker calls `listImportableSe
 
 ## Provider Helper Processes
 
-Provider-owned helper processes that can outlive an individual agent session must be recorded in the daemon's managed-process registry. Store provider/kind metadata, the PID, launch command/args, and process identity captured from the platform process table. Remove the record on normal exit or shutdown.
-
-If a helper process has a readiness phase, the provider's lifecycle model must own the process immediately after `spawn`, before readiness succeeds. Startup timeout, startup exit, and daemon shutdown must all clean up through that owned generation. Do not keep a spawned helper only inside a readiness promise; that creates a live process outside the manager/reaper contract.
-
-Daemon bootstrap reconciles that ledger in the background, without blocking startup: dead PIDs are deleted, PID identity mismatches are deleted without killing anything, only positively matched Paseo-owned leftovers are terminated, and a record whose process cannot be inspected is left in place for the next reconcile rather than deleted. Do not add broad process-name sweepers for provider cleanup; cleanup starts from records Paseo previously wrote.
-
----
+A provider owns every helper process it spawns, from `spawn` on: startup timeout, startup exit and daemon shutdown all clean up through that owned generation. Do not keep a spawned helper only inside a readiness promise. Do not add broad process-name sweepers for provider cleanup. The daemon has no helper-process ledger (the managed-process registry was removed with the providers that used it), and it ignores an old `runtime/managed-processes/` folder.
 
 ## Provider Snapshot Refresh Contract
 

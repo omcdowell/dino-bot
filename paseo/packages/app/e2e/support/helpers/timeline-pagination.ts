@@ -1,8 +1,9 @@
 import { expect, type TestInfo, type Page } from "@playwright/test";
 import { buildAgentRoute, seedMockAgentWorkspace, type MockAgentWorkspace } from "./mock-agent";
+import { HEAD_KEEP, SEAL_AT } from "@/runtime/replica-cache/timeline-persistence";
 import { readReplicaCache } from "./replica-cache-storage";
 import {
-  delayAgentBootstrapTailResponse,
+  delayAgentBootstrapTimelineResponse,
   delayAgentOlderTimelineResponse,
   holdDaemonHydration,
   holdAgentOlderTimelinePages,
@@ -284,13 +285,21 @@ export async function reloadAgentTimelineFromPersistedReplica(
   page: Page,
   agent: LongTimelineAgent,
 ): Promise<void> {
+  // The persisted head holds the newest HEAD_KEEP to SEAL_AT items with a certified range; older
+  // items are sealed into pages (timeline-persistence.ts), so its length is not a fixed 50.
   await expect
     .poll(async () => {
       const cache = await readReplicaCache(page);
       const timeline = cache?.hosts
         ?.flatMap((host) => host.timelines)
         .find((candidate) => candidate.agentId === agent.agentId);
-      return timeline?.items?.length === 50;
+      const items = timeline?.items ?? [];
+      return (
+        Boolean(timeline?.range) &&
+        items.length >= HEAD_KEEP &&
+        items.length <= SEAL_AT &&
+        JSON.stringify(items).includes(agent.newestPrompt)
+      );
     })
     .toBe(true);
 
@@ -433,7 +442,7 @@ export async function holdBootstrapTimelinePage(
   page: Page,
   agent: LongTimelineAgent,
 ): Promise<BootstrapTimelineGate> {
-  return delayAgentBootstrapTailResponse(page, agent.agentId);
+  return delayAgentBootstrapTimelineResponse(page, agent.agentId);
 }
 
 export async function sendLiveTurnBeforeHydration(agent: LongTimelineAgent): Promise<string> {

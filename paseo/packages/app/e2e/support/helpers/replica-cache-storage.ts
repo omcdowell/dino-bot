@@ -1,4 +1,5 @@
-import { expect, type Page } from "@playwright/test";
+import { expect, type Page, type Route } from "@playwright/test";
+import { UNLOAD_JOURNAL_KEY } from "../../../src/runtime/replica-cache/unload-journal";
 
 const DATABASE_NAME = "paseo-replica-row-store";
 // Must match DATABASE_VERSION in src/runtime/replica-cache/row-store.web.ts: opening at an older
@@ -137,6 +138,35 @@ export async function waitForWorkspaceInReplicaCache(
       { timeout: 15_000 },
     )
     .toBe(true);
+}
+
+const APP_CLOSED_PATH = "/__e2e-app-closed";
+const APP_CLOSED_HTML = "<!doctype html><html><body>app closed</body></html>";
+
+/**
+ * Leaves the app for a blank page on the same origin, so the cache can be edited with no app
+ * running, and drops the unload journal the app wrote on its way out (pagehide). Without this, an
+ * edit made while the app runs is overwritten: the next start replays the journal (the chat on
+ * screen, as the app held it) over the edited rows before its first read. With the journal
+ * removed, the device holds only the rows written afterwards, as a cache from before the journal
+ * would. Returns the app URL it left; `reopenApp` loads it again, as a reload would.
+ */
+export async function closeAppKeepingCache(page: Page): Promise<string> {
+  const appUrl = page.url();
+  await page.route(
+    `**${APP_CLOSED_PATH}`,
+    async (route: Route) => {
+      await route.fulfill({ status: 200, contentType: "text/html", body: APP_CLOSED_HTML });
+    },
+    { times: 1 },
+  );
+  await page.goto(APP_CLOSED_PATH);
+  await page.evaluate((key) => localStorage.removeItem(key), UNLOAD_JOURNAL_KEY);
+  return appUrl;
+}
+
+export async function reopenApp(page: Page, appUrl: string): Promise<void> {
+  await page.goto(appUrl);
 }
 
 export async function writeReplicaCache(page: Page, value: ReplicaCacheRecord): Promise<void> {

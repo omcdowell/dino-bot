@@ -23,6 +23,12 @@ const launchOptions =
 
 export default defineConfig({
   testDir: "./e2e/browser",
+  // The workspace packages' dist files are already plain JS, loaded at run time by the e2e helpers
+  // (daemon-client-loader.ts). Without this, every worker's ESM loader compiles them through
+  // Playwright's shared transform cache, which it writes without a temp file + rename: on a cold
+  // cache (a fresh worktree) two workers can race, one reads a half-written module, and the test
+  // dies in its first 2 ms with "does not provide an export named …".
+  build: { external: ["**/packages/*/dist/**"] },
   globalSetup: "./e2e/support/global-setup.ts",
   timeout: 60_000,
   expect: {

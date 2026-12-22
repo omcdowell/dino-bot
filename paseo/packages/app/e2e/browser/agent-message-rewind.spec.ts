@@ -17,14 +17,32 @@ async function completeSubmittedTurn(
   agent: Awaited<ReturnType<typeof seedMockAgentWorkspace>>,
   prompt: string,
 ): Promise<Locator> {
+  const before = await agent.client.fetchAgent({ agentId: agent.agentId });
+  const lastUserMessageAtBefore = before?.agent.lastUserMessageAt ?? null;
   await submitMessage(page, prompt);
   const userMessage = page.getByTestId("user-message").filter({ hasText: prompt });
   await expect(userMessage).toBeVisible();
+  // The optimistic row shows before the page's request reaches the daemon. waitForFinish on the
+  // test's own connection must wait for the daemon's echo of this prompt, or it can answer with
+  // the idle state from before this turn and the stream is then still running.
+  await expect(userMessage).toHaveAttribute("aria-busy", "false");
 
+  // The bubble above is the composer's optimistic echo: it shows before the daemon has a turn
+  // for this prompt. Asked then, wait_for_finish has nothing to wait for and answers "idle" at
+  // once, and the checks below match the PREVIOUS turn's end marker while this turn streams for
+  // ten seconds. Wait until the daemon has recorded this prompt (lastUserMessageAt moves only
+  // when the provider echoes the user message, i.e. inside this turn), then for this turn's end.
+  await agent.client.waitForAgentUpsert(
+    agent.agentId,
+    (snapshot) => snapshot.lastUserMessageAt !== lastUserMessageAtBefore,
+    30_000,
+  );
   const finish = await agent.client.waitForFinish(agent.agentId, 30_000);
   expect(finish.status).toBe("idle");
+  // The page has applied the end of this turn too (no Stop button), so nothing streams into the
+  // timeline after this returns.
+  await expectAgentIdle(page);
   await expect(page.getByText("(end of synthetic stream)", { exact: true }).last()).toBeVisible();
-  await expect(userMessage).toHaveAttribute("aria-busy", "false");
   return userMessage;
 }
 
@@ -90,7 +108,10 @@ test.describe("Agent message rewind", () => {
 
   test("keeps a pre-acknowledgement turn running after rewind is rejected", async ({ page }) => {
     test.setTimeout(90_000);
-    const prompt = "Delay synthetic user message by 2000ms.";
+    // The mock holds this prompt's echo (the provider's acknowledgement) until the test releases
+    // it, so the rewind below always lands before the acknowledgement, however slow the page is.
+    // (It was a 2 s "delay synthetic user message" window; under load the click came after it.)
+    const prompt = "Hold synthetic user message until released.";
     const rewindError = "Cannot rewind before the provider acknowledges the submitted prompt";
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "message-rewind-pre-echo-",
@@ -110,6 +131,9 @@ test.describe("Agent message rewind", () => {
 
       await expect(page.getByText(rewindError, { exact: true })).toBeVisible();
       await expectAgentReadyToInterrupt(page);
+      // The provider acknowledges the prompt now (mock-load-test-agent.ts,
+      // MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE) and the turn streams to its end.
+      await agent.client.setAgentFeature(agent.agentId, "mockReleaseUserMessage", true);
       await expectTurnCompletesNormally(page, agent);
     } finally {
       await agent.cleanup();
@@ -118,7 +142,11 @@ test.describe("Agent message rewind", () => {
 
   test("does not offer rewind for daemon-handled prompts", async ({ page }) => {
     const commandPrompt = "/mock handled-command";
-    const providerPrompt = "Keep this provider-bound prompt rewindable.";
+    // The mock streams this turn until it is interrupted (mock-load-test-agent.ts), so the Stop
+    // below always finds it running, however long the page takes to show the rewind button.
+    // (It was the ten-second stream; under load the turn ended before Stop was looked for.)
+    const providerPrompt =
+      "Keep this provider-bound prompt rewindable. Stream synthetic reply until interrupted.";
     const agent = await seedMockAgentWorkspace({
       repoPrefix: "message-rewind-daemon-command-",
       title: "Message rewind daemon command",

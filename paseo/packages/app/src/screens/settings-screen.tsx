@@ -1,4 +1,8 @@
-import { runningOtaUpdateLabel } from "@/ota/ota-entry";
+import {
+  applyPendingOtaUpdate,
+  runningOtaUpdateLabel,
+  usePendingOtaUpdateLabel,
+} from "@/ota/ota-entry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
@@ -87,7 +91,7 @@ import { useAppDiagnosticStore } from "@/diagnostics/store";
 import { settingsStyles } from "@/styles/settings";
 import { LicencesRow } from "@/licences/licences-row";
 import { loadThinkingTonePcm16 } from "@/utils/thinking-tone.native-pcm";
-import { useVoiceAudioEngineOptional } from "@/contexts/voice-context";
+import { useAudioEngineOptional } from "@/contexts/audio-engine-context";
 import {
   LANGUAGE_OPTIONS,
   formatLanguageOptionLabel,
@@ -311,7 +315,7 @@ function GeneralSection({ settings, handleLanguageChange }: GeneralSectionProps)
 interface DiagnosticsSectionProps {
   useLegacyTerminalRenderer: boolean;
   onUseLegacyTerminalRendererChange: (value: boolean) => void;
-  voiceAudioEngine: ReturnType<typeof useVoiceAudioEngineOptional>;
+  voiceAudioEngine: ReturnType<typeof useAudioEngineOptional>;
   isPlaybackTestRunning: boolean;
   playbackTestResult: string | null;
   handlePlaybackTest: () => Promise<void>;
@@ -404,6 +408,7 @@ function AboutSection({ appVersion, appVersionText, isDesktopApp }: AboutSection
             </View>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
           </View>
+          <OtaPendingUpdateRow />
           <LicencesRow />
           {isDesktopApp && RELEASE_POLICY.desktopAppUpdates ? <DesktopAppUpdateRow /> : null}
         </View>
@@ -413,6 +418,37 @@ function AboutSection({ appVersion, appVersionText, isDesktopApp }: AboutSection
         <CommunityLinks />
       </View>
     </>
+  );
+}
+
+/**
+ * Phone only: a JS update downloaded from the daemon runs at the next cold start, which iOS may not
+ * give for days. This says it is waiting and lets the person restart onto it now. Never automatic.
+ */
+function OtaPendingUpdateRow() {
+  const { t } = useTranslation();
+  const pending = usePendingOtaUpdateLabel();
+  const [isRestarting, setIsRestarting] = useState(false);
+  const handleRestart = useCallback(() => {
+    setIsRestarting(true);
+    applyPendingOtaUpdate().catch((error) => {
+      console.error("[Settings] Failed to restart onto the downloaded update", error);
+      setIsRestarting(false);
+      Alert.alert(t("settings.about.otaUpdate.restartFailed"), String(error));
+    });
+  }, [t]);
+  if (!pending) return null;
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]}>
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>
+          {t("settings.about.otaUpdate.ready", { id: pending })}
+        </Text>
+      </View>
+      <Button variant="default" size="sm" onPress={handleRestart} disabled={isRestarting}>
+        {t("settings.about.otaUpdate.restart")}
+      </Button>
+    </View>
   );
 }
 
@@ -998,7 +1034,7 @@ export interface SettingsScreenProps {
 export default function SettingsScreen({ view, openAddHostIntent = null }: SettingsScreenProps) {
   const router = useRouter();
   const { t } = useTranslation();
-  const voiceAudioEngine = useVoiceAudioEngineOptional();
+  const voiceAudioEngine = useAudioEngineOptional();
   const { settings, isLoading: settingsLoading, updateSettings } = useAppSettings();
   const [isAddHostMethodVisible, setIsAddHostMethodVisible] = useState(false);
   const [isDirectHostVisible, setIsDirectHostVisible] = useState(false);

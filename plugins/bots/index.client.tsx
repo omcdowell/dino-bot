@@ -3,6 +3,7 @@ import { BotScreen } from "./client/bot-screen";
 import { dmCardTransformer, makeDmCardRenderer } from "./client/dm-card";
 import { makeRoomCardRenderer, roomCardTransformer } from "./client/room-card";
 import { rateLimitCardRenderer, rateLimitCardTransformer } from "./client/rate-limit-card";
+import { systemLineRenderer } from "./client/system-line";
 import { DMS_PANEL_ID, titleCase } from "./client/dms-format";
 import { DmsPanel, DmsScreen } from "./client/dms-screen";
 import { BotsSidebarItem } from "./client/sidebar";
@@ -94,6 +95,7 @@ export default function contribute(client: PluginClientContext) {
   // Owner-only: provider retries and usage-pool quota errors read as one card with the reset time.
   client.addTimelineTransformer(rateLimitCardTransformer);
   client.addTimelineRenderer(rateLimitCardRenderer);
+  client.addTimelineRenderer(systemLineRenderer);
   // MU1: a bot chat's model menu in the composer is the bot's own engine / model / thinking menu (the one in Edit
   // bot), in place of the app's model and thinking controls. Older apps have no slot and keep their own menu.
   if (typeof client.addAgentModelMenu === "function") {

@@ -59,6 +59,7 @@ import {
   signInGate,
   type FirstRunClaudeCode,
 } from "@/onboarding/firstrun-claude-code";
+import { useOtaReloadHold } from "@/ota/reload-guards";
 
 const ThemedTextInput = withUnistyles(EditingTextInput, (theme: Theme) => ({
   placeholderTextColor: theme.colors.foregroundMuted,
@@ -136,6 +137,7 @@ async function rpc<T>(serverId: string, method: string, input: unknown): Promise
  * Claude Code card asking to update the computer first.
  */
 export default function SetupSignInScreen() {
+  useOtaReloadHold("sign-in", true);
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const params = useLocalSearchParams<{
@@ -397,9 +399,9 @@ export default function SetupSignInScreen() {
               ? "Log in to Claude Code"
               : optionParam === CLAUDE_CODE_INSTALL_ID
                 ? "Install Claude Code"
-              : fromSettings
-                ? "Add a sign-in"
-                : "Sign in for your bots"
+                : fromSettings
+                  ? "Add a sign-in"
+                  : "Sign in for your bots"
         }
         onBack={back}
       />
@@ -861,7 +863,10 @@ function ClaudeCodeOption({
         {pressable ? <ChooseBox tone="green" testID="setup-signin-claude-code-choose" /> : null}
       </View>
       {state.kind === "logged-in" ? (
-        <Text style={styles.ok} testID="setup-signin-claude-code-status">{`✓ ${state.status}`}</Text>
+        <Text
+          style={styles.ok}
+          testID="setup-signin-claude-code-status"
+        >{`✓ ${state.status}`}</Text>
       ) : null}
       {state.kind === "error" ? <Text style={styles.error}>{state.message}</Text> : null}
       {state.kind === "update-host" ? (

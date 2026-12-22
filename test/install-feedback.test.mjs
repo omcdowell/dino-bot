@@ -115,7 +115,12 @@ const isFile = (f) => existsSync(f) && statSync(f).isFile();
 // The main download's progress bar. A stand-in release server on 127.0.0.1 sends the tarball slowly
 // (64 KB every 40 ms), with or without a Content-Length.
 /** @returns {Promise<{ url: string, close: () => void }>} */
-function slowServer(dir, { length = true } = {}) {
+// hold: the last chunk waits for release(), so a test can see the installer report progress
+// while the download is still running, however slowly the installer reaches its wait (a loaded
+// host: the whole 3 MB used to arrive before the ticker started, leaving only the finished line).
+function slowServer(dir, { length = true, hold = false } = {}) {
+  let release = () => {};
+  const released = hold ? new Promise((r) => (release = r)) : Promise.resolve();
   const server = http.createServer((req, res) => {
     const f = join(dir, req.url.slice(1));
     if (!isFile(f)) return res.writeHead(404).end(); // (also a local port scanner's "/")
@@ -124,27 +129,44 @@ function slowServer(dir, { length = true } = {}) {
     let at = 0;
     const next = () => {
       if (at >= body.length) return res.end();
-      res.write(body.subarray(at, (at += 65536)));
-      setTimeout(next, 40);
+      const last = at + 65536 >= body.length;
+      const send = () => {
+        res.write(body.subarray(at, (at += 65536)));
+        setTimeout(next, 40);
+      };
+      if (last) void released.then(send);
+      else send();
     };
     next();
   });
-  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ url: `http://127.0.0.1:${server.address().port}`, close: () => server.close() })));
+  return new Promise((r) => server.listen(0, "127.0.0.1", () => r({ url: `http://127.0.0.1:${server.address().port}`, release: () => release(), close: () => server.close() })));
 }
-/** Runs a command without blocking this process (the server above lives in it). */
-function run(cmd, args, env) {
+/** Runs a command without blocking this process (the server above lives in it). `onOut` sees the
+ * output so far each time more arrives. */
+function run(cmd, args, env, onOut = () => {}) {
   return new Promise((resolve) => {
     const child = spawn(cmd, args, { env, stdio: ["ignore", "pipe", "pipe"] });
     let out = "";
     let err = "";
-    child.stdout.on("data", (b) => (out += b));
+    child.stdout.on("data", (b) => onOut((out += b)));
     child.stderr.on("data", (b) => (err += b));
     const t0 = Date.now();
     child.on("close", (code) => resolve({ code, out, err, ms: Date.now() - t0 }));
   });
 }
+/** Releases a held download once `seen(out)` holds; after 30 s regardless, so a run that never
+ * reports progress ends and fails its assertions instead of hanging. */
+function releaseWhen(srv, seen) {
+  const timer = setTimeout(srv.release, 30_000);
+  return (out) => {
+    if (seen(out)) {
+      clearTimeout(timer);
+      srv.release();
+    }
+  };
+}
 const TTY = process.platform === "linux" && existsSync("/usr/bin/script");
-const inTerminal = (env) => run("script", ["-qec", `sh ${SH} --yes`, "/dev/null"], { TERM: "dumb", ...env });
+const inTerminal = (env, onOut) => run("script", ["-qec", `sh ${SH} --yes`, "/dev/null"], { TERM: "dumb", ...env }, onOut);
 const tarEnv = (d, tarball) => ({ PATH: "/usr/bin:/bin", HOME: d, DINOBOT_HOME: join(d, ".dinobot"), DINOBOT_NAME: "T", DINOBOT_TARBALL: tarball, DINOBOT_ALLOW_UNSIGNED: "1" });
 const BAR = /Downloading {2}\[([#-]{20})\] +(\d+)% {2}(\d+)\/(\d+) MB/g;
 
@@ -152,9 +174,10 @@ describe("install.sh: download progress bar", () => {
   it("terminal: one line redrawn with \\r, the percentage rising, then 100% the moment it ends", { skip: !TTY }, async () => {
     const d = tmp();
     const tar = fakeRelease(d, { pad: 3 * 1048576 });
-    const srv = await slowServer(d);
+    const srv = await slowServer(d, { hold: true });
     try {
-      const r = await inTerminal(tarEnv(d, `${srv.url}/${tar.split("/").pop()}`));
+      const partWay = (out) => [...out.matchAll(BAR)].filter((m) => Number(m[2]) < 100).length >= 2;
+      const r = await inTerminal(tarEnv(d, `${srv.url}/${tar.split("/").pop()}`), releaseWhen(srv, partWay));
       assert.equal(r.code, 0, r.out + r.err);
       const bars = [...r.out.matchAll(BAR)];
       assert.ok(bars.length >= 3, r.out);
@@ -178,9 +201,10 @@ describe("install.sh: download progress bar", () => {
   it("not a terminal (CI, logs): a few plain lines, no carriage returns", async () => {
     const d = tmp();
     const tar = fakeRelease(d, { pad: 3 * 1048576 });
-    const srv = await slowServer(d);
+    const srv = await slowServer(d, { hold: true });
     try {
-      const r = await run("sh", [SH, "--yes"], tarEnv(d, `${srv.url}/${tar.split("/").pop()}`));
+      const progress = (out) => /^Downloading {2}\d+\/3 MB \(\d+%\)$/m.test(out);
+      const r = await run("sh", [SH, "--yes"], tarEnv(d, `${srv.url}/${tar.split("/").pop()}`), releaseWhen(srv, progress));
       assert.equal(r.code, 0, r.out + r.err);
       assert.doesNotMatch(r.out, /\r/);
       const lines = r.out.split("\n").filter((l) => /^Downloading( |$)/.test(l) && !/in the background/.test(l));

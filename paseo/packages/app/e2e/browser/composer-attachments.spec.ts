@@ -16,7 +16,7 @@ import {
   dropFileOnComposer,
   pasteIntoComposer,
   sendDraftToQueue,
-  expectQueuedMessageButton,
+  expectQueuedForAgent,
   startRunningMockAgent,
   selectGithubOption,
   expectGithubAttachmentPill,
@@ -200,7 +200,7 @@ test.describe("Composer attachments", () => {
       await fillComposerDraft(page, "queued draft text");
       await sendDraftToQueue(page);
 
-      await expectQueuedMessageButton(page);
+      await expectQueuedForAgent(page, "queued draft text");
       await expectComposerDraft(page, "");
     } finally {
       await agent.cleanup();
@@ -214,7 +214,9 @@ test.describe("Composer attachments", () => {
     const agent = await startRunningMockAgent(page, {
       prefix: "attach-interrupt-",
       model: "ten-second-stream",
-      prompt: "Stay running for interrupt test.",
+      // Runs until interrupted (mock-load-test-agent.ts): with the ten-second stream alone the
+      // turn could end before Escape, and the idle check below would pass without an interrupt.
+      prompt: "Stay running for interrupt test. Stream synthetic reply until interrupted.",
     });
     try {
       await fillComposerDraft(page, "preserve me");

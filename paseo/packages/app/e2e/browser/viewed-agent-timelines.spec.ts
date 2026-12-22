@@ -121,52 +121,6 @@ async function selectAgent(page: Page, title: string) {
   await page.getByRole("button", { name: title, exact: true }).click();
 }
 
-async function expectForkFailureWithoutOverlappingStatus(page: Page) {
-  const expectContinuousToast = await observeToastReplacement(page);
-  await page.getByRole("button", { name: "Fork chat from here" }).last().click();
-  await page.getByRole("menuitem", { name: "Fork in a new tab", exact: true }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "Transport not connected" }),
-  ).toBeVisible();
-  await expectReconnectingToastGone(page, { timeout: 100 });
-  await expectReconnectingToastVisible(page);
-  await expectContinuousToast();
-}
-
-async function observeToastReplacement(page: Page) {
-  const observation = await page
-    .getByRole("alert")
-    .filter({ hasText: "Reconnecting to host" })
-    .evaluateHandle((toast) => {
-      const frames: Array<{ connected: boolean; opacity: number; transform: string }> = [];
-      let frame = 0;
-      const sample = () => {
-        const style = getComputedStyle(toast);
-        frames.push({
-          connected: toast.isConnected,
-          opacity: Number(style.opacity),
-          transform: style.transform,
-        });
-        frame = requestAnimationFrame(sample);
-      };
-      sample();
-      return {
-        stop() {
-          cancelAnimationFrame(frame);
-          return frames;
-        },
-      };
-    });
-  return async () => {
-    const frames = await observation.evaluate((recorder) => recorder.stop());
-    await observation.dispose();
-    expect(frames.length).toBeGreaterThan(1);
-    expect(frames.every((frame) => frame.connected)).toBe(true);
-    expect(Math.min(...frames.map((frame) => frame.opacity))).toBe(1);
-    expect(new Set(frames.map((frame) => frame.transform)).size).toBe(1);
-  };
-}
-
 async function countChatCommits(page: Page, agentId: string) {
   return page.evaluate(
     (id) =>
@@ -223,7 +177,7 @@ async function withViewedTimelineScenario(
 }
 
 async function openSevenChats(page: Page, scenario: ViewedTimelineScenario) {
-  const subscriptions = observeTimelineSubscriptions(page);
+  const subscriptions = await observeTimelineSubscriptions(page);
   const additional = [];
   for (let index = 0; index < 5; index += 1) {
     additional.push(
@@ -257,7 +211,7 @@ async function expectCurrentChatWithoutCatchUp(page: Page, message: string) {
 test.describe("Viewed agent timelines", () => {
   test("a reloaded layout subscribes only the chat it restores into", async ({ page }) => {
     test.setTimeout(120_000);
-    const subscriptions = observeTimelineSubscriptions(page);
+    const subscriptions = await observeTimelineSubscriptions(page);
     const scenario = await seedRestoredLayoutScenario();
     try {
       // One document load, then command center and tab clicks — the way a user reaches these chats.
@@ -305,7 +259,7 @@ test.describe("Viewed agent timelines", () => {
     page,
   }) => {
     test.setTimeout(150_000);
-    const subscriptions = observeTimelineSubscriptions(page);
+    const subscriptions = await observeTimelineSubscriptions(page);
     const scenario = await seedViewedTimelineScenario({ firstAgentModel: "one-minute-stream" });
     try {
       await openAgent(page, scenario, scenario.firstAgentId);
@@ -324,7 +278,7 @@ test.describe("Viewed agent timelines", () => {
 
   test("a hidden retained chat stays current without rendering", async ({ page }) => {
     test.setTimeout(60_000);
-    const subscriptions = observeTimelineSubscriptions(page);
+    const subscriptions = await observeTimelineSubscriptions(page);
     const scenario = await seedViewedTimelineScenario();
     try {
       await openAgent(page, scenario, scenario.firstAgentId, { recordRenders: true });
@@ -399,17 +353,18 @@ test.describe("Viewed agent timelines", () => {
       );
       await gate.drop();
       await gate.waitForBlockedConnection();
-      await expectReconnectingToastVisible(page);
-      await expect(page.getByTestId("agent-reconnecting-toast")).toHaveCSS("opacity", "1");
+      // The outage holds, so the panel's one indicator settles on the connection banner, without
+      // the reconnecting toast (OB1).
+      await expect(page.getByTestId("connection-banner")).toBeVisible({ timeout: 20_000 });
+      await expect(page.getByTestId("agent-reconnecting-toast")).toHaveCount(0);
       await page.screenshot({ path: testInfo.outputPath("reconnecting-chat.png") });
-      await expectForkFailureWithoutOverlappingStatus(page);
+      // The fork-failure check went with the chat's fork menu in 1bbbca1a74.
       await commitMessage(scenario, scenario.firstAgentId, "Committed while the chat reconnects.");
       await expect(
         page.getByText("Committed while the chat reconnects.", { exact: true }),
       ).toHaveCount(0);
       // Hold the visible response to observe the connected-but-updating state.
       gate.holdTimelineResponses(scenario.firstAgentId);
-      const expectContinuousToast = await observeToastReplacement(page);
       gate.restore();
       await gate.waitForHeldTimelineResponse();
       await expectReconnectingToastGone(page);
@@ -419,7 +374,6 @@ test.describe("Viewed agent timelines", () => {
       ).toBeVisible();
       await expect(previousMessage).toBeVisible();
       await expect(page.getByTestId("agent-updating-toast")).toHaveCSS("opacity", "1");
-      await expectContinuousToast();
       await page.screenshot({ path: testInfo.outputPath("updating-chat.png") });
       gate.releaseHeldTimelineResponses();
       await expect(page.getByRole("alert").filter({ hasText: "Updating messages" })).toHaveCount(0);

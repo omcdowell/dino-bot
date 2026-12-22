@@ -377,6 +377,10 @@ async function waitForActivityOracleArmed(page: Page): Promise<void> {
     .not.toBe("waiting");
 }
 
+async function countActivityCheckpoints(page: Page): Promise<number> {
+  return page.evaluate(() => window.__activityContinuityOracle?.checkpoints.length ?? 0);
+}
+
 async function readActivityContinuityOracle(page: Page): Promise<ActivityCheckpoint[]> {
   return page.evaluate(() => {
     const state = window.__activityContinuityOracle;
@@ -386,22 +390,46 @@ async function readActivityContinuityOracle(page: Page): Promise<ActivityCheckpo
   });
 }
 
-function expectActivityContinuity(checkpoints: ActivityCheckpoint[]): void {
-  const incompleteActivityCheckpoints = checkpoints.filter(
-    (checkpoint) => !checkpoint.stop || !checkpoint.footer || !checkpoint.tabProgress,
-  );
-  expect(checkpoints[0]?.row, "activity oracle never armed on the optimistic row").toBe(true);
+function isWorkingCheckpoint(checkpoint: ActivityCheckpoint): boolean {
+  return checkpoint.stop && checkpoint.footer && checkpoint.tabProgress && checkpoint.elapsed;
+}
+
+function isPendingCheckpoint(checkpoint: ActivityCheckpoint): boolean {
+  return !checkpoint.stop && !checkpoint.footer && !checkpoint.tabProgress && !checkpoint.elapsed;
+}
+
+/**
+ * `turnStartReleasedAt` is the number of checkpoints the oracle had recorded when the test let the
+ * daemon's turn start (turn_started or the running snapshot) through to the app.
+ */
+function expectActivityContinuity(
+  checkpoints: ActivityCheckpoint[],
+  turnStartReleasedAt: number,
+): void {
+  const dump = `all checkpoints (turn start released at ${turnStartReleasedAt}):\n${JSON.stringify(checkpoints, null, 2)}`;
+  expect(checkpoints[0]?.row, "activity oracle never armed on the submitted row").toBe(true);
+  // Send-state decision (19 Dec) and the outbox (ca655bdc93): a send the daemon has
+  // not started a turn for is pending, not work. Until the turn start is let through, the row
+  // shows with no Stop, no working footer, no tab progress and no elapsed timer.
   expect(
-    incompleteActivityCheckpoints,
-    `activity oracle observed row without full activity cluster:\n${JSON.stringify(incompleteActivityCheckpoints, null, 2)}\n\nall checkpoints:\n${JSON.stringify(checkpoints, null, 2)}`,
+    checkpoints
+      .slice(0, turnStartReleasedAt)
+      .filter((checkpoint) => !isPendingCheckpoint(checkpoint)),
+    `activity showed before the daemon confirmed the turn:\n${dump}`,
   ).toEqual([]);
-  expect(
-    checkpoints.slice(0, -1).filter((checkpoint) => checkpoint.elapsed),
-    `activity oracle observed elapsed before its authoritative disarm checkpoint:\n${JSON.stringify(checkpoints, null, 2)}`,
-  ).toEqual([]);
-  expect(checkpoints.at(-1)?.elapsed, "activity oracle never observed authoritative elapsed").toBe(
-    true,
+  // Send-state decision (19 Dec) and ca655bdc93: when it is confirmed, Stop, footer, tab progress
+  // and elapsed appear together, and none of them flickers off again.
+  const firstWorking = checkpoints.findIndex(isWorkingCheckpoint);
+  expect(firstWorking, `activity oracle never observed the running turn:\n${dump}`).toBeGreaterThan(
+    -1,
   );
+  expect(
+    checkpoints.filter(
+      (checkpoint, index) =>
+        !(index < firstWorking ? isPendingCheckpoint(checkpoint) : isWorkingCheckpoint(checkpoint)),
+    ),
+    `activity oracle observed a partial activity cluster:\n${dump}`,
+  ).toEqual([]);
 }
 
 async function stopTurnFrameRecording(page: Page): Promise<TurnFrame[]> {
@@ -450,7 +478,7 @@ function violationsForChecks(
   return checks.filter(({ passes }) => !passes).map(({ reason }) => ({ frame, reason }));
 }
 
-function collectElementViolations(
+function collectSharedElementViolations(
   frame: TurnFrame,
   baseline: TurnFrame | undefined,
   index: number,
@@ -464,6 +492,47 @@ function collectElementViolations(
       passes: !geometryChanged(frame.userRow.rect?.top, baseline?.userRow.rect?.top),
       reason: "submitted row moved vertically",
     },
+    {
+      passes: [hasPaintedLayout(frame.composer), frame.composer.value === ""].every(Boolean),
+      reason: "composer was not painted and empty",
+    },
+    {
+      passes: [
+        geometryChanged(frame.composer.rect?.top, baseline?.composer.rect?.top),
+        geometryChanged(frame.composer.rect?.height, baseline?.composer.rect?.height),
+      ].every((hasChanged) => !hasChanged),
+      reason: "composer geometry moved",
+    },
+  ]);
+}
+
+function collectPendingElementViolations(frame: TurnFrame, index: number): FrameViolation[] {
+  return violationsForChecks(index, [
+    {
+      passes: !frame.footerRow.painted && !frame.spinner.painted,
+      reason: "working footer was painted before the daemon confirmed the turn",
+    },
+    {
+      passes: !frame.tabProgress.painted,
+      reason: "tab running indicator was painted before the daemon confirmed the turn",
+    },
+    {
+      passes: !frame.interruptControl.painted,
+      reason: "interrupt control was painted before the daemon confirmed the turn",
+    },
+    {
+      passes: frame.primaryActionCount <= 1,
+      reason: `expected at most one primary action, found ${frame.primaryActionCount}`,
+    },
+  ]);
+}
+
+function collectRunningElementViolations(
+  frame: TurnFrame,
+  baseline: TurnFrame | undefined,
+  index: number,
+): FrameViolation[] {
+  return violationsForChecks(index, [
     {
       passes: [hasPaintedLayout(frame.footerRow), (frame.footerRow.rect?.height ?? 0) > 0].every(
         Boolean,
@@ -492,17 +561,6 @@ function collectElementViolations(
     {
       passes: frame.primaryActionCount === 1,
       reason: `expected one primary action, found ${frame.primaryActionCount}`,
-    },
-    {
-      passes: [hasPaintedLayout(frame.composer), frame.composer.value === ""].every(Boolean),
-      reason: "composer was not painted and empty",
-    },
-    {
-      passes: [
-        geometryChanged(frame.composer.rect?.top, baseline?.composer.rect?.top),
-        geometryChanged(frame.composer.rect?.height, baseline?.composer.rect?.height),
-      ].every((hasChanged) => !hasChanged),
-      reason: "composer geometry moved",
     },
   ]);
 }
@@ -554,6 +612,11 @@ function collectContentViolations(
   });
 }
 
+/**
+ * The submitted row appears at Send as a pending row (frames `first`..`running - 1`), and the turn
+ * paints in one frame (`running`) once the daemon confirms it. Each phase is checked against its
+ * own first frame, so nothing moves or flickers inside a phase.
+ */
 function expectAtomicIdleToRunningTransition(frames: TurnFrame[]): void {
   const first = frames.findIndex((frame) => frame.userRow.visible);
   const running = frames.findIndex(
@@ -564,34 +627,39 @@ function expectAtomicIdleToRunningTransition(frames: TurnFrame[]): void {
       frame.spinner.painted &&
       frame.tabProgress.painted,
   );
-  const transition = frames.slice(first);
-  const baseline = transition[0];
   const violations: FrameViolation[] = [];
-  const stableContentChildren = new Map(
-    baseline?.contentChildren
-      .filter(({ key }) => key !== "turn-footer")
-      .map((child) => [child.key, child]),
-  );
   if (first < 0) violations.push({ frame: 0, reason: "submitted row never became visible" });
   if (running < 0) violations.push({ frame: Math.max(first, 0), reason: "turn never visibly ran" });
-  for (const [offset, frame] of transition.entries()) {
-    const index = first + offset;
-    violations.push(...collectElementViolations(frame, baseline, index));
-    violations.push(...collectScrollViolations(frame, baseline, index));
-    violations.push(...collectContentViolations(frame, stableContentChildren, index));
+  // Send-state decision (19 Dec) and the outbox (ca655bdc93): Send shows the row as
+  // pending and nothing that looks like work; the test holds the turn start, so the row must have
+  // painted at least one frame before the running turn did.
+  if (first >= 0 && running === first) {
+    violations.push({ frame: first, reason: "turn looked running in the row's first frame" });
   }
-  for (let offset = 1; offset < transition.length; offset += 1) {
-    const before = transition[offset - 1];
-    const after = transition[offset];
-    const footerEnteredLayout = [
-      (before.footerRow.rect?.height ?? 0) <= 0,
-      (after.footerRow.rect?.height ?? 0) > 0,
-    ].every(Boolean);
-    if (footerEnteredLayout) {
-      violations.push({
-        frame: first + offset,
-        reason: "footer height changed from zero to non-zero",
-      });
+  const phases =
+    first < 0 || running < 0
+      ? []
+      : [
+          { kind: "pending" as const, frames: frames.slice(first, running), start: first },
+          { kind: "running" as const, frames: frames.slice(running), start: running },
+        ];
+  for (const phase of phases) {
+    const baseline = phase.frames[0];
+    const stableContentChildren = new Map(
+      baseline?.contentChildren
+        .filter(({ key }) => key !== "turn-footer")
+        .map((child) => [child.key, child]),
+    );
+    for (const [offset, frame] of phase.frames.entries()) {
+      const index = phase.start + offset;
+      violations.push(...collectSharedElementViolations(frame, baseline, index));
+      violations.push(
+        ...(phase.kind === "pending"
+          ? collectPendingElementViolations(frame, index)
+          : collectRunningElementViolations(frame, baseline, index)),
+      );
+      violations.push(...collectScrollViolations(frame, baseline, index));
+      violations.push(...collectContentViolations(frame, stableContentChildren, index));
     }
   }
   const failure = violations[0]?.frame ?? Math.max(first, 0);
@@ -641,6 +709,7 @@ async function recordDelayedRunningTransition(
   let turnReleased = false;
   let snapshotReleased = false;
   let responseReleased = false;
+  let turnStartReleasedAt = 0;
   try {
     await expect(page.getByTestId("user-message").filter({ hasText: prompt })).toBeVisible();
     await expect(page.getByRole("textbox", { name: "Message agent..." }).first()).toHaveValue("");
@@ -649,6 +718,7 @@ async function recordDelayedRunningTransition(
     const elapsedBeforeAuthoritative = await page.getByTestId("turn-working-elapsed").count();
 
     if (releaseOrder === "turn-before-response") {
+      turnStartReleasedAt = await countActivityCheckpoints(page);
       gate.releaseHeldAgentStreamEvent("turn_started");
       turnReleased = true;
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
@@ -660,6 +730,7 @@ async function recordDelayedRunningTransition(
       gate.releaseHeldServerMessage("send_agent_message_response");
       responseReleased = true;
       await recordPaintsFor(page, 80);
+      turnStartReleasedAt = await countActivityCheckpoints(page);
       gate.releaseHeldAgentStreamEvent("turn_started");
       turnReleased = true;
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
@@ -669,6 +740,7 @@ async function recordDelayedRunningTransition(
       gate.releaseHeldServerMessage("send_agent_message_response");
       responseReleased = true;
       await recordPaintsFor(page, 80);
+      turnStartReleasedAt = await countActivityCheckpoints(page);
       gate.releaseHeldAgentUpdate(agent.agentId, "running");
       snapshotReleased = true;
       await expect(page.getByTestId("turn-working-elapsed")).toBeVisible();
@@ -679,7 +751,7 @@ async function recordDelayedRunningTransition(
     await waitForRecordedFrames(page, "turn-running", 3);
     const frames = await stopTurnFrameRecording(page);
     const checkpoints = await readActivityContinuityOracle(page);
-    expectActivityContinuity(checkpoints);
+    expectActivityContinuity(checkpoints, turnStartReleasedAt);
     expect(elapsedBeforeAuthoritative).toBe(0);
     gate.setAgentStreamSuppressed(false);
     return { frames, checkpoints };

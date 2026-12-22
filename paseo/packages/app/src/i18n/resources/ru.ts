@@ -140,16 +140,9 @@ export const ru: TranslationResources = {
       interrupt: "Прервать",
     },
     voice: {
-      enableVoiceMode: "Включить голосовой режим",
-      voiceMode: "Голосовой режим",
-      unmuteVoiceMode: "Включить голосовой режим",
-      muteVoiceMode: "Отключить голосовой режим",
       stopDictation: "Остановить диктовку",
       startDictation: "Начать диктовку",
-      unmuteVoice: "Включить звук",
-      muteVoice: "Отключить голос",
       dictation: "Диктовка",
-      interruptBeforeVoice: "Остановите агента перед запуском голосового режима",
     },
     attachments: {
       addImage: "Добавить фото или видео",
@@ -1665,13 +1658,6 @@ export const ru: TranslationResources = {
       copied: "Скопировано",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "Отключить микрофон в голосовом режиме реального времени",
-      unmute: "Включить микрофон в голосовом режиме реального времени",
-      stop: "Остановить голосовой режим реального времени и прервать текущий ответ",
-    },
-  },
   rewind: {
     tooltip: "Вернуться к этому сообщению",
     warning: "Это действие нельзя отменить.",
@@ -1966,6 +1952,11 @@ export const ru: TranslationResources = {
       connectedHosts: "Подключенные хосты",
       offline: "Оффлайн",
       versionDiffers: "Версия отличается от версии на этом устройстве",
+      otaUpdate: {
+        ready: "Обновление {{id}} готово",
+        restart: "Перезапустить и применить",
+        restartFailed: "Не удалось перезапустить",
+      },
       releaseChannel: {
         label: "Канал выпуска",
         description:
@@ -2106,12 +2097,10 @@ export const ru: TranslationResources = {
         cycleTheme: "Переключить тему",
         focusMessageInput: "Перейти к полю ввода сообщения",
         cycleAgentMode: "Переключить режим агента",
-        toggleVoiceMode: "Переключить голосовой режим",
         startStopDictation: "Начать/остановить диктовку",
         interruptAgent: "Прервать агента",
         sendMessage: "Отправить сообщение",
         queueMessage: "Поставить сообщение в очередь",
-        muteUnmuteVoiceMode: "Выключить/включить звук в голосовом режиме",
         switchProject: "Сменить проект",
       },
       helpNotes: {
@@ -2438,5 +2427,15 @@ export const ru: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "Повторное подключение к {{host}}…",
+      reasons: {
+        magicDnsFailing: "MagicDNS не разрешает имена",
+        providerUnreachable: "Провайдер недоступен с хоста",
+      },
+    },
+  },
 };

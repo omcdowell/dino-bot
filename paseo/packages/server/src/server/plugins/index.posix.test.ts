@@ -513,6 +513,12 @@ describe("PluginService", () => {
     const { stdout } = await runGitCommand(["rev-parse", "HEAD"], { cwd: repository });
     const requests: Array<string | undefined> = [];
     const server = createServer((request, response) => {
+      // Count only lookups of this plugin's document: under a loaded full run another test's
+      // reconnecting client can reach this ephemeral port once its own server has released it.
+      if (request.url !== `/plugins/${source}.json`) {
+        response.writeHead(404).end();
+        return;
+      }
       requests.push(request.url);
       response.setHeader("Content-Type", "application/json");
       response.end(

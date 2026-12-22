@@ -25,8 +25,14 @@ export async function observeCommandCenterScroll(page: Page): Promise<void> {
       const firstResult = panel?.querySelector<HTMLElement>('[role="button"]');
       if (!panel || !firstResult) return;
 
+      // The scroll container by its style, not by overflow: since 1bbbca1a74 trimmed the root
+      // actions the default list can fit without scrolling, and it must still stay at the top.
       let viewport = firstResult.parentElement;
-      while (viewport && viewport !== panel && viewport.scrollHeight <= viewport.clientHeight) {
+      while (
+        viewport &&
+        viewport !== panel &&
+        !/(auto|scroll)/.test(getComputedStyle(viewport).overflowY)
+      ) {
         viewport = viewport.parentElement;
       }
       if (!viewport || viewport === panel) return;
@@ -82,9 +88,6 @@ export async function expectCommandCenterToRemainAtTheTop(page: Page): Promise<v
 
 export async function expectPrimaryCommandCenterActions(panel: Locator): Promise<void> {
   const expectedActions = [
-    { title: "New workspace", shortcut: "⌘N" },
-    { title: "Import session" },
-    { title: "History" },
     { title: "Schedules" },
     { title: "Settings", shortcut: "⌘," },
     { title: "Keyboard shortcuts", shortcut: "?" },
@@ -96,19 +99,12 @@ export async function expectPrimaryCommandCenterActions(panel: Locator): Promise
     if ("shortcut" in action) await expect(row).toContainText(action.shortcut);
   }
 
-  await expect(panel.getByRole("button").filter({ hasText: "Add project" })).toHaveCount(0);
-  await expect(panel.getByRole("button").filter({ hasText: "Home" })).toHaveCount(0);
-
+  // 1bbbca1a74 removed these entries, so not even a search finds them.
   const input = panel.getByTestId("command-center-input");
-  await input.fill("add project");
-  await expect(panel.getByRole("button").filter({ hasText: "Add project" })).toBeVisible();
-  await expect(panel.getByRole("button").filter({ hasText: "Home" })).toHaveCount(0);
-  await input.fill("home");
-  await expect(panel.getByRole("button").filter({ hasText: "Home" })).toBeVisible();
-  await expect(panel.getByRole("button").filter({ hasText: "Add project" })).toHaveCount(0);
-  await input.fill("import");
-  await expect(panel.getByRole("button").filter({ hasText: "Import session" })).toBeVisible();
-  await expect(panel.getByRole("button").filter({ hasText: "Home" })).toHaveCount(0);
+  for (const removed of ["New workspace", "Import session", "History", "Add project", "Home"]) {
+    await input.fill(removed.toLowerCase());
+    await expect(panel.getByRole("button", { name: removed, exact: true })).toHaveCount(0);
+  }
   await input.fill("");
 }
 
@@ -123,7 +119,7 @@ export async function expectVisibleKeyboardNavigationNotToScroll(
     .first()
     .evaluate(async (firstResult) => {
       let viewport = firstResult.parentElement;
-      while (viewport && viewport.scrollHeight <= viewport.clientHeight) {
+      while (viewport && !/(auto|scroll)/.test(getComputedStyle(viewport).overflowY)) {
         viewport = viewport.parentElement;
       }
       if (!viewport) throw new Error("Could not find the command center scroll viewport");

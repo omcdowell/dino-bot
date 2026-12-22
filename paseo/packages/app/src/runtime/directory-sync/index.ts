@@ -27,6 +27,8 @@ import {
   type DirectoryTransaction,
 } from "./transaction";
 import { workspaceLabels } from "@/workspace-labels";
+import { useDraftStore } from "@/stores/draft-store";
+import { buildDraftStoreKey } from "@/stores/draft-keys";
 import type {
   CachedDirectory,
   CachedWorkspace,
@@ -767,8 +769,12 @@ export class DirectorySync {
     this.checkpoints?.commitDirectoryMutations(this.serverId, mutations);
   }
 
+  /** The user archived the agent on this device: the archive and the draft go together. */
   archiveAgent(agentId: string, archivedAt: string): void {
     this.agents.archive(agentId, archivedAt);
+    useDraftStore.getState().clearDraftInput({
+      draftKey: buildDraftStoreKey({ serverId: this.serverId, agentId }),
+    });
   }
 
   removeAgent(agentId: string): void {

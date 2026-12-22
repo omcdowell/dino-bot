@@ -1,11 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { submitMessage, expectComposerEditable } from "../support/helpers/composer";
-import {
-  focusTerminalSurface,
-  typeInTerminal,
-  getTerminalBufferText,
-} from "../support/helpers/terminal-perf";
-import { buildHostWorkspaceRoute } from "../../src/utils/host-routes";
 import { metroTest as test, expect } from "../support/fixtures";
 import { buildCreateAgentPreferences, buildSeededHost } from "../support/helpers/daemon-registry";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
@@ -118,21 +112,7 @@ test("does not repeat an assistant block when the current app paginates a publis
       await agent.client.waitForFinish(agent.agentId, 20_000);
       await page.screenshot({ path: test.info().outputPath("old-daemon-live-reconnect.png") });
     });
-
-    await test.step("open a terminal and receive its output", async () => {
-      const terminal = await agent.client.createTerminal(agent.cwd, "Compatibility terminal");
-      expect(terminal.error).toBeNull();
-      const terminalId = terminal.terminal!.id;
-      const route = buildHostWorkspaceRoute(serverId, workspace.workspaceId);
-      await page.goto(`${route}?open=${encodeURIComponent(`terminal:${terminalId}`)}`);
-      await focusTerminalSurface(page);
-      await typeInTerminal(page, "printf 'compatibility-%s\\n' terminal-output\n");
-      await expect
-        .poll(() => getTerminalBufferText(page), { timeout: 15_000 })
-        .toContain("compatibility-terminal-output");
-      await page.screenshot({ path: test.info().outputPath("old-daemon-terminal.png") });
-      await agent.client.killTerminal(terminalId);
-    });
+    // The terminal step went with terminals in 1bbbca1a74.
   } finally {
     await agent.cleanup();
     await daemon.close();

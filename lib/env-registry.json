@@ -541,9 +541,6 @@
     "PASEO_DAEMON_PUBLIC_KEY_B64": {
       "kind": "dev"
     },
-    "PASEO_DAEMON_URL": {
-      "kind": "dev"
-    },
     "PASEO_DEBUG": {
       "kind": "dev"
     },
@@ -794,6 +791,9 @@
     "PASEO_OUTBOUND_CONTRACT": {
       "kind": "test"
     },
+    "PASEO_OWNER_PID": {
+      "kind": "test"
+    },
     "PASEO_OWN_BUNDLE_ID": {
       "kind": "build"
     },
@@ -1012,9 +1012,6 @@
       "kind": "override",
       "note": "The daemon the paseo CLI talks to."
     },
-    "PASEO_VOICE_E2E_TIMEOUT_MS": {
-      "kind": "dev"
-    },
     "PASEO_VOICE_LANGUAGE": {
       "kind": "daemon",
       "key": "features.voiceMode.stt.language"
@@ -1060,6 +1057,10 @@
     },
     "PASEO_WEB_PLATFORM": {
       "kind": "build"
+    },
+    "PASEO_WEB_REACT_PROFILING": {
+      "kind": "build",
+      "note": "Read by metro.config.cjs when the web app is bundled: =1 resolves react-dom/client to React DOM's profiling build. The browser e2e suite's production web export sets it (e2e/support/global-setup.ts)."
     },
     "PASEO_WEB_UI_DIST_DIR": {
       "kind": "daemon",
@@ -1140,9 +1141,6 @@
     },
     "TERM": {
       "kind": "external"
-    },
-    "TTS_DEBUG_AUDIO_DIR": {
-      "kind": "dev"
     },
     "TTS_MODEL": {
       "kind": "daemon",

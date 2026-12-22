@@ -139,16 +139,9 @@ export const ar: TranslationResources = {
       interrupt: "مقاطعة",
     },
     voice: {
-      enableVoiceMode: "تمكين الوضع الصوتي",
-      voiceMode: "وضع الصوت",
-      unmuteVoiceMode: "إلغاء كتم وضع الصوت",
-      muteVoiceMode: "وضع كتم الصوت",
       stopDictation: "توقف عن الإملاء",
       startDictation: "بدء الإملاء",
-      unmuteVoice: "إلغاء كتم الصوت",
-      muteVoice: "كتم الصوت",
       dictation: "الإملاء",
-      interruptBeforeVoice: "قم بمقاطعة الوكيل قبل بدء الوضع الصوتي",
     },
     attachments: {
       addImage: "أضف صورة أو فيديو",
@@ -1637,13 +1630,6 @@ export const ar: TranslationResources = {
       copied: "منقول",
     },
   },
-  realtimeVoice: {
-    actions: {
-      mute: "كتم صوت الوقت الحقيقي",
-      unmute: "إلغاء كتم صوت الوقت الحقيقي",
-      stop: "إيقاف الصوت في الوقت الحقيقي ومقاطعة الدوران",
-    },
-  },
   rewind: {
     tooltip: "الترجيع إلى هذه الرسالة",
     warning: "لا يمكن التراجع عن هذا الإجراء",
@@ -1934,6 +1920,11 @@ export const ar: TranslationResources = {
       connectedHosts: "المضيفين المتصلين",
       offline: "غير متصل",
       versionDiffers: "الإصدار يختلف عن هذا الجهاز",
+      otaUpdate: {
+        ready: "التحديث {{id}} جاهز",
+        restart: "أعد التشغيل للتطبيق",
+        restartFailed: "تعذّرت إعادة التشغيل",
+      },
       releaseChannel: {
         label: "الافراج عن القناة",
         description: "قم بالتبديل إلى Beta للحصول على التحديثات عاجلاً والمساعدة في تشكيلها",
@@ -2072,12 +2063,10 @@ export const ar: TranslationResources = {
         cycleTheme: "موضوع الدورة",
         focusMessageInput: "التركيز على إدخال الرسالة",
         cycleAgentMode: "تبديل وضع الوكيل",
-        toggleVoiceMode: "تبديل الوضع الصوتي",
         startStopDictation: "بدء إملاء /stop",
         interruptAgent: "عامل المقاطعة",
         sendMessage: "أرسل رسالة",
         queueMessage: "رسالة قائمة الانتظار",
-        muteUnmuteVoiceMode: "كتم وضع الصوت /unmute",
         switchProject: "تبديل المشروع",
       },
       helpNotes: {
@@ -2393,5 +2382,15 @@ export const ar: TranslationResources = {
   },
   delivery: en.delivery,
   sudo: en.sudo,
-  network: en.network,
+  network: {
+    ...en.network,
+    banner: {
+      ...en.network.banner,
+      hostReconnecting: "جارٍ إعادة الاتصال بـ{{host}}…",
+      reasons: {
+        magicDnsFailing: "MagicDNS لا يحلّ الأسماء",
+        providerUnreachable: "المزوّد غير قابل للوصول من المضيف",
+      },
+    },
+  },
 };

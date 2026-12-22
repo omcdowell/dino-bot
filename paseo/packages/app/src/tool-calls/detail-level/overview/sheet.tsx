@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useRef, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
-import { BottomSheetScrollView, type BottomSheetScrollViewMethods } from "@gorhom/bottom-sheet";
+import { BottomSheetScrollView } from "@gorhom/bottom-sheet";
 import Wrench from "lucide-react-native/icons/wrench";
 import X from "lucide-react-native/icons/x";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -8,10 +8,12 @@ import { useTranslation } from "react-i18next";
 import { useIsolatedBottomSheetVisibility } from "@/components/ui/isolated-bottom-sheet-modal";
 import { ToolCallSheetModal, useToolCallSheetContextBridge } from "@/components/tool-call-sheet";
 import type { Theme } from "@/styles/theme";
+import { LatestCallsScrollView } from "./latest-calls-scroll-view";
 
 interface OverviewToolCallGroupSheetProps {
   visible: boolean;
   summary: string;
+  callCount: number;
   children: ReactNode;
   onClose: () => void;
 }
@@ -25,27 +27,16 @@ const foregroundMutedMapping = (theme: Theme) => ({ color: theme.colors.foregrou
 export function OverviewToolCallGroupSheet({
   visible,
   summary,
+  callCount,
   children,
   onClose,
 }: OverviewToolCallGroupSheetProps) {
   const { t } = useTranslation();
-  const scrollRef = useRef<BottomSheetScrollViewMethods>(null);
   const contextBridge = useToolCallSheetContextBridge();
   const { sheetRef, handleSheetChange, handleSheetDismiss } = useIsolatedBottomSheetVisibility({
     visible,
     onClose,
   });
-
-  const scrollToLatest = useCallback(() => {
-    scrollRef.current?.scrollToEnd({ animated: false });
-  }, []);
-  useEffect(() => {
-    if (!visible) {
-      return;
-    }
-    const frame = requestAnimationFrame(scrollToLatest);
-    return () => cancelAnimationFrame(frame);
-  }, [children, scrollToLatest, visible]);
 
   return (
     <ToolCallSheetModal
@@ -81,9 +72,13 @@ export function OverviewToolCallGroupSheet({
             <ThemedX size={20} uniProps={foregroundMutedMapping} />
           </Pressable>
         </View>
-        <BottomSheetScrollView ref={scrollRef} style={styles.content}>
+        <LatestCallsScrollView
+          ScrollComponent={BottomSheetScrollView}
+          callCount={callCount}
+          style={styles.content}
+        >
           <View style={styles.contentContainer}>{children}</View>
-        </BottomSheetScrollView>
+        </LatestCallsScrollView>
       </View>
     </ToolCallSheetModal>
   );

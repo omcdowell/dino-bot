@@ -4,6 +4,7 @@ import {
   buildPluginSurfaceRoute,
   parsePluginSurfaceRoute,
   pluginScreenParamsFromRoute,
+  pluginScreenStackId,
 } from "./routes";
 
 describe("buildPluginSurfaceRoute", () => {
@@ -90,5 +91,36 @@ describe("pluginScreenParamsFromRoute", () => {
         "param.missing": undefined,
       }),
     ).toEqual({ botId: "bot-2" });
+  });
+});
+
+describe("pluginScreenStackId", () => {
+  const route = {
+    pluginId: "bots",
+    contributionKind: "surface",
+    contributionId: "bot",
+  };
+
+  it("is the same for the same screen and params, whatever else rides in the search params", () => {
+    expect(pluginScreenStackId({ ...route, "param.botId": "a", "param.tab": "logs" })).toBe(
+      pluginScreenStackId({ "param.tab": "logs", ...route, "param.botId": "a", extra: "x" }),
+    );
+  });
+
+  it("differs by contribution and by screen params", () => {
+    const base = pluginScreenStackId(route);
+    expect(pluginScreenStackId({ ...route, contributionId: "other" })).not.toBe(base);
+    expect(pluginScreenStackId({ ...route, contributionKind: "sidebar" })).not.toBe(base);
+    expect(pluginScreenStackId({ ...route, pluginId: "review" })).not.toBe(base);
+    expect(pluginScreenStackId({ ...route, "param.botId": "a" })).not.toBe(base);
+    expect(pluginScreenStackId({ ...route, "param.botId": "a" })).not.toBe(
+      pluginScreenStackId({ ...route, "param.botId": "b" }),
+    );
+  });
+
+  it("cannot be forged by a param value that contains a separator", () => {
+    expect(pluginScreenStackId({ ...route, contributionId: "bot\u0000x" })).not.toBe(
+      pluginScreenStackId({ ...route, "param.x": "" }),
+    );
   });
 });

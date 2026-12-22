@@ -97,7 +97,8 @@ export async function createClientDriver(opts) {
         const at = now();
         if (ev?.type === "timeline" && ev.item?.type === "assistant_message") {
           if (p.seq != null) c.live.set(p.seq, ev.item.text);
-          emit(p.agentId, { kind: "delta", text: ev.item.text, seq: p.seq, at });
+          // sentAt: the daemon's timestamp on this clock (performance.now() counts from timeOrigin).
+          emit(p.agentId, { kind: "delta", text: ev.item.text, seq: p.seq, at, sentAt: Date.parse(p.timestamp) - performance.timeOrigin });
         } else if (ev?.type === "timeline" && ev.item?.type === "user_message") {
           c.live.clear();
           c.caught = [];

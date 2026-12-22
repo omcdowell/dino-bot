@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { describe, expect, test } from "vitest";
 import { isPlatform } from "../src/test-utils/platform.js";
 import { resolveSupervisorLogFile } from "./supervisor-log-config.js";
+import { createDurableLog } from "./supervisor.js";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../../..", import.meta.url)));
 const supervisorPath = fileURLToPath(new URL("./supervisor.ts", import.meta.url));
@@ -22,6 +23,7 @@ function isProcessRunning(pid: number): boolean {
 async function runSupervisorFixture(options: {
   workerSource: string;
   restartOnCrash?: boolean;
+  workerTerminationGraceMs?: number;
   timeoutMs?: number;
   /** POSIX RLIMIT_FSIZE for the supervisor, in 512-byte blocks: writes past it fail like a full disk. */
   fileSizeLimitBlocks?: number;
@@ -62,6 +64,7 @@ async function runSupervisorFixture(options: {
         workerEnv: process.env,
         workerExecArgv: [],
         restartOnCrash: ${JSON.stringify(options.restartOnCrash ?? false)},
+        workerTerminationGraceMs: ${JSON.stringify(options.workerTerminationGraceMs)},
         logFile: {
           path: ${JSON.stringify(logPath)},
           rotate: { maxSize: "1m", maxFiles: 2 },
@@ -137,6 +140,26 @@ async function readLogIfWritten(logPath: string): Promise<string> {
 }
 
 describe("supervisor durable logging", () => {
+  test("a line written after close does not lose the lines queued before it", async () => {
+    // The worker's IPC "disconnect" arrives after its "exit", once the supervisor has begun
+    // closing daemon.log. That write used to end the stream with "write after end" and every
+    // line still queued was dropped (the log stopped at "Spawning worker").
+    const dir = await mkdtemp(path.join(tmpdir(), "paseo-supervisor-close-"));
+    const logPath = path.join(dir, "daemon.log");
+    const failures: string[] = [];
+    const log = createDurableLog(
+      { path: logPath, rotate: { maxSize: "1m", maxFiles: 2 } },
+      (message) => failures.push(message),
+    );
+    for (const line of ["one", "two", "three"]) log.write(`${line}\n`);
+    const closed = log.close();
+    log.write("late\n");
+    await closed;
+
+    expect(await readFile(logPath, "utf8")).toBe("one\ntwo\nthree\n");
+    expect(failures).toEqual([]);
+  });
+
   test("resolves rotation defaults", () => {
     const paseoHome = path.join(path.sep, "tmp", "paseo-home");
     const logFile = resolveSupervisorLogFile(paseoHome, {}, {});
@@ -304,20 +327,25 @@ describe("supervisor durable logging", () => {
   });
 
   test("does not restart a worker based on heartbeat absence", async () => {
+    // The worker never sends anything after "ready" while the supervisor keeps sending it a
+    // heartbeat every second. The silence is counted in the supervisor's own heartbeats, not in
+    // wall-clock time, so a slow start on a loaded host does not eat into it: 8 heartbeats is
+    // more than twice the only heartbeat expiry in the daemon (the worker's own, 3.5 s).
     const result = await runSupervisorFixture({
       timeoutMs: 20_000,
       workerSource: `
         import { existsSync, writeFileSync } from "node:fs";
 
+        let heartbeats = 0;
         process.on("message", (message) => {
           if (message?.type === "paseo:graceful-shutdown") process.exit(0);
+          if (message?.type === "paseo:supervisor-heartbeat" && ++heartbeats === 8) {
+            process.send?.({ type: "paseo:shutdown", reason: "silent_worker_test_complete" });
+          }
         });
         const marker = process.argv[1] + ".started";
         if (!existsSync(marker)) {
           writeFileSync(marker, "started");
-          setTimeout(() => {
-            process.send?.({ type: "paseo:shutdown", reason: "silent_worker_test_complete" });
-          }, 16_000);
           setInterval(() => {}, 1_000);
         } else {
           process.send?.({ type: "paseo:shutdown", reason: "unexpected_silent_worker_restart" });
@@ -334,8 +362,11 @@ describe("supervisor durable logging", () => {
   }, 25_000);
 
   test("forces shutdown when a worker ignores the graceful shutdown request", async () => {
+    // A short grace (the default is 10 s): the test checks that the kill happens, not how long the
+    // default waits, and the default's 10 s left too little of the budget for a slow start.
     const result = await runSupervisorFixture({
       timeoutMs: 15_000,
+      workerTerminationGraceMs: 500,
       workerSource: `
           process.send?.({ type: "paseo:shutdown", reason: "stalled_worker_shutdown" });
           setInterval(() => {}, 1_000);
@@ -353,40 +384,56 @@ describe("supervisor durable logging", () => {
   test.skipIf(isPlatform("win32"))(
     "restarts after worker exit while a descendant retains the worker stdio",
     async () => {
+      // The descendant keeps the first worker's stdout/stderr open for 60 s, so a supervisor that
+      // waited for those pipes to close before restarting would not restart in time. The new
+      // worker reports whether that descendant was still alive when it started: a check of the
+      // order of events, not of elapsed wall-clock time (which a loaded host stretches).
       const result = await runSupervisorFixture({
-        timeoutMs: 7_000,
+        timeoutMs: 20_000,
         workerSource: `
           import { spawn } from "node:child_process";
-          import { existsSync, writeFileSync } from "node:fs";
+          import { existsSync, readFileSync, writeFileSync } from "node:fs";
 
           process.on("message", (message) => {
             if (message?.type === "paseo:graceful-shutdown") process.exit(0);
           });
           const marker = process.argv[1] + ".started";
           if (!existsSync(marker)) {
-            writeFileSync(marker, "started");
             const descendant = spawn(
               process.execPath,
-              ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 4000)"],
+              ["-e", "process.on('SIGTERM', () => {}); setTimeout(() => process.exit(0), 60000)"],
               { detached: true, stdio: ["ignore", "inherit", "inherit"] },
             );
             descendant.unref();
+            writeFileSync(marker, String(descendant.pid));
+            process.stdout.write("DESCENDANT_PID=" + descendant.pid + "\\n");
             process.send?.({ type: "paseo:restart", reason: "stdio_descendant" });
             setInterval(() => {}, 1000);
           } else {
+            let alive = true;
+            try {
+              process.kill(Number(readFileSync(marker, "utf8")), 0);
+            } catch {
+              alive = false;
+            }
+            process.stdout.write("DESCENDANT_ALIVE_AT_RESTART=" + alive + "\\n");
             process.send?.({ type: "paseo:shutdown", reason: "stdio_restart_complete" });
             setInterval(() => {}, 1000);
           }
         `,
       });
 
+      const descendantPid = Number(result.stdout.match(/DESCENDANT_PID=(\d+)/)?.[1]);
+      if (Number.isInteger(descendantPid) && isProcessRunning(descendantPid)) {
+        process.kill(descendantPid, "SIGKILL");
+      }
       expect(result.code).toBe(0);
       expect(result.signal).toBeNull();
-      expect(result.elapsedMs).toBeLessThan(2_500);
+      expect(result.stdout).toContain("DESCENDANT_ALIVE_AT_RESTART=true");
       expect(result.log).toContain('"reason":"stdio_descendant"');
       expect(result.log).toContain("Restarting worker");
     },
-    7_000,
+    25_000,
   );
 
   // POSIX-only: Windows reports the worker self-kill as an exit code, not SIGKILL.

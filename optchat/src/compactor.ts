@@ -75,10 +75,13 @@ export function createCompressor(
   own = () => compactorPrompt(),
 ): Compressor {
   const gate = primeFirst();
+  // Adapters that refuse a custom fetch (Bedrock; before pi 1.11.0 Google too), by their own answer: they go without.
+  const ownFetch = new Set<string>();
   return async (input, signal) => {
     const selected = choice();
-    const model = registry.find(selected.provider, selected.model);
-    if (!model) throw new Error(`Compactor model unavailable: ${selected.provider}/${selected.model}. Use /optchat model.`);
+    const asked = `${selected.provider}/${selected.model}`,
+      model = registry.find(selected.provider, selected.model);
+    if (!model) throw new CompactorError(`Compactor model unavailable: ${asked}. Use /optchat model.`, undefined, undefined, asked);
     const thinking = reasoningFor(model, selected.thinking);
     const step = task(input);
     const messages: Message[] = [
@@ -100,13 +103,14 @@ export function createCompressor(
     const tries: string[] = [];
     for (let attempt = 0; attempt < 5; attempt++) {
       const warmed = prefix ? await gate(prefix, signal) : () => {};
-      // The SDKs drop a failed response's headers, so a wrapped fetch keeps its status and Retry-After.
+      // The SDKs drop a failed response's headers, and some adapters its status, so a wrapped fetch keeps them.
       const seen: ProviderFailure = {};
       const fetch: typeof globalThis.fetch = async (url, init) => {
         const response = await globalThis.fetch(url, init);
         if (!response.ok) Object.assign(seen, { status: response.status, retryAfterMs: retryAfterMs(response.headers) });
         return response;
       };
+      const wrapped = !ownFetch.has(model.api);
       let reply: AssistantMessage;
       try {
         const stream = registry.streamSimple(
@@ -116,7 +120,7 @@ export function createCompressor(
             reasoning: thinking,
             signal,
             cacheRetention: 'short',
-            ...(anthropic ? { fetch } : {}),
+            ...(wrapped ? { fetch } : {}),
             onPayload: payload => {
               if (!anthropic) return payload;
               if (shared) turn.apply(model.provider, model.id, payload);
@@ -134,11 +138,17 @@ export function createCompressor(
       } finally {
         warmed(false);
       }
+      // Refused before anything was sent, so this is not one of the tries.
+      if (wrapped && reply.stopReason === 'error' && /^Custom fetch is not supported\b/.test(reply.errorMessage ?? '')) {
+        ownFetch.add(model.api);
+        attempt--;
+        continue;
+      }
       onUsage(reply);
       if (reply.stopReason === 'error' || reply.stopReason === 'aborted') {
         const message = reply.errorMessage ?? `Compactor ${reply.stopReason}`,
           parsed = parseFailure(message);
-        throw new CompactorError(message, seen.status ?? parsed.status, seen.retryAfterMs ?? parsed.retryAfterMs);
+        throw new CompactorError(message, seen.status ?? parsed.status, seen.retryAfterMs ?? parsed.retryAfterMs, asked);
       }
       const line = reply.content
         .filter(c => c.type === 'text')

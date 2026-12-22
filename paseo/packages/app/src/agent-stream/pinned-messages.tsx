@@ -15,6 +15,7 @@ import {
 import { useHostRuntimeIsConnected } from "@/runtime/host-runtime";
 import { useSessionStore, type SessionState } from "@/stores/session-store";
 import { useToast } from "@/contexts/toast-context";
+import { formatMessageTimestamp } from "@/utils/time";
 import {
   getOutboxRecord,
   removeOutboxRecord,
@@ -151,9 +152,9 @@ export const PinnedMessages = memo(function PinnedMessages({
   );
 });
 
+/** The settled row's format, so the time does not change when the canonical row replaces this. */
 function formatClock(ms: number): string {
-  const date = new Date(ms);
-  return `${String(date.getHours()).padStart(2, "0")}:${String(date.getMinutes()).padStart(2, "0")}`;
+  return formatMessageTimestamp(new Date(ms));
 }
 
 /** The last action button: delete while not taken; hide a taken local message; none otherwise. */
@@ -186,6 +187,10 @@ const PinnedBubble = memo(function PinnedBubble({
   const isConnected = useHostRuntimeIsConnected(serverId);
   const canCancel = useSessionStore(
     (state) => state.sessions[serverId]?.serverInfo?.features?.agentMessageQueue === true,
+  );
+  // Lets the bubble hold the rewind slot the canonical row will fill, so its tick does not move.
+  const capabilities = useSessionStore(
+    (state) => state.sessions[serverId]?.agents.get(agentId)?.capabilities,
   );
   const upload = useOutboxUploadProgress((state) => state[message.clientMessageId]);
   const meta = resolvePinnedMeta(message, isConnected, t, upload);
@@ -261,6 +266,7 @@ const PinnedBubble = memo(function PinnedBubble({
         isFirstInGroup={isFirst}
         isLastInGroup={isLast}
         isPending
+        capabilities={capabilities}
         deliveryState={message.state}
         deliveryMeta={meta}
         // Taken bubbles open too: Hide is their way out if the canonical row never matches.

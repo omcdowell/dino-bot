@@ -253,6 +253,41 @@ describe("ModelScopeService", () => {
     await expect(service("claude").set("claude", "x", true)).rejects.toThrow(ModelScopeError);
   });
 
+  test("a followed user pi dir (PASEO_PI_MODELS_DIR) is the scope: read and written there", async () => {
+    // DinoBot's own pi dir (PI_CODING_AGENT_DIR) has no enabledModels; the user's pi has the list.
+    const own = join(dir, "own");
+    const user = join(dir, "user");
+    await mkdir(own);
+    await mkdir(user);
+    await writeFile(join(own, "settings.json"), JSON.stringify({ packages: ["npm:x"] }));
+    await writeFile(
+      join(user, "settings.json"),
+      JSON.stringify({ enabledModels: ["openai-codex/gpt-5.6-luna", "mlx-dspark-adaptive/*"] }),
+    );
+    const svc = new ModelScopeService({
+      getProviderBaseId: () => "pi",
+      getProviderConfigEnv: () => ({ PI_CODING_AGENT_DIR: own }),
+      listModels: async () => paseoModels,
+      env: { PASEO_PI_MODELS_DIR: user },
+    });
+    const view = await svc.get("optchat");
+    expect(view.settingsPath).toBe(join(user, "settings.json"));
+    expect(view.scopedModelIds).toEqual([
+      "openai-codex/gpt-5.6-luna",
+      "mlx-dspark-adaptive/qwen-a",
+      "mlx-dspark-adaptive/qwen-b",
+    ]);
+    await svc.set("optchat", "cursor/claude-5-sonnet", true);
+    expect(JSON.parse(await readFile(join(user, "settings.json"), "utf8")).enabledModels).toEqual([
+      "openai-codex/gpt-5.6-luna",
+      "mlx-dspark-adaptive/*",
+      "cursor/claude-5-sonnet",
+    ]);
+    expect(JSON.parse(await readFile(join(own, "settings.json"), "utf8"))).toEqual({
+      packages: ["npm:x"],
+    });
+  });
+
   test("settings path and catalogue mapping", () => {
     expect(resolvePiSettingsPath(undefined, {}, "/h")).toBe("/h/.pi/agent/settings.json");
     expect(resolvePiSettingsPath({ PI_CODING_AGENT_DIR: "~/x" }, {}, "/h")).toBe(

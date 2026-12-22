@@ -55,6 +55,28 @@ export function pluginScreenParamsFromRoute(
   return params;
 }
 
+/**
+ * The host stack's id for a plugin screen (Expo Router `dangerouslySingular`): one stack entry per
+ * contribution and screen params. Opening the screen that is already open, from the sidebar, a
+ * plugin's `openScreen` or a command, brings that entry forward instead of stacking a copy under it.
+ */
+export function pluginScreenStackId(
+  routeParams: Readonly<Record<string, unknown>>,
+): string | undefined {
+  const { pluginId, contributionKind, contributionId } = routeParams;
+  if (
+    typeof pluginId !== "string" ||
+    typeof contributionKind !== "string" ||
+    typeof contributionId !== "string"
+  ) {
+    return undefined;
+  }
+  const screenParams = Object.entries(
+    pluginScreenParamsFromRoute(routeParams as Record<string, string | string[] | undefined>),
+  ).sort(([a], [b]) => a.localeCompare(b, "en"));
+  return JSON.stringify([pluginId, contributionKind, contributionId, screenParams]);
+}
+
 export function buildLegacyPluginSurfaceRedirectRoute(
   serverId: string,
   pluginId: string,

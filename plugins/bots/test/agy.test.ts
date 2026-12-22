@@ -281,6 +281,30 @@ describe("AgyEngine over a fake agy acp", () => {
     await until(() => e.quiet(), "the second turn's end");
   });
 
+  // Live, 17 Dec: Bitzer's chat moved to a new id (bots.new-chat); the running `agy acp` kept the old PASEO_AGENT_ID, so
+  // bot-dm from its tools failed ("caller agent … is not a bot") until the plugin restarted.
+  it("a chat id that changes reaches agy's tools from the next turn on, never cutting the running one", async () => {
+    const env = (id: string) => ({ ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "", PASEO_AGENT_ID: id }) as NodeJS.ProcessEnv;
+    const { agent, e, host, profile } = await engine([], {}, { env: env("chat-old") });
+    await e.session.send({ id: "m1", parts: [{ type: "text", text: "hi" }] });
+    await until(() => agent.prompts.length === 1, "the first prompt");
+    const first = agent.latest();
+    assert.equal(first.agentId, "chat-old");
+    // The bot's chat is now another one (the provider opens the engine with that chat's env) while the turn runs.
+    assert.equal(await host.engine("kit", profile, { env: env("chat-new") }), e, "the same engine");
+    await agent.say(["hello"]);
+    await agent.finish();
+    await until(() => e.quiet(), "the first turn's end");
+    assert.equal(first.exited, false, "the running turn's agy was not cut");
+    assert.equal(agent.conns.length, 1);
+    await e.session.send({ id: "m2", parts: [{ type: "text", text: "dm someone" }] });
+    await until(() => agent.prompts.length === 2, "the second prompt");
+    assert.equal(agent.latest().agentId, "chat-new", "the next turn's agy (and bot-dm under it) has the new chat id");
+    await until(() => first.exited, "the old agy process stopped");
+    await agent.finish();
+    await until(() => e.quiet(), "the second turn's end");
+  });
+
   // Live run, 4 Dec: agy's prompt had the view and the message only. The system prompt says the previous exchange may
   // follow </chat> (as Claude Code and pi send it), so with only its last answer's summary the model zoomed for it
   // before every follow-up ("what is waiting on me?" 3/3 zoomed on agy, 0/3 on Claude Code).
@@ -731,5 +755,45 @@ describe("agy provider: a message while a turn runs", () => {
     assert.equal(last.inputTokens, 44505, "uncached input as agy counts it (was 4,366: the cache reads taken off)");
     assert.equal(last.cachedInputTokens, 40139);
     assert.equal(last.outputTokens, 214);
+  });
+
+  // Bitzer's audit, 18 Dec: ~90% of an agy bot's tokens were summaries, in compactor-usage.jsonl only.
+  it("a summary's tokens in the chat's usage and in usage.json, with the engine and model it ran on", async () => {
+    const agent = await new FakeAgent().listen();
+    cleanup.push(() => agent.close());
+    const root = join(TMP, "us");
+    const bots = join(root, "b");
+    const oc = join(root, "o");
+    mkdirSync(join(bots, "kit"), { recursive: true });
+    writeFileSync(join(bots, "kit", ".optchat-profile"), "kit\n");
+    const profile = join(oc, "profiles", "kit");
+    mkdirSync(profile, { recursive: true });
+    writeFileSync(join(profile, "config.json"), JSON.stringify({}));
+    const host = new AgyHost(join(root, "ah"));
+    cleanup.push(() => host.close());
+    const engine = await host.engine("kit", profile, {
+      env: { ...process.env, DINOBOT_USER: "Owner" },
+      catalogue: () => parseAgyModels(MODELS),
+      acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
+      print: async () => ({ text: "agy summary", result: { status: "SUCCESS", response: "agy summary", usage: { input_tokens: 30000, output_tokens: 700 } } }),
+    });
+    const provider = createAgyProvider({ host, botsRoot: bots, optchatHome: oc, models: async () => parseAgyModels(MODELS) });
+    const conn = await provider.connect({ versions: [1], capabilities: ["prompt.message", "prompt.steer", "session.persistence"] });
+    cleanup.push(() => conn.close());
+    const events: ProviderEvent[] = [];
+    conn.onEvent((x) => events.push(x));
+    await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "skip", config: { cwd: join(bots, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } } as never);
+    await until(() => events.some((x) => x.type === "session.ready"), "the session");
+    await conn.send({ type: "session.prompt", sessionId: "s1", prompt: { clientMessageId: "c1", delivery: "auto", input: { type: "message", content: [{ type: "text", text: "hello" }] } } } as never);
+    await until(() => agent.prompts.length === 1, "the prompt");
+    await agent.say(["Hello."]);
+    await agent.finish("end_turn", { inputTokens: 2000, cachedReadTokens: 0, outputTokens: 10, totalTokens: 2010 });
+    await until(() => events.some((x) => x.type === "session.turn" && x.state === "completed"), "the turn's end");
+    engine.setRun({ model: "gemini-4-neon", effort: "medium" });
+    assert.equal(await engine.compress({ context: "<chat></chat>", source: "a long message that needs a summary ".repeat(20), merge: false }, new AbortController().signal), "agy summary");
+    await until(() => events.some((x) => x.type === "session.usage" && (x.usage as { inputTokens?: number }).inputTokens === 32000), "the summary in the chat's usage");
+    const file = JSON.parse(readFileSync(join(root, "ah", "kit", "usage.json"), "utf8"));
+    assert.equal(file.sessions.s1.input, 32000);
+    assert.deepEqual(file.sessions.s1.summaries, { "Antigravity gemini-4-neon-low": { n: 1, usd: 0, input: 30000, cached: 0, output: 700 } });
   });
 });

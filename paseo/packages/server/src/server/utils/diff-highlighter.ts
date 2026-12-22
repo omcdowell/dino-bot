@@ -223,19 +223,31 @@ export function reconstructOldFile(hunks: DiffHunk[]): Map<number, string> {
   return lines;
 }
 
-function buildFileContent(lineMap: Map<number, string>): string {
-  if (lineMap.size === 0) return "";
+// Blank lines put between two hunks in place of the lines the diff does not show. One keeps the
+// hunks apart; padding the whole gap (one "" per missing line) made a hunk at line 9,000 cost a
+// 9,000-line highlight, and blank lines carry no syntax context.
+const MAX_GAP_LINES = 1;
 
-  const lineNumbers = Array.from(lineMap.keys()).sort((a, b) => a - b);
-  const minLine = lineNumbers[0];
-  const maxLine = lineNumbers[lineNumbers.length - 1];
+interface SparseFileContent {
+  content: string;
+  /** Line number in the file -> line index in `content`. */
+  indexByLine: Map<number, number>;
+}
 
+function buildSparseFileContent(lineMap: Map<number, string>): SparseFileContent {
+  const indexByLine = new Map<number, number>();
   const lines: string[] = [];
-  for (let i = minLine; i <= maxLine; i++) {
-    lines.push(lineMap.get(i) ?? "");
+  let previous: number | null = null;
+  for (const lineNumber of Array.from(lineMap.keys()).sort((a, b) => a - b)) {
+    if (previous !== null) {
+      const gap = Math.min(lineNumber - previous - 1, MAX_GAP_LINES);
+      for (let i = 0; i < gap; i++) lines.push("");
+    }
+    indexByLine.set(lineNumber, lines.length);
+    lines.push(lineMap.get(lineNumber) ?? "");
+    previous = lineNumber;
   }
-
-  return lines.join("\n");
+  return { content: lines.join("\n"), indexByLine };
 }
 
 function hasOversizedLine(content: string): boolean {
@@ -257,24 +269,20 @@ function hasOversizedDiffLine(file: ParsedDiffFile): boolean {
   return false;
 }
 
-function buildTokenLookup(
+function buildReconstructedTokenLookup(
+  highlighter: Highlighter,
   lineMap: Map<number, string>,
-  highlighted: HighlightToken[][],
+  path: string,
 ): Map<number, HighlightToken[]> {
   const lookup = new Map<number, HighlightToken[]>();
-
   if (lineMap.size === 0) return lookup;
 
-  const lineNumbers = Array.from(lineMap.keys()).sort((a, b) => a - b);
-  const minLine = lineNumbers[0];
-
-  for (let i = 0; i < highlighted.length; i++) {
-    const lineNum = minLine + i;
-    if (lineMap.has(lineNum)) {
-      lookup.set(lineNum, highlighted[i]);
-    }
+  const { content, indexByLine } = buildSparseFileContent(lineMap);
+  const highlighted = highlighter.highlightCode(content, path);
+  for (const [lineNumber, index] of indexByLine) {
+    const tokens = highlighted[index];
+    if (tokens) lookup.set(lineNumber, tokens);
   }
-
   return lookup;
 }
 
@@ -295,26 +303,6 @@ function buildFullFileTokenLookup(
   return lookup;
 }
 
-function buildReconstructedTokenLookups(
-  highlighter: Highlighter,
-  file: ParsedDiffFile,
-): {
-  newTokensByLine: Map<number, HighlightToken[]>;
-  oldTokensByLine: Map<number, HighlightToken[]>;
-} {
-  const newFileLines = reconstructNewFile(file.hunks);
-  const oldFileLines = reconstructOldFile(file.hunks);
-  const newFileContent = buildFileContent(newFileLines);
-  const oldFileContent = buildFileContent(oldFileLines);
-  const newHighlighted = highlighter.highlightCode(newFileContent, file.path);
-  const oldHighlighted = highlighter.highlightCode(oldFileContent, file.path);
-
-  return {
-    newTokensByLine: buildTokenLookup(newFileLines, newHighlighted),
-    oldTokensByLine: buildTokenLookup(oldFileLines, oldHighlighted),
-  };
-}
-
 /**
  * Apply syntax highlighting to diff hunks using reconstructed file content.
  * This is the fallback when actual file content is not available.
@@ -325,11 +313,10 @@ export async function highlightDiffFromHunks(file: ParsedDiffFile): Promise<Pars
     return file;
   }
 
-  const reconstructedTokens = buildReconstructedTokenLookups(highlighter, file);
   return applyTokensToHunks(
     file,
-    reconstructedTokens.newTokensByLine,
-    reconstructedTokens.oldTokensByLine,
+    buildReconstructedTokenLookup(highlighter, reconstructNewFile(file.hunks), file.path),
+    buildReconstructedTokenLookup(highlighter, reconstructOldFile(file.hunks), file.path),
   );
 }
 
@@ -363,13 +350,13 @@ export async function highlightDiffWithFileContent(
     }
   }
 
-  if (newTokensByLine && oldTokensByLine)
-    return applyTokensToHunks(file, newTokensByLine, oldTokensByLine);
-  const reconstructedTokens = buildReconstructedTokenLookups(highlighter, file);
+  // Reconstruct from the hunks only the side whose full file is missing or unusable.
   return applyTokensToHunks(
     file,
-    newTokensByLine ?? reconstructedTokens.newTokensByLine,
-    oldTokensByLine ?? reconstructedTokens.oldTokensByLine,
+    newTokensByLine ??
+      buildReconstructedTokenLookup(highlighter, reconstructNewFile(file.hunks), file.path),
+    oldTokensByLine ??
+      buildReconstructedTokenLookup(highlighter, reconstructOldFile(file.hunks), file.path),
   );
 }
 

@@ -336,18 +336,25 @@ export async function holdAgentOlderTimelinePages(
   };
 }
 
-export async function delayAgentBootstrapTailResponse(
+/**
+ * Holds the agent's bootstrap page and, separately, the catch-up pages after it. The bootstrap is
+ * the first forward page the app asks for: `tail` with no persisted coverage, or `after` the
+ * persisted head's endSeq when it resumes a certified head (timeline-persistence.ts). Later `after`
+ * pages are catch-up.
+ */
+export async function delayAgentBootstrapTimelineResponse(
   page: Page,
   agentId: string,
 ): Promise<BootstrapTimelineGate> {
-  let tailReleased = false;
+  let bootstrapReleased = false;
   let catchUpReleased = false;
-  const delayedTailForwards: Array<() => void> = [];
+  let bootstrapRequestId: string | null = null;
+  const delayedBootstrapForwards: Array<() => void> = [];
   const delayedCatchUpForwards: Array<() => void> = [];
-  let resolveDelayedTail: (() => void) | null = null;
+  let resolveDelayedBootstrap: (() => void) | null = null;
   let resolveDelayedCatchUp: (() => void) | null = null;
-  const delayedTail = new Promise<void>((resolve) => {
-    resolveDelayedTail = resolve;
+  const delayedBootstrap = new Promise<void>((resolve) => {
+    resolveDelayedBootstrap = resolve;
   });
   const delayedCatchUp = new Promise<void>((resolve) => {
     resolveDelayedCatchUp = resolve;
@@ -359,34 +366,38 @@ export async function delayAgentBootstrapTailResponse(
     server.onMessage((message) => {
       const sessionMessage = getSessionMessage(message);
       const payload = sessionMessage ? getPayload(sessionMessage) : null;
-      const isTimelineResponse =
-        sessionMessage?.type === "fetch_agent_timeline_response" && payload?.agentId === agentId;
-      if (isTimelineResponse && payload.direction === "tail") {
-        resolveDelayedTail?.();
-        if (tailReleased) ws.send(message);
-        else delayedTailForwards.push(() => ws.send(message));
+      const isForwardPage =
+        sessionMessage?.type === "fetch_agent_timeline_response" &&
+        payload?.agentId === agentId &&
+        (payload.direction === "tail" || payload.direction === "after");
+      if (!isForwardPage) {
+        ws.send(message);
         return;
       }
-      if (isTimelineResponse && payload.direction === "after") {
-        resolveDelayedCatchUp?.();
-        if (catchUpReleased) ws.send(message);
-        else delayedCatchUpForwards.push(() => ws.send(message));
+      const requestId = typeof payload.requestId === "string" ? payload.requestId : null;
+      bootstrapRequestId ??= requestId;
+      if (payload.direction === "tail" || requestId === bootstrapRequestId) {
+        resolveDelayedBootstrap?.();
+        if (bootstrapReleased) ws.send(message);
+        else delayedBootstrapForwards.push(() => ws.send(message));
         return;
       }
-      ws.send(message);
+      resolveDelayedCatchUp?.();
+      if (catchUpReleased) ws.send(message);
+      else delayedCatchUpForwards.push(() => ws.send(message));
     });
   });
 
   return {
     release() {
-      tailReleased = true;
-      for (const forward of delayedTailForwards.splice(0)) forward();
+      bootstrapReleased = true;
+      for (const forward of delayedBootstrapForwards.splice(0)) forward();
     },
     releaseCatchUp() {
       catchUpReleased = true;
       for (const forward of delayedCatchUpForwards.splice(0)) forward();
     },
-    waitForDelayedResponse: () => delayedTail,
+    waitForDelayedResponse: () => delayedBootstrap,
     waitForDelayedCatchUp: () => delayedCatchUp,
   };
 }

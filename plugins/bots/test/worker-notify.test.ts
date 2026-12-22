@@ -376,6 +376,9 @@ test("worker-notify: lastAssistantText reads pi and Claude Code sessions", async
   );
   assert.equal(await lastAssistantText(cc), "Done with step one.");
   assert.equal(await lastAssistantText(join(dir, "missing.jsonl")), null);
+  // behind a line longer than any window (a tool result with a big image)
+  writeFileSync(cc, `${readFileSync(cc, "utf8")}${JSON.stringify({ type: "user", message: { content: [{ type: "tool_result", content: "é".repeat(1024 * 1024) }] } })}\n`);
+  assert.equal(await lastAssistantText(cc), "Done with step one.");
 });
 
 test("worker-notify: herdrSocketPath: HERDR_SOCKET_PATH, else the named or default session from herdr session list", async () => {

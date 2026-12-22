@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { splitMarkdownBlocks } from "../split-markdown-blocks";
+import {
+  hasLinkReferenceRole,
+  placeLinkReferenceDefinitions,
+  splitMarkdownBlockParts,
+  splitMarkdownBlocks,
+} from "../split-markdown-blocks";
 
 describe("splitMarkdownBlocks", () => {
   it("returns a single block for a single paragraph", () => {
@@ -75,9 +80,12 @@ describe("splitMarkdownBlocks", () => {
     ).toEqual(["Before", "3. Outer three\n\n   7. Inner seven\n   8. Inner eight", "After"]);
   });
 
-  it("keeps a link reference definition with the paragraph that uses it", () => {
+  // A streamed message settles the blocks above its growing one, so a definition joining the
+  // block above would split differently streamed and whole. Placement joins it to its users.
+  it("never folds a definition-only block into the block above it", () => {
     expect(splitMarkdownBlocks("See the [docs][d].\n\n[d]: https://example.com")).toEqual([
-      "See the [docs][d].\n\n[d]: https://example.com",
+      "See the [docs][d].",
+      "[d]: https://example.com",
     ]);
   });
 
@@ -93,17 +101,17 @@ describe("splitMarkdownBlocks", () => {
         "See [one][a] and [two][b].\n\n[a]: https://example.com/a\n[b]: <https://example.com/b>\n\n[c]: https://example.com/c 'Third'\n\nAfter",
       ),
     ).toEqual([
-      "See [one][a] and [two][b].\n\n[a]: https://example.com/a\n[b]: <https://example.com/b>\n\n[c]: https://example.com/c 'Third'",
-      "After",
+      "See [one][a] and [two][b].",
+      "[a]: https://example.com/a\n[b]: <https://example.com/b>\n\n[c]: https://example.com/c 'Third'\n\nAfter",
     ]);
   });
 
   it("recognizes every destination the renderer accepts, including escaped spaces", () => {
-    expect(splitMarkdownBlocks("See [docs].\n\n[docs]: docs\\ folder/readme")).toEqual([
-      "See [docs].\n\n[docs]: docs\\ folder/readme",
+    expect(splitMarkdownBlocks("[docs]: docs\\ folder/readme\n\nSee [docs].")).toEqual([
+      "[docs]: docs\\ folder/readme\n\nSee [docs].",
     ]);
-    expect(splitMarkdownBlocks("See [docs].\n\n[docs]: <docs folder/readme> 'Title'")).toEqual([
-      "See [docs].\n\n[docs]: <docs folder/readme> 'Title'",
+    expect(splitMarkdownBlocks("[docs]: <docs folder/readme> 'Title'\n\nSee [docs].")).toEqual([
+      "[docs]: <docs folder/readme> 'Title'\n\nSee [docs].",
     ]);
   });
 
@@ -122,6 +130,55 @@ describe("splitMarkdownBlocks", () => {
     expect(splitMarkdownBlocks("First paragraph\n\n\nSecond paragraph")).toEqual([
       "First paragraph",
       "Second paragraph",
+    ]);
+  });
+});
+
+describe("placeLinkReferenceDefinitions", () => {
+  function place(text: string): string[] {
+    const parts = splitMarkdownBlockParts(text);
+    const candidates = [...parts.keys()].filter((index) => hasLinkReferenceRole(parts[index]!));
+    const placed = placeLinkReferenceDefinitions(parts, candidates);
+    return parts.map((part, index) => placed.get(index) ?? part.text);
+  }
+
+  it("moves a definition in front of the block that uses it", () => {
+    expect(place("See the [docs][d].\n\n[d]: https://example.com\n\nAfter")).toEqual([
+      "[d]: https://example.com\n\nSee the [docs][d].",
+      "After",
+    ]);
+  });
+
+  it("matches labels the way the renderer does: case and inner spaces fold", () => {
+    expect(place("See [The  Docs].\n\n[the docs]: https://example.com")).toEqual([
+      "[the docs]: https://example.com\n\nSee [The  Docs].",
+      "",
+    ]);
+  });
+
+  it("gives every block that uses a definition its own copy", () => {
+    expect(place("[d]: https://example.com\n\nOne [d].\n\nTwo [d].")).toEqual([
+      "[d]: https://example.com\n\nOne [d].",
+      "[d]: https://example.com\n\nTwo [d].",
+    ]);
+  });
+
+  it("places only the first definition of a label, as a whole-document parse uses", () => {
+    expect(
+      place(
+        "[d]: https://example.com/first\n\nIntro.\n\nUses [d].\n\n[d]: https://example.com/second",
+      ),
+    ).toEqual([
+      "Intro.",
+      "[d]: https://example.com/first\n\nUses [d].",
+      "[d]: https://example.com/second",
+    ]);
+  });
+
+  it("leaves a definition nothing uses where it is", () => {
+    expect(place("Text.\n\n[unused]: https://example.com")).toEqual([
+      "Text.",
+      "[unused]: https://example.com",
     ]);
   });
 });

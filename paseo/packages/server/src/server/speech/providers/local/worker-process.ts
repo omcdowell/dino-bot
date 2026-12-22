@@ -1,10 +1,10 @@
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import pino from "pino";
 
 import type { StreamingTranscriptionSession } from "../../speech-provider.js";
-import type { TurnDetectionSession } from "../../turn-detection-provider.js";
-import { getLocalSpeechModelDir, type LocalSttModelId, type LocalTtsModelId } from "./models.js";
+import { getLocalSpeechModelDir, type LocalSttModelId } from "./models.js";
 import {
   probeSherpaCuda,
   resolveSttExecutionProvider,
@@ -12,20 +12,13 @@ import {
   SherpaOfflineRecognizerEngine,
   type SherpaExecutionProvider,
 } from "./sherpa/sherpa-offline-recognizer.js";
-import { SherpaOnnxParakeetSTT } from "./sherpa/sherpa-parakeet-stt.js";
 import { SherpaParakeetRealtimeTranscriptionSession } from "./sherpa/sherpa-parakeet-realtime-session.js";
-import { SherpaOnnxTTS } from "./sherpa/sherpa-tts.js";
-import { resolveBundledSileroVadModelPath } from "./sherpa/silero-vad-session.js";
-import {
-  ensureSileroVadModel,
-  SherpaSileroTurnDetectionProvider,
-} from "./sherpa/silero-vad-provider.js";
 import type {
   LocalSpeechWorkerConfig,
   LocalSpeechWorkerRequest,
   LocalSpeechWorkerToParentMessage,
 } from "./worker-protocol.js";
-import { bufferToWorkerBytes, workerBytesToBuffer } from "./worker-bytes.js";
+import { workerBytesToBuffer } from "./worker-bytes.js";
 
 process.title = "Paseo Voice";
 
@@ -36,9 +29,7 @@ const logger = pino({
 }).child({ module: "speech", component: "local-worker" });
 
 const sttEngines = new Map<string, LocalSttEngine>();
-const sttProviders = new Map<string, SherpaOnnxParakeetSTT>();
-const ttsProviders = new Map<string, SherpaOnnxTTS>();
-const sessions = new Map<string, StreamingTranscriptionSession | TurnDetectionSession>();
+const sessions = new Map<string, StreamingTranscriptionSession>();
 const unsubscribeBySessionId = new Map<string, Array<() => void>>();
 let ipcClosing = false;
 
@@ -57,36 +48,21 @@ function sendToParent(message: LocalSpeechWorkerToParentMessage): void {
   }
 }
 
-function sttModelId(
-  config: LocalSpeechWorkerConfig,
-  model: "voice" | "dictation",
-): LocalSttModelId {
-  return (model === "voice" ? config.voiceSttModel : config.dictationSttModel) as LocalSttModelId;
-}
-
-function ttsModelId(config: LocalSpeechWorkerConfig): LocalTtsModelId {
-  return config.voiceTtsModel as LocalTtsModelId;
-}
-
 function sttEngineKey(config: LocalSpeechWorkerConfig, modelId: LocalSttModelId): string {
   return `${config.modelsDir}:${modelId}`;
-}
-
-function ttsKey(config: LocalSpeechWorkerConfig): string {
-  return [
-    config.modelsDir,
-    config.voiceTtsModel,
-    config.voiceTtsSpeakerId ?? 0,
-    config.voiceTtsSpeed ?? 1,
-  ].join(":");
 }
 
 // Resolved once per worker so the CUDA probe runs (and any fallback is logged) only once.
 let sttExecutionProvider: SherpaExecutionProvider | null = null;
 
+// The CUDA probe loads a small ONNX model on the GPU. It uses the Silero VAD model shipped in
+// sherpa/assets (voice mode's turn detector once; dictation keeps it only for this probe), or the
+// copy an older daemon put in the models folder.
 function cudaProbeModelPath(modelsDir: string): string {
   const copied = path.join(modelsDir, "silero-vad", "silero_vad.onnx");
-  return existsSync(copied) ? copied : resolveBundledSileroVadModelPath();
+  return existsSync(copied)
+    ? copied
+    : fileURLToPath(new URL("./sherpa/assets/silero_vad.onnx", import.meta.url));
 }
 
 function getSttExecutionProvider(config: LocalSpeechWorkerConfig): SherpaExecutionProvider {
@@ -100,11 +76,8 @@ function getSttExecutionProvider(config: LocalSpeechWorkerConfig): SherpaExecuti
   return sttExecutionProvider;
 }
 
-function getSttEngine(
-  config: LocalSpeechWorkerConfig,
-  model: "voice" | "dictation",
-): LocalSttEngine {
-  const modelId = sttModelId(config, model);
+function getSttEngine(config: LocalSpeechWorkerConfig): LocalSttEngine {
+  const modelId = config.dictationSttModel as LocalSttModelId;
   const key = sttEngineKey(config, modelId);
   const existing = sttEngines.get(key);
   if (existing) {
@@ -127,41 +100,6 @@ function getSttEngine(
     logger,
   );
   sttEngines.set(key, created);
-  return created;
-}
-
-function getSttProvider(
-  config: LocalSpeechWorkerConfig,
-  model: "voice" | "dictation",
-): SherpaOnnxParakeetSTT {
-  const modelId = sttModelId(config, model);
-  const key = sttEngineKey(config, modelId);
-  const existing = sttProviders.get(key);
-  if (existing) {
-    return existing;
-  }
-  const created = new SherpaOnnxParakeetSTT({ engine: getSttEngine(config, model) }, logger);
-  sttProviders.set(key, created);
-  return created;
-}
-
-function getTtsProvider(config: LocalSpeechWorkerConfig): SherpaOnnxTTS {
-  const key = ttsKey(config);
-  const existing = ttsProviders.get(key);
-  if (existing) {
-    return existing;
-  }
-  const modelDir = getLocalSpeechModelDir(config.modelsDir, ttsModelId(config));
-  const created = new SherpaOnnxTTS(
-    {
-      preset: ttsModelId(config),
-      modelDir,
-      speakerId: config.voiceTtsSpeakerId,
-      speed: config.voiceTtsSpeed,
-    },
-    logger,
-  );
-  ttsProviders.set(key, created);
   return created;
 }
 
@@ -206,48 +144,12 @@ function trackTranscriptionSession(
   unsubscribeBySessionId.set(sessionId, []);
 }
 
-function trackTurnDetectionSession(sessionId: string, session: TurnDetectionSession): void {
-  session.on("speech_started", () => {
-    sendToParent({ type: "session.speech_started", sessionId });
-  });
-  session.on("speech_stopped", () => {
-    sendToParent({ type: "session.speech_stopped", sessionId });
-  });
-  session.on("error", (err) => {
-    sendToParent({
-      type: "session.error",
-      sessionId,
-      error: err instanceof Error ? err.message : String(err),
-    });
-  });
-  unsubscribeBySessionId.set(sessionId, []);
-}
-
 async function createSession(
   message: Extract<LocalSpeechWorkerRequest, { type: "session.create" }>,
 ) {
   cleanupSession(message.sessionId);
-  if (message.kind === "vad") {
-    let vadModelPath: string | undefined;
-    try {
-      vadModelPath = await ensureSileroVadModel(message.config.modelsDir, logger);
-    } catch (err) {
-      logger.warn({ err }, "Failed to provision Silero VAD model, falling back to bundled");
-    }
-    const provider = new SherpaSileroTurnDetectionProvider({ modelPath: vadModelPath }, logger);
-    const session = provider.createSession({ logger });
-    trackTurnDetectionSession(message.sessionId, session);
-    await session.connect();
-    sessions.set(message.sessionId, session);
-    return { requiredSampleRate: session.requiredSampleRate };
-  }
-
-  const model = message.kind === "voiceStt" ? "voice" : "dictation";
-  const engine = getSttEngine(message.config, model);
-  const session =
-    message.kind === "voiceStt"
-      ? getSttProvider(message.config, "voice").createSession({ logger })
-      : new SherpaParakeetRealtimeTranscriptionSession({ engine });
+  const engine = getSttEngine(message.config);
+  const session = new SherpaParakeetRealtimeTranscriptionSession({ engine });
   trackTranscriptionSession(message.sessionId, session);
   await session.connect();
   sessions.set(message.sessionId, session);
@@ -264,13 +166,7 @@ function sendOk(requestId: string, result?: unknown): void {
 type LocalSpeechWorkerSessionRequest = Extract<
   LocalSpeechWorkerRequest,
   {
-    type:
-      | "session.append"
-      | "session.commit"
-      | "session.clear"
-      | "session.flush"
-      | "session.reset"
-      | "session.close";
+    type: "session.append" | "session.commit" | "session.clear" | "session.close";
   }
 >;
 
@@ -287,52 +183,16 @@ function handleSessionRequest(message: LocalSpeechWorkerSessionRequest): void {
       session?.appendPcm16(workerBytesToBuffer(message.audio));
       break;
     case "session.commit":
-      if (session && "commit" in session) {
-        session.commit();
-      }
+      session?.commit();
       break;
     case "session.clear":
-      if (session && "clear" in session) {
-        session.clear();
-      }
-      break;
-    case "session.flush":
-      if (session && "flush" in session) {
-        session.flush();
-      }
-      break;
-    case "session.reset":
-      if (session && "reset" in session) {
-        session.reset();
-      }
+      session?.clear();
       break;
   }
   sendOk(message.requestId);
 }
 
 async function handleRequest(message: LocalSpeechWorkerRequest): Promise<void> {
-  if (message.type === "tts.synthesize") {
-    const result = await getTtsProvider(message.config).synthesizeSpeech(message.text);
-    const chunks: Buffer[] = [];
-    for await (const chunk of result.stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    sendOk(message.requestId, {
-      audio: bufferToWorkerBytes(Buffer.concat(chunks)),
-      format: result.format,
-    });
-    return;
-  }
-
-  if (message.type === "stt.transcribe") {
-    const result = await getSttProvider(message.config, message.model).transcribeAudio(
-      workerBytesToBuffer(message.audio),
-      message.format,
-    );
-    sendOk(message.requestId, result);
-    return;
-  }
-
   if (message.type === "session.create") {
     const result = await createSession(message);
     sendOk(message.requestId, result);
@@ -357,13 +217,6 @@ process.once("disconnect", () => {
   ipcClosing = true;
   for (const sessionId of Array.from(sessions.keys())) {
     cleanupSession(sessionId);
-  }
-  for (const tts of ttsProviders.values()) {
-    try {
-      tts.free();
-    } catch {
-      // ignore
-    }
   }
   for (const engine of sttEngines.values()) {
     engine.free();

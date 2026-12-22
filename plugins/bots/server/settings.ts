@@ -74,7 +74,10 @@ export type BotsSettings = {
    * engine has its own completion (Antigravity) summarise on it and do not read this (shared/compactor-runner.ts).
    */
   compactorRunner: Exclude<CompactorRunner, "engine"> | null;
-  /** Herdr named session for workers. null: the user's own default herdr server (opt-in). */
+  /**
+   * Herdr named session for workers. null: the user's own default herdr server (opt-in). The default name
+   * is the service-managed one; a daemon without a service manager gets its own (herdrSessionFor).
+   */
   herdr: { session: string | null };
   /** One system DM to a bot about a worker stuck without reporting (server/worker-notify.ts). Default on. */
   workerNotify: boolean;

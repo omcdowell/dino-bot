@@ -30,7 +30,7 @@ import {
 } from "./host-runtime";
 import type { ReplicaRow, ReplicaRowStore } from "./replica-cache/row-store";
 
-import { subscriptionFixture } from "./subscription-fixture";
+import { subscriptionFixture } from "@/test/subscription-fixture";
 import { readDesktopManagedLocalCredential } from "@/desktop/daemon/local-credential";
 import type { HostConfirmationRequest } from "./host-confirmation";
 
@@ -738,6 +738,39 @@ describe("HostRuntimeController", () => {
     expect(client.fetchAgentsCalls).toEqual([]);
     stop();
     await controller.stop();
+  });
+
+  it("mounts a created client's handlers before it connects (the hello's answer has a listener)", async () => {
+    const host = makeHost();
+    const order: string[] = [];
+    const client = new FakeDaemonClient();
+    const connect = client.connect.bind(client);
+    client.connect = async () => {
+      order.push("connect");
+      await connect();
+    };
+    const controller = new HostRuntimeController({
+      host,
+      deps: {
+        createClient: () => client as unknown as DaemonClient,
+        connectToDaemon: async () => {
+          throw new Error("probe unavailable");
+        },
+        getClientId: async () => "cid_mount_order",
+        mountSyncReceiver: () => {
+          order.push("mount sync");
+          return () => order.push("unmount sync");
+        },
+        mountClientHandlers: () => {
+          order.push("mount");
+          return () => order.push("unmount");
+        },
+      },
+    });
+    await controller.activateConnection({ connectionId: host.connections[0]!.id });
+    expect(order).toEqual(["mount sync", "connect", "mount"]);
+    await controller.stop();
+    expect(order).toEqual(["mount sync", "connect", "mount", "unmount", "unmount sync"]);
   });
 
   it("replaces the active relay client when re-pairing changes the daemon public key", async () => {

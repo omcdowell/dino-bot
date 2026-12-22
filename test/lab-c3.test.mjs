@@ -9,6 +9,8 @@ import { pathToFileURL } from "node:url";
 import { describe, it } from "node:test";
 import { judge, checkBench, checkSizes, failed } from "./lab/c3.mjs";
 import { DRIVER_METHODS, assertDriver, gapsAndRepeats, numberedReply } from "./lab/driver/interface.mjs";
+import { labNetworkArgs, shaping } from "./lab/lab.mjs";
+import { J11_TRIALS, j11Verdict } from "./lab/journeys/j11-upload-stream.mjs";
 
 const LAB = join(import.meta.dirname, "lab");
 const budgets = JSON.parse(readFileSync(join(LAB, "budgets.json"), "utf8"));
@@ -89,6 +91,59 @@ describe("journeys", async () => {
   });
   it("every journey names lab profiles", () => {
     for (const j of journeys) for (const p of j.profiles) assert.ok(profiles[p], `${j.id} ${p}`);
+  });
+  it("J11 compares windows of one stream, so its loss is deterministic", () => {
+    assert.equal(journeys.find((j) => j.id === "J11")?.deterministicLoss, true);
+  });
+  it("J11 runs its trials through the lab and gates on the median of 5", () => {
+    const j = journeys.find((x) => x.id === "J11");
+    assert.equal(J11_TRIALS, 5);
+    assert.equal(j.trials, J11_TRIALS);
+    assert.equal(j.verdict([1, 2, 3, 4, 5].map((d) => trial(d)), "bad3g").ok, true);
+  });
+  const trial = (p90DelayMs, extra = {}) => ({ ok: true, failures: [], metrics: { p90DelayMs, uploadMs: 15000 }, ...extra });
+  it("J11 verdict: one or two trials over 1 RTT pass, three fail", () => {
+    // next's window on bad3g: a loss recovery in the upload lifts one trial past 1 RTT now and then
+    const one = j11Verdict([1, 56, 366, 0, 104].map((d) => trial(d)), 300);
+    assert.equal(one.ok, true);
+    assert.equal(one.metrics.p90DelayMs, 56);
+    assert.deepEqual(one.metrics.trialP90DelayMs, [1, 56, 366, 0, 104]);
+    assert.equal(j11Verdict([1, 357, 366, 0, 104].map((d) => trial(d)), 300).ok, true);
+    const three = j11Verdict([313, 367, 324, 0, 104].map((d) => trial(d)), 300);
+    assert.equal(three.ok, false);
+    assert.match(three.failures.join("\n"), /tokens delayed 313 ms \(median of 5 trials' p90\) by the upload > 1 RTT \(300 ms\)/);
+    // the limit is 1 RTT inclusive, as for one trial
+    assert.equal(j11Verdict([300, 300, 300, 0, 0].map((d) => trial(d)), 300).ok, true);
+    assert.equal(j11Verdict([301, 301, 301, 0, 0].map((d) => trial(d)), 300).ok, false);
+  });
+  it("J11 verdict: head-of-line blocking fails every time", () => {
+    // proof/lab-j11-hol: the daemon holds agent_stream while an upload is open (saved runs)
+    assert.equal(j11Verdict([12591, 17667, 11495, 16455, 10279].map((d) => trial(d)), 300).ok, false);
+    assert.equal(j11Verdict([4579, 3452, 4005, 10230, 4810].map((d) => trial(d)), 265).ok, false);
+  });
+  it("J11 verdict: a broken or missing trial fails, never passes silently", () => {
+    const ok4 = [0, 0, 0, 0].map((d) => trial(d));
+    assert.equal(j11Verdict(ok4, 300).ok, false, "4 of 5 trials");
+    assert.equal(j11Verdict([...ok4, { ok: false, error: "no result line" }], 300).ok, false);
+    assert.equal(j11Verdict([...ok4, trial(0, { ok: false, failures: ["upload failed: x"] })], 300).ok, false);
+    assert.equal(j11Verdict([...ok4, trial(null)], 300).ok, false);
+    assert.equal(j11Verdict([...ok4, null], 300).ok, false);
+    assert.equal(j11Verdict([], 300).ok, false);
+  });
+  it("deterministic loss drops every Nth arriving data packet instead of netem's random loss", () => {
+    assert.deepEqual(shaping("bad3g"), { netem: profiles.bad3g.netem, cmd: `tc qdisc add dev eth0 root netem ${profiles.bad3g.netem} limit 10000` });
+    const d = shaping("bad3g", { deterministicLoss: true });
+    assert.equal(d.netem, "delay 150ms rate 750kbit");
+    assert.doesNotMatch(d.cmd, /loss/);
+    assert.match(d.cmd, /root netem delay 150ms rate 750kbit limit 10000 && /);
+    // ingress, not egress: a drop on the sender's egress is reported to its TCP, which resends at once
+    assert.match(d.cmd, /tc filter add dev eth0 ingress basic match "cmp\(u16 at 2 layer network gt 100\)" action gact pass random determ drop 20$/);
+    assert.equal(shaping("loss5", { deterministicLoss: true }).netem, "delay 132500us");
+    // a profile without loss is unchanged
+    assert.deepEqual(shaping("lan", { deterministicLoss: true }), shaping("lan"));
+  });
+  it("a lab's network is internal, so nothing downloads over the shaped link", () => {
+    assert.deepEqual(labNetworkArgs("lab-x", "10.213.7", ["--label", "k=v"]), ["network", "create", "--internal", "--label", "k=v", "--subnet", "10.213.7.0/24", "lab-x"]);
   });
   it("the driver interface rejects a driver missing a method", () => {
     const full = Object.fromEntries(DRIVER_METHODS.map((m) => [m, () => {}]));

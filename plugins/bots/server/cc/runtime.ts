@@ -33,9 +33,10 @@ export class CcRuntimes implements CcLaunch {
   private readonly current = new Map<string, CcRuntime>();
   /** Each bot's last ensure: what a wake after an idle-stop starts it with. */
   private readonly last = new Map<string, CcEnsureOpts>();
+  private closed = false;
   constructor(
     private readonly tui: Pick<CcLauncher, "ensure" | "interrupt" | "delivery" | "retire" | "parkTab">,
-    private readonly sdk: Pick<SdkRuntime, "ensure" | "interrupt" | "delivery" | "answer" | "running" | "stop" | "park">,
+    private readonly sdk: Pick<SdkRuntime, "ensure" | "interrupt" | "delivery" | "answer" | "running" | "stop" | "park" | "close">,
     private readonly pick: (cwd: string, env: Record<string, string | undefined>) => CcRuntime = ccRuntimeFor,
   ) {}
 
@@ -44,11 +45,13 @@ export class CcRuntimes implements CcLaunch {
   }
 
   async ensure(bot: string, opts: CcEnsureOpts): Promise<void> {
+    if (this.closed) return;
     this.last.set(bot, opts);
     const want = this.pick(opts.cwd, opts.env);
     if (want === "sdk") {
       // A TUI still running: closed when quiet; while it is busy it keeps the bot.
       if (this.current.get(bot) !== "sdk" && !(await this.tui.retire(bot, opts))) {
+        if (this.closed) return;
         this.current.set(bot, "tui");
         return this.tui.ensure(bot, opts);
       }
@@ -75,6 +78,15 @@ export class CcRuntimes implements CcLaunch {
     if (runtime === "sdk") return this.sdk.park(bot);
     const opts = this.last.get(bot);
     return opts ? this.tui.parkTab(bot, opts) : false;
+  }
+
+  /**
+   * The plugin stops (index.server.ts's clean-up): the SDK sessions end, their processes gone when this resolves, and
+   * nothing starts any more. A bot's TUI stays: herdr runs it, and the next instance goes on with it.
+   */
+  async close(): Promise<void> {
+    this.closed = true;
+    await this.sdk.close();
   }
 
   async wake(bot: string): Promise<void> {

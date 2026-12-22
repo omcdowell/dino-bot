@@ -161,6 +161,8 @@ export async function startIsolatedHostDaemon(
         PASEO_HOME: paseoHome,
         PASEO_SERVER_ID: serverId,
         PASEO_LISTEN: `127.0.0.1:${port}`,
+        // The daemon stops by itself when this Playwright worker dies, however it dies (owner-watch.ts).
+        PASEO_OWNER_PID: String(process.pid),
         PASEO_CORS_ORIGINS: `http://localhost:${metroPort}`,
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         // Offers the mock providers without putting the daemon in a development runtime.

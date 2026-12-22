@@ -1,12 +1,8 @@
 import { test } from "../support/fixtures";
-import { openSettings } from "../support/helpers/app";
+import { gotoAppShell, gotoAppShellKeepingHosts, openSettings } from "../support/helpers/app";
 import { getE2EDaemonPort, wsRoutePatternForPort } from "../support/helpers/daemon-port";
 import { startIsolatedHostDaemon } from "../support/helpers/isolated-host-daemon";
-import {
-  addDirectHostFromSettings,
-  clickSettingsBackToWorkspace,
-  openSettingsHostSection,
-} from "../support/helpers/settings";
+import { addDirectHostFromSettings, openSettingsHostSection } from "../support/helpers/settings";
 import { seedWorkspace } from "../support/helpers/seed-client";
 import { switchWorkspace } from "../support/helpers/workspace-ui";
 
@@ -27,18 +23,22 @@ test.describe("Settings host selection", () => {
         await ws.close({ code: 1008, reason: "The local daemon is disconnected." });
       });
 
-      await page.goto("/");
+      await gotoAppShell(page);
       await openSettings(page);
       await addDirectHostFromSettings(page, {
         host: "127.0.0.1",
         port: remoteDaemon.port,
       });
 
-      await clickSettingsBackToWorkspace(page);
+      // With no workspace yet, Back stays in Settings (1bbbca1a74), which has no command center.
+      // The added host is saved, so go back to the app shell (keeping it) and pick the remote
+      // workspace there.
+      await gotoAppShellKeepingHosts(page);
       await switchWorkspace({
         page,
         serverId: remoteDaemon.serverId,
         workspaceId: remoteWorkspace.workspaceId,
+        name: remoteWorkspace.workspaceName,
       });
 
       await openSettings(page);

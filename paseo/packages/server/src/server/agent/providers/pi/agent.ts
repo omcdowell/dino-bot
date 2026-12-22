@@ -563,6 +563,28 @@ function resolvePiAgentDir(env: Record<string, string> | undefined): string {
   return resolvePath(configured);
 }
 
+/**
+ * The followed user pi's per-model thinking level (`modelThinkingLevels` in its settings.json) when
+ * the host's pi follows the user's pi for its models (`PASEO_PI_MODELS_DIR`, see the model-scope
+ * service). Pi itself only reads its own dir's settings, so a model switch applies it from here.
+ */
+export function followedPiThinkingLevel(
+  dir: string | undefined,
+  provider: string,
+  modelId: string,
+): PiThinkingLevel | null {
+  if (!dir?.trim()) return null;
+  try {
+    const settings = JSON.parse(readFileSync(join(dir.trim(), "settings.json"), "utf8")) as {
+      modelThinkingLevels?: Record<string, unknown>;
+    };
+    const level = settings.modelThinkingLevels?.[`${provider}/${modelId}`];
+    return typeof level === "string" ? normalizePiThinkingOption(level) : null;
+  } catch {
+    return null;
+  }
+}
+
 function readPiGlobalMcpConfig(env: Record<string, string> | undefined): Record<string, unknown> {
   const globalConfigPath = join(resolvePiAgentDir(env), "mcp.json");
   if (!existsSync(globalConfigPath)) {
@@ -1668,6 +1690,11 @@ export class PiRpcAgentSession implements AgentSession {
     const previousThinkingLevel = this.state.thinkingLevel;
     const model = await this.runtimeSession.setModel(parsedReference.provider, parsedReference.id);
     await this.refreshState();
+    const followed = followedPiThinkingLevel(process.env.PASEO_PI_MODELS_DIR, model.provider, model.id);
+    if (followed && followed !== this.state.thinkingLevel) {
+      await this.runtimeSession.setThinkingLevel(followed);
+      await this.refreshState();
+    }
     this.config.model = `${model.provider}/${model.id}`;
     // Pi moves to the new model's own thinking level (settings modelThinkingLevels, default,
     // clamping). Without this event the manager keeps the old level, shows it in the app and

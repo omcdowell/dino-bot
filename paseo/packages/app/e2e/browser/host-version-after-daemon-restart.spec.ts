@@ -1,7 +1,10 @@
 import type { Page } from "@playwright/test";
 import { expect, test } from "../support/fixtures";
 import { gotoAppShell, openSettings } from "../support/helpers/app";
-import { addConnectedHostAndReload } from "../support/helpers/hosts";
+import {
+  addConnectedHostAndReload,
+  preserveHostRegistryOnNextLoad,
+} from "../support/helpers/hosts";
 import { openHostSection, selectSettingsHost } from "../support/helpers/settings";
 import { getServerId } from "../support/helpers/server-id";
 import {
@@ -13,6 +16,10 @@ const PREVIOUS_VERSION = "0.8.0";
 const UPDATED_VERSION = "0.9.1";
 const HOST_LABEL = "Version restart QA";
 const NO_RELOAD_MARKER = "before-restart";
+// Since ca655bdc93 the app shows a DinoBot host's display version (server_info productName +
+// displayVersion) instead of its engine version, so the label stays the same across an engine
+// upgrade. The engine versions above still decide which daemon build runs.
+const HOST_VERSION_LABEL = /^DinoBot \d+\.\d+\.\d+/;
 
 interface ReloadMarkerWindow {
   __paseoE2eHostVersionMarker?: string;
@@ -39,10 +46,10 @@ test("host page shows the restarted daemon's version without reloading", async (
         port: host.port,
       });
       const version = await readHelpHostVersion(page, getServerId());
-      await expectHelpHostVersion(page, host.serverId, PREVIOUS_VERSION);
+      await expectHelpHostVersion(page, host.serverId);
       await openHostPage(page, host);
       await expect(hostIdentity(page)).toContainText("Online");
-      await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
+      await expect(hostVersionBadge(page)).toBeVisible();
       await markPageForNoReloadCheck(page, NO_RELOAD_MARKER);
       return version;
     });
@@ -50,20 +57,24 @@ test("host page shows the restarted daemon's version without reloading", async (
   await test.step("the last known version remains on the host page when the host stops", async () => {
     await host.stop();
     await expect(hostIdentity(page)).toContainText("Error");
-    await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toBeVisible();
+    await expect(hostVersionBadge(page)).toBeVisible();
   });
 
   await test.step("the host daemon restarts on the new version", async () => {
     await host.restartWithVersion(UPDATED_VERSION);
   });
 
-  await test.step("the host page badge follows the new version", async () => {
-    await expect(hostVersionBadge(page, UPDATED_VERSION)).toBeVisible({ timeout: 30_000 });
-    await expect(hostVersionBadge(page, PREVIOUS_VERSION)).toHaveCount(0);
-    await page.getByRole("button", { name: "Back" }).click();
-    await expectHelpHostVersion(page, host.serverId, UPDATED_VERSION);
-    expect(await readHelpHostVersion(page, getServerId())).toBe(otherHostVersion);
+  await test.step("the host page follows the restarted daemon", async () => {
+    await expect(hostIdentity(page)).toContainText("Online", { timeout: 30_000 });
+    await expect(hostVersionBadge(page)).toBeVisible();
     await expectNoReloadSinceMarker(page);
+    // Settings' Back now lands on the host index (Settings > Plugins when no workspace is open,
+    // resolveHostIndexRoute), which has no Help button; read the help rows from the app shell,
+    // keeping the added host through that load.
+    await preserveHostRegistryOnNextLoad(page);
+    await gotoAppShell(page);
+    await expectHelpHostVersion(page, host.serverId);
+    expect(await readHelpHostVersion(page, getServerId())).toBe(otherHostVersion);
   });
 });
 
@@ -76,9 +87,9 @@ async function readHelpHostVersion(page: Page, serverId: string): Promise<string
   return text;
 }
 
-async function expectHelpHostVersion(page: Page, serverId: string, version: string): Promise<void> {
+async function expectHelpHostVersion(page: Page, serverId: string): Promise<void> {
   const text = await readHelpHostVersion(page, serverId);
-  expect(text).toContain(`v${version}`);
+  expect(text.split("\n").at(-1)).toMatch(HOST_VERSION_LABEL);
 }
 
 async function openHostPage(page: Page, host: RestartableHostDaemon): Promise<void> {
@@ -91,8 +102,8 @@ function hostIdentity(page: Page) {
   return page.getByTestId("host-page-identity");
 }
 
-function hostVersionBadge(page: Page, version: string) {
-  return hostIdentity(page).getByText(`v${version}`, { exact: true });
+function hostVersionBadge(page: Page) {
+  return hostIdentity(page).getByText(HOST_VERSION_LABEL);
 }
 
 async function markPageForNoReloadCheck(page: Page, marker: string): Promise<void> {

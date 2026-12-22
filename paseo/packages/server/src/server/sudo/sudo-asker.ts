@@ -1,8 +1,7 @@
 import { readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { existsSync, readFileSync, realpathSync } from "node:fs";
-import { createRequire } from "node:module";
-import { basename, dirname, isAbsolute, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { realpathSync } from "node:fs";
+import { basename, isAbsolute } from "node:path";
+import { resolvePaseoCliEntry } from "../paseo-cli-entry.js";
 
 /**
  * Who is asking for sudo. Any process of this user can read the local credential and send
@@ -275,29 +274,10 @@ export const linuxProcReader: ProcReader = {
 
 const SUDO_PATHS = ["/usr/bin/sudo", "/bin/sudo", "/usr/local/bin/sudo", "/usr/sbin/sudo"];
 
-/** The installed `bin/paseo`: the workspace package, or (DinoBot's bundle) the package root. */
+/** realpath of the installed `bin/paseo` (paseo-cli-entry.ts: bundle root, package or workspace). */
 export function resolveTrustedCliEntry(): string | null {
-  try {
-    return realpathSync(createRequire(import.meta.url).resolve("@getpaseo/cli/bin/paseo"));
-  } catch {
-    // The bundle's root package is @getpaseo/cli itself, with the server in its node_modules.
-  }
-  let dir = dirname(fileURLToPath(import.meta.url));
-  for (;;) {
-    const manifest = join(dir, "package.json");
-    if (existsSync(manifest)) {
-      try {
-        const name = (JSON.parse(readFileSync(manifest, "utf8")) as { name?: unknown }).name;
-        const entry = join(dir, "bin", "paseo");
-        if (name === "@getpaseo/cli" && existsSync(entry)) return realpathSync(entry);
-      } catch {
-        // unreadable manifest: keep walking
-      }
-    }
-    const parent = dirname(dir);
-    if (parent === dir) return null;
-    dir = parent;
-  }
+  const entry = resolvePaseoCliEntry(import.meta.url);
+  return entry ? realpathSync(entry) : null;
 }
 
 export function defaultSudoAskerTrust(): SudoAskerTrust {

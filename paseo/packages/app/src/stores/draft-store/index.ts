@@ -88,6 +88,11 @@ export function flushDraftPersistStorage(): Promise<void> {
   return draftPersistStorage?.flush() ?? Promise.resolve();
 }
 
+/** A draft change has not reached disk yet (still waiting, being written, or to be retried). */
+export function hasUnsavedDraftWrites(): boolean {
+  return draftPersistStorage?.hasUnsavedWrites() ?? false;
+}
+
 function createDraftRecord(input: {
   draft: DraftInput;
   lifecycle: DraftLifecycleState;

@@ -5,7 +5,7 @@
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync, chmodSync, renameSync, mkdirSync } from "node:fs";
-import { delimiter, dirname, join, relative } from "node:path";
+import { basename, delimiter, dirname, join, relative } from "node:path";
 import { configuredPluginDir, installedPluginDir } from "../plugin-dir";
 import type { CcDelivery } from "./deliver";
 
@@ -39,7 +39,8 @@ export function tuiCodeStamp(script: string): string {
       return;
     }
     for (const name of names) {
-      if (name === "node_modules") continue;
+      // Claude Code (2.1.354) writes its type files into each plugin folder it loads: not our code.
+      if (name === "node_modules" || name === "tsconfig.json" || (name === "types" && basename(dir) === ".claude-plugin")) continue;
       const p = join(dir, name);
       try {
         if (statSync(p).isDirectory()) walk(p);

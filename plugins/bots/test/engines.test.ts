@@ -63,6 +63,8 @@ interface Driver {
   memory(): CcEngine["memory"];
   /** The bot's OptChat profile folder. */
   dir(): string;
+  /** Waits for the profile commits (git checkpoints) already started. */
+  settled(): Promise<void>;
   /** Whether the bot's restart guard refuses this shell command. */
   guard(command: string): Promise<boolean>;
 }
@@ -194,6 +196,7 @@ async function piBot(): Promise<Driver> {
     compactions: () => summaries,
     memory: () => c.active!.memory as any,
     dir: () => c.active!.dir,
+    settled: () => c.active!.turns.settled(),
     async guard(command) {
       // The pi hook (restartGuard), on the shared cases' fixture.
       let handler: ((e: any, ctx: any) => any) | undefined;
@@ -357,6 +360,7 @@ async function ccBot(): Promise<Driver> {
     compactions: () => summaries,
     memory: () => engine().memory,
     dir: () => join(optchatHome, "profiles", "kit"),
+    settled: () => engine().turns.settled(),
     async guard(command) {
       // The stock PreToolUse hook (claude-code/guard), with hook-shaped JSON on stdin.
       const hook = join(import.meta.dirname, "..", "claude-code", "guard", "hooks", "restart-guard.mjs");
@@ -466,14 +470,10 @@ const SCENARIOS: Record<string, (b: Driver) => Promise<void>> = {
     writeFileSync(join(blocks, "b1.json"), JSON.stringify({ id: "b1", group: "crew", from: "2026-11-18T10:00:00Z", to: "2026-11-18T10:01:00Z", text }));
     await b.end("done");
     assert.deepEqual(b.log(), [["user", "hi"], ["talk", "hello"], ["user", text]]);
-    // The profile is committed after the turn (git checkpoint).
-    await until(() => {
-      try {
-        return execFileSync("git", ["-C", b.dir(), "log", "--oneline"], { stdio: "pipe" }).toString().includes("Save OptChat memory");
-      } catch {
-        return false;
-      }
-    }, 5000);
+    // The profile is committed after the turn (git checkpoint). The turn's end (which put the room
+    // talk in, above) started that commit; wait for it instead of polling git against a clock.
+    await b.settled();
+    assert.match(execFileSync("git", ["-C", b.dir(), "log", "--oneline"], { encoding: "utf8" }), /Save OptChat memory/);
   },
   async compaction(b) {
     await b.say("tell me a long story");

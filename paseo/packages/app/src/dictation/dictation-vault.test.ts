@@ -281,3 +281,49 @@ describe("DictationVault lets go of the client when it forgets a dictation", () 
     expect(vault.get(kept.record.dictationId)).not.toBeNull();
   });
 });
+
+/** OA3: an automatic OTA restart (Updates.reloadAsync) waits while it would lose a dictation. */
+describe("DictationVault.hasWorkAReloadWouldLose", () => {
+  it("while recording and transcribing; not once the text or the saved audio is kept", async () => {
+    const storage = memoryStorage();
+    const audio = createMemoryDictationAudioDisk();
+    const daemon = new FakeDaemon();
+    const vault = appRun(storage, audio, daemon);
+    expect(vault.hasWorkAReloadWouldLose()).toBe(false);
+
+    const job = vault.begin({
+      serverId: "host-1",
+      target: "agent:host-1:a1",
+      format: PCM,
+      client: daemon as unknown as DictationStreamClient,
+    });
+    job.sender.enqueueSegment("AAAA");
+    expect(vault.hasWorkAReloadWouldLose()).toBe(true); // the mic is open
+
+    const finishing = vault.finish(job.record.dictationId);
+    expect(vault.hasWorkAReloadWouldLose()).toBe(true); // transcribing
+    await finishing;
+    await vault.flush();
+    expect(vault.get(job.record.dictationId)?.record.state).toBe("transcribed");
+    expect(vault.hasWorkAReloadWouldLose()).toBe(false); // hydrate() brings the text back
+  });
+
+  it("while a failed dictation's audio is not on disk yet", async () => {
+    const storage = memoryStorage();
+    const audio = createMemoryDictationAudioDisk();
+    const vault = appRun(storage, audio, null);
+    const job = vault.begin({
+      serverId: "host-1",
+      target: "agent:host-1:a1",
+      format: PCM,
+      client: null,
+    });
+    job.sender.enqueueSegment("AAAA");
+    vault.markFailed(job.record.dictationId, "mic lost");
+    expect(vault.hasWorkAReloadWouldLose()).toBe(true); // the save has only started
+    await settle();
+    await vault.flush();
+    expect(vault.get(job.record.dictationId)?.record.audioSaved).toBe(true);
+    expect(vault.hasWorkAReloadWouldLose()).toBe(false); // hydrate() restores it for retry
+  });
+});

@@ -26,7 +26,7 @@ import type { CcLaunch } from "./runtime";
 import { aliasesOnly, CC_EFFORTS, CcModels, effortOption, modelSource, withModel, type CcModel } from "./models";
 import { ccToolDetail } from "./tool-detail";
 import { parseTaskNotification, taskNotificationItem } from "./task-notification";
-import { CcUsageLedger } from "./usage";
+import { CcUsageLedger, summaryKey } from "./usage";
 import { isBotTraffic, plainPrompt } from "./deliver";
 import { skillCommandText, skillPrompt, type CcSkill } from "./skills";
 import { addHidden, ccPersistence, hiddenOf, listCcSessions, rewindRange, shown, type Hidden } from "./sessions";
@@ -464,6 +464,39 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     return engine;
   };
 
+  /**
+   * Every chat of the bot onto `engine` (the host's open one): the bridge, and the model of the chat that shows the
+   * bot's turns.
+   */
+  const follow = (bot: string, engine: CcEngine) => {
+    for (const o of sessions.values()) if (o.bot === bot) o.engine = engine;
+    bridgeFor(bot, engine);
+    const shower = sessions.get(owner.get(bot) ?? "");
+    if (shower) engine.setRun({ model: shower.model, effort: shower.effort });
+  };
+
+  /**
+   * The bot's open engine, for a message from this chat. The one the chat had may be closed: another engine host took
+   * the bot's profile (an engine switch, or the bot's old chat on another engine opened again; 17 Dec: "the engine
+   * session is closed" after a switch to Antigravity). The host then opens a new one and every chat of the bot moves
+   * to it (follow): a closed engine is never sent to. One reopening per bot; messages wait for it in order.
+   */
+  const reopening = new Map<string, Promise<CcEngine>>();
+  const live = (s: Session): Promise<CcEngine> => {
+    if (!s.engine.closed && deps.host.engines.get(s.bot) === s.engine) return Promise.resolve(s.engine);
+    let p = reopening.get(s.bot);
+    if (!p) {
+      p = engineFor(s.bot, s.profileDir, s.env, s.cwd)
+        .then((engine) => {
+          follow(s.bot, engine);
+          return engine;
+        })
+        .finally(() => reopening.delete(s.bot));
+      reopening.set(s.bot, p);
+    }
+    return p;
+  };
+
   /** `/optchat <args>` (profile-tools.ts): its answer is a notice row, as pi-optchat's notify on a pi bot. */
   async function command(s: Session, id: string, name: string, args: string) {
     const note = (level: "info" | "error", message: string) => emit({ type: "timeline.item", sessionId: s.id, item: { type: "notification", id: `cmd-${id}`, level, message } });
@@ -483,11 +516,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
             // of the bot follows the engine opened on the new memory; the TUI's mods re-read engine.json.
             await deps.host.close(s.bot);
             await withProfileLock(s.profileDir, s.bot, swap);
-            const engine = await engineFor(s.bot, s.profileDir, s.env, s.cwd);
-            for (const o of mine) o.engine = engine;
-            bridgeFor(s.bot, engine);
-            const shower = mine.find((o) => owner.get(o.bot) === o.id) ?? s;
-            engine.setRun({ model: shower.model, effort: shower.effort });
+            follow(s.bot, await engineFor(s.bot, s.profileDir, s.env, s.cwd));
           },
         }),
       );
@@ -595,7 +624,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         const u = e.usage;
         if (u.rateLimits) return void l.limits(u.rateLimits as never);
         // A compaction with no known price still counts its tokens.
-        const usage = u.kind === "compaction" ? l.extra(s.id, u.raw as never, u.costUsd ?? 0) : l.run(s.id, u.raw as never);
+        const usage = u.kind === "compaction" ? l.extra(s.id, u.raw as never, u.costUsd ?? 0, summaryKey(u), u.inRun) : l.run(s.id, u.raw as never);
         emit({ type: "session.usage", sessionId: s.id, ...(s.current ? { turnId: s.current } : {}), usage });
         return;
       }
@@ -801,11 +830,17 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     if (!deps.idle?.enabled || engine.queued > 0 || !engine.quiet()) void startTui(s);
   }
 
-  function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>) {
+  async function prompt(input: Extract<ProviderInput, { type: "session.prompt" }>) {
     const s = sessions.get(input.sessionId)!;
     const p = input.prompt;
     const fail = (message: string) =>
       emit({ type: "session.prompt_result", sessionId: s.id, clientMessageId: p.clientMessageId, result: { type: "failed", error: { message } } });
+    try {
+      await live(s);
+    } catch (error) {
+      return fail((error as Error).message);
+    }
+    if (!sessions.has(s.id)) return;
     publishCommands(s);
     let text: string;
     let display: string;
@@ -918,7 +953,7 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
         }
         return;
       case "session.prompt":
-        prompt(input);
+        await prompt(input);
         return;
       case "session.permission": {
         // Dismissed in the app: the prompt itself is answered in the terminal.

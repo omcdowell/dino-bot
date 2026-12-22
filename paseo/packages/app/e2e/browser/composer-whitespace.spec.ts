@@ -16,6 +16,29 @@ async function expectComposerHeight(page: Page, expected: number): Promise<void>
   await expect.poll(() => composerHeight(page)).toBe(expected);
 }
 
+/**
+ * A width across the compact breakpoint swaps the workspace layout, which mounts a new composer
+ * holding the draft. The swap lands frames after the resize: an edit made before it starts in the
+ * old editor and ends in the new one, whose caret sits before the restored draft.
+ */
+async function resizeToLayout(
+  page: Page,
+  size: { width: number; height: number },
+  layout: "compact" | "desktop",
+): Promise<void> {
+  await page.setViewportSize(size);
+  const tabSwitcher = page.getByTestId("workspace-tab-switcher-trigger").filter({ visible: true });
+  const pane = page.getByTestId(/^workspace-pane-/).filter({ visible: true });
+  if (layout === "compact") {
+    await expect(tabSwitcher).toHaveCount(1);
+    await expect(pane).toHaveCount(0);
+  } else {
+    await expect(pane.first()).toBeVisible();
+    await expect(tabSwitcher).toHaveCount(0);
+  }
+  await expectComposerVisible(page);
+}
+
 async function pressComposerKeyAndMeasureNextPaint(page: Page, key: string): Promise<number> {
   const composer = composerLocator(page);
   await installNextComposerPaintProbe(page);
@@ -72,10 +95,10 @@ test("blank composer lines remain present and keep their measured height", async
       await expect(composer).toHaveValue(text);
       await expect.poll(() => composerHeight(page)).toBeGreaterThan(collapsedHeight);
       const wideHeight = await composerHeight(page);
-      await page.setViewportSize({ width: 480, height: 1200 });
+      await resizeToLayout(page, { width: 480, height: 1200 }, "compact");
       await expect.poll(() => composerHeight(page)).toBeGreaterThan(wideHeight);
       await expect(composer).toHaveValue(text);
-      await page.setViewportSize({ width: 1280, height: 720 });
+      await resizeToLayout(page, { width: 1280, height: 720 }, "desktop");
     });
 
     await test.step("grow the composer with blank lines followed by text", async () => {

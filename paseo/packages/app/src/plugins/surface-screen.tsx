@@ -15,7 +15,7 @@ import { HeaderToggleButton } from "@/components/headers/header-toggle-button";
 import { ScreenHeader } from "@/components/headers/screen-header";
 import { ScreenTitle } from "@/components/headers/screen-title";
 import { HostFilter } from "@/components/hosts/host-filter";
-import { useIsCompactFormFactor } from "@/constants/layout";
+import { supportsCompactSidebar, useIsCompactFormFactor } from "@/constants/layout";
 import { getHostRuntimeStore, useHostRuntimeClient, useHosts } from "@/runtime/host-runtime";
 import type { Theme } from "@/styles/theme";
 import type { ShortcutKey } from "@/utils/format-shortcut";
@@ -223,9 +223,12 @@ export function PluginSurfaceScreen() {
   }, [serverId]);
   const layout = useMemo(() => ({ compact, platform: resolvePluginPlatform() }), [compact]);
   const host = useMemo(() => ({ id: serverId, label: hostLabel }), [hostLabel, serverId]);
+  // Compact web: the sidebar is the navigation, and this header is the way back to it, as on
+  // every other screen (MenuHeader). Phones have no drawer and close the screen instead.
   const headerLeft = useMemo(
     () => (
       <>
+        {supportsCompactSidebar() ? <SidebarMenuToggle /> : null}
         {Icon ? (
           <HeaderIconBadge>
             <ThemedPluginHeaderIcon Icon={Icon} uniProps={mutedColorMapping} />

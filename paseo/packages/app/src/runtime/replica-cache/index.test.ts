@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { WorkspaceDescriptorPayload } from "@getpaseo/protocol/messages";
 import {
   normalizeProjectDescriptor,
@@ -17,6 +17,7 @@ import type {
   ReplicaRowKey,
   ReplicaRowStore,
 } from "./row-store";
+import { createUnloadJournal, type UnloadJournalStorage } from "./unload-journal";
 
 const SERVER_ID = "cached-host";
 
@@ -1110,5 +1111,227 @@ describe("chat history on disk", () => {
     expect(
       remaining.reduce((sum, row) => sum + Buffer.byteLength(row.payload), 0),
     ).toBeLessThanOrEqual(Math.floor(total - pageBytes / 3));
+  });
+});
+
+describe("ReplicaCache write timing (offline-save)", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function storedText(storage: MemoryStorage, agentId: string): string | undefined {
+    const row = storage.rows.get(`${SERVER_ID}:timeline:${agentId}`);
+    return row
+      ? (JSON.parse(row.payload) as { items: Array<{ text?: string }> }).items[0]?.text
+      : undefined;
+  }
+
+  function chat(agentId: string, text: string) {
+    return { ...timeline(text), agentId };
+  }
+
+  it("writes a chat with no saved copy on the next tick, before the app can close", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("first copy"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writes).toBe(1);
+    expect(storedText(storage, "agent-1")).toBe("first copy");
+  });
+
+  it("batches later updates to a saved chat: a streaming reply writes once per second", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("t0"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writes).toBe(1);
+    for (let token = 1; token <= 50; token += 1) {
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline(`t${token}`));
+      await vi.advanceTimersByTimeAsync(10);
+    }
+    expect(storage.writes).toBe(1);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storage.writes).toBe(2);
+    expect(storedText(storage, "agent-1")).toBe("t50");
+  });
+
+  it("a streaming first copy writes once at once, then batches while that write is in flight", async () => {
+    const storage = new MemoryStorage();
+    const gate = deferred();
+    const apply = storage.apply.bind(storage);
+    storage.apply = async (changes) => {
+      await gate.promise;
+      await apply(changes);
+    };
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("t0"));
+    await vi.advanceTimersByTimeAsync(0);
+    for (let token = 1; token <= 20; token += 1) {
+      cache.commitTimeline(SERVER_ID, "agent-1", timeline(`t${token}`));
+      await vi.advanceTimersByTimeAsync(5);
+    }
+    gate.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writes).toBe(1);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(storage.writes).toBe(2);
+    expect(storedText(storage, "agent-1")).toBe("t20");
+  });
+
+  it("another chat opened later is a first copy too; a saved chat's update is not", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a"));
+    await vi.advanceTimersByTimeAsync(0);
+    cache.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "a2"));
+    await vi.advanceTimersByTimeAsync(100);
+    expect(storage.writes).toBe(1);
+    cache.commitTimeline(SERVER_ID, "agent-2", chat("agent-2", "b"));
+    await vi.advanceTimersByTimeAsync(0);
+    // The first copy takes the pending batch with it: one write holds both.
+    expect(storage.writes).toBe(2);
+    expect(storedText(storage, "agent-1")).toBe("a2");
+    expect(storedText(storage, "agent-2")).toBe("b");
+  });
+
+  it("a chat already on the device (index loaded) is batched, not rewritten at once", async () => {
+    const storage = new MemoryStorage();
+    const writer = createCache(storage);
+    writer.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "old"));
+    await writer.flush();
+    const cache = createCache(storage);
+    cache.commitDirectoryMutations(SERVER_ID, [], { agents: { generation: "g", afterSeq: 1 } });
+    await vi.advanceTimersByTimeAsync(0);
+    const writes = storage.writes;
+    cache.commitTimeline(SERVER_ID, "agent-1", chat("agent-1", "new"));
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storage.writes).toBe(writes);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(storage.writes).toBe(writes + 1);
+    expect(storedText(storage, "agent-1")).toBe("new");
+  });
+
+  it("a store that keeps failing is retried at the batch delay, not on every tick", async () => {
+    const storage = new MemoryStorage();
+    storage.persistentWriteFailure = new Error("disk full");
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("t0"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(storage.writes).toBe(1);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("t1"));
+    await vi.advanceTimersByTimeAsync(900);
+    expect(storage.writes).toBe(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(storage.writes).toBe(2);
+  });
+});
+
+describe("ReplicaCache unload journal (offline-save, web)", () => {
+  class JournalStorage implements UnloadJournalStorage {
+    readonly items = new Map<string, string>();
+    getItem(key: string): string | null {
+      return this.items.get(key) ?? null;
+    }
+    setItem(key: string, value: string): void {
+      this.items.set(key, value);
+    }
+    removeItem(key: string): void {
+      this.items.delete(key);
+    }
+  }
+
+  function journaledCache(storage: MemoryStorage, local: JournalStorage): ReplicaCache {
+    const cache = new ReplicaCache(storage, {
+      ...noLegacyCleanup,
+      unloadJournal: createUnloadJournal(local),
+    });
+    cache.setHosts([SERVER_ID]);
+    return cache;
+  }
+
+  it("a chat committed just before unload is read back by the next start", async () => {
+    const local = new JournalStorage();
+    const first = journaledCache(new MemoryStorage(), local);
+    first.commitTimeline(SERVER_ID, "agent-1", timeline("opened just before the reload"));
+    first.writeUnloadJournal();
+    // The page is gone: its IndexedDB write never ran. The next start opens the same store.
+    const next = new MemoryStorage();
+    const order: string[] = [];
+    const apply = next.apply.bind(next);
+    next.apply = async (changes) => {
+      order.push("replay");
+      await apply(changes);
+    };
+    next.onRead = () => order.push("read");
+    const cache = journaledCache(next, local);
+    const cached = await cache.readTimeline(SERVER_ID, "agent-1");
+    expect(cached?.items[0]).toMatchObject({ text: "opened just before the reload" });
+    expect(order[0]).toBe("replay");
+    expect(next.rows.has(`${SERVER_ID}:cursor:chat:agent-1`)).toBe(true);
+    expect(local.items.size).toBe(0);
+  });
+
+  it("journals a write still in flight at unload", async () => {
+    const local = new JournalStorage();
+    const storage = new MemoryStorage();
+    const gate = deferred();
+    storage.apply = async () => {
+      await gate.promise;
+      throw new Error("dropped by the unload");
+    };
+    const cache = journaledCache(storage, local);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("in flight"));
+    void cache.flush();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(storage.writes).toBe(0);
+    cache.writeUnloadJournal();
+    const journal = createUnloadJournal(local).take();
+    expect(journal?.changes.upserts.map((row) => `${row.kind}:${row.id}`)).toEqual([
+      "timeline:agent-1",
+      "cursor:chat:agent-1",
+    ]);
+    gate.resolve();
+  });
+
+  it("replay does not overwrite a copy saved after the journal was written", async () => {
+    const local = new JournalStorage();
+    const first = journaledCache(new MemoryStorage(), local);
+    first.commitTimeline(SERVER_ID, "agent-1", timeline("journal"));
+    first.writeUnloadJournal();
+    const storage = new MemoryStorage();
+    const newer = journaledCache(new MemoryStorage(), new JournalStorage());
+    newer.commitTimeline(SERVER_ID, "agent-1", timeline("saved later by another window"));
+    await newer.flush();
+    // Copy what that window stored, touched after the journal.
+    const other = (newer as unknown as { rowStore: MemoryStorage }).rowStore;
+    for (const [key, row] of other.rows) {
+      storage.rows.set(key, row);
+      storage.touched.set(key, Date.now() + 1_000);
+    }
+    const cache = journaledCache(storage, local);
+    const cached = await cache.readTimeline(SERVER_ID, "agent-1");
+    expect(cached?.items[0]).toMatchObject({ text: "saved later by another window" });
+  });
+
+  it("without a journal (native) unload writes nothing anywhere", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    cache.commitTimeline(SERVER_ID, "agent-1", timeline("native"));
+    expect(() => cache.writeUnloadJournal()).not.toThrow();
+    expect(storage.writes).toBe(0);
+  });
+
+  it("tells whether the device holds a chat", async () => {
+    const storage = new MemoryStorage();
+    const cache = createCache(storage);
+    expect(cache.hasStoredTimeline(SERVER_ID, "agent-1")).toBeUndefined();
+    cache.commitTimeline(SERVER_ID, "agent-2", { ...timeline("pending"), agentId: "agent-2" });
+    expect(cache.hasStoredTimeline(SERVER_ID, "agent-2")).toBe(true);
+    await cache.flush();
+    expect(cache.hasStoredTimeline(SERVER_ID, "agent-1")).toBe(false);
+    expect(cache.hasStoredTimeline(SERVER_ID, "agent-2")).toBe(true);
   });
 });

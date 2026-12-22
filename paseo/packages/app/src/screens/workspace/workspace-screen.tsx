@@ -695,6 +695,7 @@ function useResolvedWorkspaceRouteState(input: {
   serverId: string;
   workspace: WorkspaceDescriptor | null;
   hasHydratedWorkspaces: boolean;
+  isReadingCache: boolean;
   recovery: WorkspaceRecoveryModel;
 }): WorkspaceRouteState {
   const hosts = useHosts();
@@ -712,6 +713,7 @@ function useResolvedWorkspaceRouteState(input: {
         lastError: hostSnapshot?.lastError ?? null,
         workspace: input.workspace,
         hasHydratedWorkspaces: input.hasHydratedWorkspaces,
+        isReadingCache: input.isReadingCache,
         recovery: input.recovery,
       }),
     [
@@ -720,6 +722,7 @@ function useResolvedWorkspaceRouteState(input: {
       hostSnapshot?.lastError,
       input.workspace,
       input.hasHydratedWorkspaces,
+      input.isReadingCache,
       input.recovery,
     ],
   );
@@ -900,12 +903,15 @@ function WorkspaceScreenContent({
     [workspaceId],
   );
   const workspaceDescriptor = useWorkspace(normalizedServerId, normalizedWorkspaceId);
+  const routeCacheKey = `${normalizedServerId}:${normalizedWorkspaceId}`;
+  const [readRouteCacheKey, setReadRouteCacheKey] = useState<string | null>(null);
   useEffect(() => {
     if (!normalizedServerId || !normalizedWorkspaceId || workspaceDescriptor) return;
     void getHostRuntimeStore()
       .prepareWorkspaceRoute(normalizedServerId, normalizedWorkspaceId)
-      .catch(() => undefined);
-  }, [normalizedServerId, normalizedWorkspaceId, workspaceDescriptor]);
+      .catch(() => undefined)
+      .finally(() => setReadRouteCacheKey(routeCacheKey));
+  }, [normalizedServerId, normalizedWorkspaceId, routeCacheKey, workspaceDescriptor]);
   const { handleRetryHost, handleManageHost, handleDismissMissingWorkspace } =
     useWorkspaceRouteActions(normalizedServerId);
 
@@ -1015,6 +1021,7 @@ function WorkspaceScreenContent({
     serverId: normalizedServerId,
     workspace: workspaceDescriptor,
     hasHydratedWorkspaces,
+    isReadingCache: readRouteCacheKey !== routeCacheKey,
     recovery: workspaceRecovery.state,
   });
   const workspaceHeaderCheckoutState = buildWorkspaceHeaderCheckoutState({

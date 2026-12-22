@@ -7,9 +7,10 @@ import { botIdFor, createStarterBot, starterAvatarJson, trashBot } from "../lib/
 import { readEnvFile, writeBotsSettings, writeDaemonConfig, writeDaemonEnv } from "../lib/config.mjs";
 import { desktopAppHint, macDesktopAppVersion, plistShortVersion } from "../lib/desktop-app.mjs";
 import { detectSignIns, isTailnetIp, lanIp, subscriptionFor } from "../lib/detect.mjs";
-import { planGc } from "../lib/herdr.mjs";
+import { botsSettingsSession, herdrGc, launchIndex, mergePanes, normalizeSession, planGc, sessionEnv } from "../lib/herdr.mjs";
 import { buildOffer, desktopPairLines, offerEndpoints, offerUrl } from "../lib/offer.mjs";
-import { launchdAgents, systemdUnits } from "../lib/service.mjs";
+import { gcSessionFor, launchdAgents, startServices, systemdUnits, uninstallServices } from "../lib/service.mjs";
+import { gcTimer } from "../lib/doctor.mjs";
 import { defaultOption } from "../lib/signin.mjs";
 import { layout, Prompter } from "../lib/util.mjs";
 
@@ -141,20 +142,320 @@ describe("services", () => {
   });
 });
 
+describe("herdr GC timer follows the bots settings' herdr.session", () => {
+  // Each case: what .settings.json says -> the GC timer instance (%i) start, uninstall and doctor use.
+  const cases = [
+    ["herdr.session: null", { herdr: { session: null } }, "default"],
+    ["herdr.session: a name", { herdr: { session: "custom-session" } }, "custom-session"],
+    ["no herdr.session", { user: { name: "bot-owner" } }, "paseo-bots"],
+    ["no .settings.json", undefined, "paseo-bots"],
+  ];
+  const withSettings = (settings) => {
+    const L = fakeLayout();
+    mkdirSync(L.botsRoot, { recursive: true });
+    if (settings) writeFileSync(join(L.botsRoot, ".settings.json"), JSON.stringify(settings));
+    return L;
+  };
+  const recorder = (out = () => "") => {
+    const calls = [];
+    const exec = async (cmd, args) => (calls.push([cmd, ...args].join(" ")), { code: 0, stdout: out(cmd, args), stderr: "" });
+    return { calls, exec };
+  };
+
+  for (const [name, settings, want] of cases) {
+    it(`${name} -> dinobot-herdr-gc@${want}`, async () => {
+      const L = withSettings(settings);
+      assert.equal(gcSessionFor(L), want);
+
+      const start = recorder((cmd) => (cmd === "loginctl" ? "Linger=yes\n" : ""));
+      await startServices(L, "systemd", { exec: start.exec });
+      const gcStarts = start.calls.filter((c) => c.includes("herdr-gc@") && !c.includes(" list-units "));
+      assert.deepEqual(gcStarts, [`systemctl --user enable --now dinobot-herdr-gc@${want}.timer`]);
+      assert.ok(start.calls.includes("systemctl --user enable --now dinobot-herdr.service"), "herdr service unchanged");
+
+      const doc = recorder((_c, args) => (args[1] === "is-enabled" ? "enabled\n" : "active\n"));
+      const check = await gcTimer(L, "systemd", "paseo-bots", { exec: doc.exec });
+      assert.equal(check.status, "ok");
+      assert.equal(check.detail, `dinobot-herdr-gc@${want}.timer enabled`);
+      assert.ok(doc.calls.every((c) => c.endsWith(`dinobot-herdr-gc@${want}.timer`)), doc.calls.join(" | "));
+
+      const un = recorder();
+      await uninstallServices(L, "systemd", { session: "paseo-bots", exec: un.exec });
+      const disable = un.calls.find((c) => c.startsWith("systemctl --user disable --now"));
+      const reset = un.calls.find((c) => c.startsWith("systemctl --user reset-failed"));
+      const sessions = [...new Set(["paseo-bots", want])];
+      for (const s of sessions) {
+        assert.ok(disable.includes(`dinobot-herdr-gc@${s}.timer`), `disable ${s}`);
+        assert.ok(reset.includes(`dinobot-herdr-gc@${s}.timer`) && reset.includes(`dinobot-herdr-gc@${s}.service`), `reset-failed ${s}`);
+      }
+      assert.equal(disable.match(/herdr-gc@/g).length, sessions.length, "no duplicate GC unit");
+    });
+  }
+
+  describe("start disables GC instances for any other session", () => {
+    const listed = (...units) => (cmd, args) =>
+      cmd === "loginctl" ? "Linger=yes\n" : args[1] === "list-units" ? units.map((u) => `${u} loaded active waiting GC\n`).join("") : "";
+    const gcCalls = (calls) => calls.filter((c) => /herdr-gc@/.test(c) && !c.includes(" list-units "));
+    const wants = (L, ...names) => {
+      const dir = join(L.home, ".config", "systemd", "user", "timers.target.wants");
+      mkdirSync(dir, { recursive: true });
+      for (const n of names) writeFileSync(join(dir, n), "");
+    };
+
+    it("herdr.session: null with a loaded and enabled @paseo-bots -> disable + reset-failed it, enable @default", async () => {
+      const L = withSettings({ herdr: { session: null } });
+      wants(L, "dinobot-herdr-gc@paseo-bots.timer", "other.timer");
+      const start = recorder(listed("dinobot-herdr-gc@paseo-bots.service", "dinobot-herdr-gc@paseo-bots.timer"));
+      await startServices(L, "systemd", { exec: start.exec });
+      assert.deepEqual(gcCalls(start.calls), [
+        "systemctl --user disable --now dinobot-herdr-gc@paseo-bots.timer",
+        "systemctl --user reset-failed dinobot-herdr-gc@paseo-bots.timer dinobot-herdr-gc@paseo-bots.service",
+        "systemctl --user enable --now dinobot-herdr-gc@default.timer",
+      ]);
+    });
+
+    it("only the current instance exists -> no disable or reset-failed", async () => {
+      const L = withSettings({ herdr: { session: "custom-session" } });
+      wants(L, "dinobot-herdr-gc@custom-session.timer");
+      const start = recorder(listed("dinobot-herdr-gc@custom-session.timer", "dinobot-herdr-gc@custom-session.service"));
+      await startServices(L, "systemd", { exec: start.exec });
+      assert.deepEqual(gcCalls(start.calls), ["systemctl --user enable --now dinobot-herdr-gc@custom-session.timer"]);
+    });
+
+    it("an enabled-but-unloaded wants link is caught when list-units is empty or fails", async () => {
+      for (const code of [0, 1]) {
+        const L = withSettings({ herdr: { session: null } });
+        wants(L, "dinobot-herdr-gc@paseo-bots.timer", "dinobot-herdr-gc@custom-session.timer");
+        const calls = [];
+        const exec = async (cmd, args) => (
+          calls.push([cmd, ...args].join(" ")),
+          { code: args[1] === "list-units" ? code : 0, stdout: cmd === "loginctl" ? "Linger=yes\n" : "", stderr: "" }
+        );
+        await startServices(L, "systemd", { exec });
+        assert.deepEqual(gcCalls(calls), [
+          "systemctl --user disable --now dinobot-herdr-gc@custom-session.timer dinobot-herdr-gc@paseo-bots.timer",
+          "systemctl --user reset-failed dinobot-herdr-gc@custom-session.timer dinobot-herdr-gc@custom-session.service dinobot-herdr-gc@paseo-bots.timer dinobot-herdr-gc@paseo-bots.service",
+          "systemctl --user enable --now dinobot-herdr-gc@default.timer",
+        ]);
+      }
+    });
+  });
+
+  it("an explicit session is only the fallback; a partial layout falls back too", () => {
+    assert.equal(gcSessionFor(withSettings(undefined), "bot-session"), "bot-session");
+    assert.equal(gcSessionFor(withSettings({ herdr: { session: null } }), "bot-session"), "default");
+    assert.equal(gcSessionFor({}, "bot-session"), "bot-session");
+    assert.equal(gcSessionFor(undefined), "paseo-bots");
+  });
+
+  it("launchd: the GC agent passes no --session (herdr-gc reads the settings at each run)", () => {
+    const a = launchdAgents(withSettings({ herdr: { session: "custom-session" } }));
+    const gc = a["app.dinobot.herdr-gc.plist"];
+    assert.match(gc, /<string>herdr-gc<\/string>\s*<string>--apply<\/string>/);
+    assert.doesNotMatch(gc, /--session|HERDR_SESSION|custom-session|paseo-bots/);
+  });
+});
+
 describe("herdr gc plan", () => {
-  it("closes only old, unfocused workers", () => {
-    const now = 2_000_000_000;
-    const plan = planGc(
+  const now = 2_000_000_000;
+  const ttlSec = 48 * 3600;
+  const iso = (sec) => new Date(sec * 1000).toISOString();
+  const launch = (worker, pane, sec, extra = {}) => JSON.stringify({ v: 1, type: "launch", ts: iso(sec + 5), since: iso(sec), worker, pane, ...extra });
+  const done = (worker, sec) => JSON.stringify({ v: 1, type: "done", ts: iso(sec), worker });
+  const plan = (panes, lines = []) => planGc(panes, { nowSec: now, ttlSec, launches: launchIndex(lines) });
+  const actions = (p) => Object.fromEntries([...p.close, ...p.keep].map((r) => [r.pane_id, r.action]));
+
+  it("legacy: closes only old, unfocused pi workers named -<epoch>", () => {
+    const p = plan([
+      { name: `w-old-${now - 50 * 3600}`, pane_id: "p1" },
+      { name: `w-new-${now - 3600}`, pane_id: "p2" },
+      { name: `w-focus-${now - 99 * 3600}`, pane_id: "p3", focused: true },
+      { name: "no-age", pane_id: "p4" },
+    ]);
+    assert.deepEqual(p.close.map((r) => r.pane_id), ["p1"]);
+    assert.deepEqual(p.keep.map((r) => r.action), ["keep_young", "skip_focused", "skip_no_age"]);
+  });
+
+  it("legacy: ages a pi worker by its session file's mtime", () => {
+    const dir = tmp();
+    const sess = join(dir, "s.jsonl");
+    writeFileSync(sess, "{}\n");
+    const p = planGc([{ name: "pi-w", pane_id: "p1", agent_session: { kind: "path", value: sess } }], { nowSec: Math.floor(Date.now() / 1000) + 50 * 3600, ttlSec });
+    assert.equal(p.close[0]?.age_source, "session_mtime");
+    const young = planGc([{ name: "pi-w", pane_id: "p1", agent_session: { kind: "path", value: sess } }], { nowSec: Math.floor(Date.now() / 1000), ttlSec });
+    assert.equal(young.keep[0].action, "keep_young");
+  });
+
+  it("ages Claude Code / agy / codex workers from the launch registry (since), closing old ones", () => {
+    const lines = [
+      launch("bot-cc-old", "w1:p1", now - 50 * 3600, { engine: "cc" }),
+      launch("bot-agy-old", "w1:p2", now - 72 * 3600, { engine: "agy" }),
+      launch("bot-codex-new", "w2:p1", now - 2 * 3600, { engine: "codex" }),
+    ];
+    const p = plan(
       [
-        { name: `w-old-${now - 50 * 3600}`, pane_id: "p1" },
-        { name: `w-new-${now - 3600}`, pane_id: "p2" },
-        { name: `w-focus-${now - 99 * 3600}`, pane_id: "p3", focused: true },
-        { name: "no-age", pane_id: "p4" },
+        { name: "bot-cc-old", agent: "claude", agent_status: "idle", pane_id: "w1:p1", workspace_id: "w1" },
+        { name: null, agent: "agy", agent_status: "idle", tab_label: "bot-agy-old", pane_id: "w1:p2", workspace_id: "w1" },
+        { name: "bot-codex-new", agent: "codex", agent_status: "idle", pane_id: "w2:p1", workspace_id: "w2" },
       ],
-      { nowSec: now, ttlSec: 48 * 3600 },
+      lines,
     );
-    assert.deepEqual(plan.close.map((r) => r.pane_id), ["p1"]);
-    assert.deepEqual(plan.keep.map((r) => r.action), ["keep_young", "skip_focused", "skip_no_age"]);
+    assert.deepEqual(actions(p), { "w1:p1": "close", "w1:p2": "close", "w2:p1": "keep_young" });
+    assert.equal(p.close[0].age_source, "registry_launch");
+    assert.equal(p.close[0].age_hours, 50);
+  });
+
+  it("uses the done record (or doneAt/endedAt) over since, and the latest launch per pane", () => {
+    const lines = [
+      launch("bot-a", "w1:p1", now - 100 * 3600),
+      done("bot-a", now - 10 * 3600), // finished recently: young
+      launch("bot-b", "w1:p2", now - 100 * 3600, { doneAt: iso(now - 60 * 3600) }),
+      launch("bot-old", "w1:p3", now - 100 * 3600),
+      launch("bot-new", "w1:p3", now - 3600), // pane id reused by a newer launch
+      done("bot-a", now - 200 * 3600), // done before the launch: ignored
+    ];
+    const p = plan(
+      [
+        { name: "bot-a", agent_status: "idle", pane_id: "w1:p1" },
+        { name: "bot-b", agent_status: "idle", pane_id: "w1:p2" },
+        { name: "bot-new", agent_status: "idle", pane_id: "w1:p3" },
+      ],
+      lines,
+    );
+    assert.deepEqual(actions(p), { "w1:p1": "keep_young", "w1:p2": "close", "w1:p3": "keep_young" });
+    assert.equal(p.close[0].age_source, "registry_done");
+  });
+
+  it("never closes a working pane or a focused pane, however old", () => {
+    const lines = [launch("bot-busy", "w1:p1", now - 500 * 3600), launch("bot-seen", "w1:p2", now - 500 * 3600)];
+    const p = plan(
+      [
+        { name: "bot-busy", agent_status: "working", pane_id: "w1:p1" },
+        { name: "bot-seen", agent_status: "idle", focused: true, pane_id: "w1:p2" },
+        { name: `pi-w-${now - 99 * 3600}`, agent_status: "working", pane_id: "w1:p3" },
+      ],
+      lines,
+    );
+    assert.equal(p.close.length, 0);
+    assert.deepEqual(actions(p), { "w1:p1": "skip_working", "w1:p2": "skip_focused", "w1:p3": "skip_working" });
+  });
+
+  it("keeps manual panes: no registry entry, or a reused pane id under another name", () => {
+    const lines = [launch("bot-app-group", "w8:p1", now - 900 * 3600)];
+    const p = plan(
+      [
+        { agent: "claude", agent_status: "idle", tab_label: "1", pane_id: "w8:p1" }, // registry pane id, not the worker's name
+        { agent_status: "unknown", label: "SIGN-IN", tab_label: "SIGN-IN", pane_id: "w8:p2" },
+        { agent: "codex", agent_status: "idle", agent_session: { kind: "id", value: "0193-uuid" }, pane_id: "w9:p2" },
+      ],
+      lines,
+    );
+    assert.equal(p.close.length, 0);
+    assert.deepEqual(actions(p), { "w8:p1": "skip_no_age", "w8:p2": "skip_no_age", "w9:p2": "skip_no_age" });
+  });
+
+  it("closes an exited worker's shell pane (pane list only, status unknown) past the TTL", () => {
+    const rows = mergePanes(
+      [{ name: "bot-live", agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1" }],
+      [
+        { agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", focused: false },
+        { agent_status: "unknown", pane_id: "w1:p2", tab_id: "w1:t2", workspace_id: "w1", focused: false },
+      ],
+      [
+        { tab_id: "w1:t1", label: "bot-live" },
+        { tab_id: "w1:t2", label: "bot-code-map" },
+      ],
+    );
+    const p = plan(rows, [launch("bot-live", "w1:p1", now - 3600), launch("bot-code-map", "w1:p2", now - 60 * 3600)]);
+    assert.deepEqual(actions(p), { "w1:p1": "keep_young", "w1:p2": "close" });
+    assert.equal(p.close[0].name, "bot-code-map");
+  });
+});
+
+describe("herdr gc run", () => {
+  const now = 2_000_000_000;
+  const iso = (sec) => new Date(sec * 1000).toISOString();
+  // A fake herdr: one shared workspace w1 with a stale worker tab and a kept manual tab.
+  function fakeHerdr({ sessions }) {
+    const calls = [];
+    const exec = async (_bin, args, opts) => {
+      calls.push({ args, env: opts.env });
+      const ok = (result) => ({ code: 0, stdout: JSON.stringify({ result }), stderr: "" });
+      const key = args.slice(0, 2).join(" ");
+      if (key === "session list") return { code: 0, stdout: JSON.stringify({ sessions }), stderr: "" };
+      if (key === "agent list") return ok({ agents: [{ name: "bot-stale", agent: "claude", agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", focused: false }] });
+      if (key === "pane list")
+        return ok({
+          panes: [
+            { agent: "claude", agent_status: "idle", pane_id: "w1:p1", tab_id: "w1:t1", workspace_id: "w1", focused: false },
+            { agent_status: "unknown", pane_id: "w1:p2", tab_id: "w1:t2", workspace_id: "w1", focused: false, label: "notes" },
+          ],
+        });
+      if (key === "tab list") return ok({ tabs: [{ tab_id: "w1:t1", label: "bot-stale" }, { tab_id: "w1:t2", label: "notes" }] });
+      if (key === "pane close") return ok({ type: "ok" });
+      return { code: 1, stdout: "", stderr: `unexpected ${args.join(" ")}` };
+    };
+    return { calls, exec };
+  }
+
+  it("in a shared workspace closes only the stale pane, never the workspace", async () => {
+    const dir = tmp();
+    const registryPath = join(dir, "launches.jsonl");
+    writeFileSync(registryPath, JSON.stringify({ v: 1, type: "launch", ts: iso(now - 50 * 3600), worker: "bot-stale", pane: "w1:p1" }) + "\n");
+    const { calls, exec } = fakeHerdr({ sessions: [{ name: "paseo-bots", running: true, socket_path: "/s/paseo.sock" }] });
+    const r = await herdrGc({ herdrBin: "herdr", session: "paseo-bots", apply: true, registryPath, exec, base: {}, nowSec: now, logDir: join(dir, "logs") });
+    assert.equal(r.ok, true);
+    assert.deepEqual(r.report.close.map((x) => [x.pane_id, x.result]), [["w1:p1", "closed"]]);
+    assert.deepEqual(r.report.keep.map((x) => [x.pane_id, x.action]), [["w1:p2", "skip_no_age"]]);
+    const mutations = calls.filter((c) => /close/.test(c.args[1]) || c.args[0] === "workspace" || c.args[0] === "tab").map((c) => c.args.join(" "));
+    assert.deepEqual(mutations, ["tab list", "pane close w1:p1"]);
+    assert.ok(existsSync(join(dir, "logs", "herdr-gc-paseo-bots.json")));
+  });
+
+  it("dry run closes nothing", async () => {
+    const dir = tmp();
+    const registryPath = join(dir, "launches.jsonl");
+    writeFileSync(registryPath, JSON.stringify({ v: 1, type: "launch", ts: iso(now - 50 * 3600), worker: "bot-stale", pane: "w1:p1" }) + "\n");
+    const { calls, exec } = fakeHerdr({ sessions: [] });
+    const r = await herdrGc({ herdrBin: "herdr", session: "x", registryPath, exec, base: {}, nowSec: now });
+    assert.equal(r.report.close.length, 1);
+    assert.equal(calls.filter((c) => c.args.includes("close")).length, 0);
+  });
+
+  it("targets herdr's default session: HERDR_SESSION=default, its socket, inherited pane vars dropped", async () => {
+    const sessions = [
+      { default: true, name: "default", running: true, socket_path: "/cfg/herdr/herdr.sock" },
+      { default: false, name: "paseo-bots", running: true, socket_path: "/cfg/herdr/sessions/paseo-bots/herdr.sock" },
+    ];
+    const { exec } = fakeHerdr({ sessions });
+    const base = { PATH: "/bin", HERDR_SESSION: "paseo-bots", HERDR_SOCKET_PATH: "/other.sock", HERDR_PANE_ID: "w9:p9" };
+    for (const s of [null, undefined, "", "default"]) {
+      const env = await sessionEnv("herdr", s, { exec, base });
+      assert.equal(env.HERDR_SESSION, "default");
+      assert.equal(env.HERDR_SOCKET_PATH, "/cfg/herdr/herdr.sock");
+      assert.equal(env.HERDR_PANE_ID, undefined);
+      assert.equal(env.PATH, "/bin");
+    }
+    const named = await sessionEnv("herdr", "paseo-bots", { exec, base });
+    assert.equal(named.HERDR_SOCKET_PATH, "/cfg/herdr/sessions/paseo-bots/herdr.sock");
+    // An unknown session never keeps an inherited socket (which would aim at another session).
+    const unknown = await sessionEnv("herdr", "nope", { exec, base });
+    assert.equal(unknown.HERDR_SOCKET_PATH, undefined);
+    const r = await herdrGc({ herdrBin: "herdr", session: null, registryPath: join(tmp(), "none.jsonl"), exec, base, nowSec: now });
+    assert.equal(r.report.session, "default");
+    assert.equal(normalizeSession("  "), "default");
+  });
+
+  it("reads the workers' session from the bots settings (null = default)", () => {
+    const dir = tmp();
+    const f = join(dir, ".settings.json");
+    writeFileSync(f, JSON.stringify({ herdr: { session: null } }));
+    assert.equal(botsSettingsSession(f), "default");
+    writeFileSync(f, JSON.stringify({ herdr: { session: "paseo-bots" } }));
+    assert.equal(botsSettingsSession(f), "paseo-bots");
+    writeFileSync(f, JSON.stringify({ user: {} }));
+    assert.equal(botsSettingsSession(f), null);
+    assert.equal(botsSettingsSession(join(dir, "missing.json")), null);
   });
 });
 

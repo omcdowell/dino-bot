@@ -8,6 +8,7 @@ import { AgentManager } from "../agent-manager.js";
 import type { AgentStreamEvent, AgentTimelineItem } from "../agent-sdk-types.js";
 import {
   MOCK_LOAD_TEST_DEFAULT_MODEL_ID,
+  MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE,
   MockLoadTestAgentClient,
 } from "./mock-load-test-agent.js";
 
@@ -128,6 +129,121 @@ describe("MockLoadTestAgentClient", () => {
 
     await session.interrupt();
     expect(events.map((event) => event.type)).toEqual(["turn_canceled"]);
+  });
+
+  test("holds the provider user-message echo until the test releases it", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.startTurn("Hold synthetic user message until released.", {
+      clientMessageId: "client-message-1",
+    });
+    // No time window: however long the test takes, the prompt stays unacknowledged.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(events).toEqual([]);
+
+    await session.setFeature?.(MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE, true);
+    expect(events.map((event) => event.type)).toEqual(["turn_started", "timeline"]);
+    expect(events[1]).toMatchObject({
+      type: "timeline",
+      item: {
+        type: "user_message",
+        text: "Hold synthetic user message until released.",
+        clientMessageId: "client-message-1",
+      },
+    });
+
+    // Then the turn streams and finishes as any other.
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+
+  test("streams a turn that only an interrupt ends", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    const prompt = "Keep this prompt. Stream synthetic reply until interrupted.";
+    const run = session.run(prompt);
+    let settled = false;
+    void run.then(() => {
+      settled = true;
+      return undefined;
+    });
+    // Six times the model's ten seconds: still streaming, never at its end.
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(events).toContainEqual(
+      expect.objectContaining({
+        type: "timeline",
+        item: expect.objectContaining({ type: "user_message", text: prompt }),
+      }),
+    );
+    expect(events.some((event) => event.type === "turn_completed")).toBe(false);
+    expect(
+      events.some(
+        (event) =>
+          event.type === "timeline" &&
+          event.item.type === "assistant_message" &&
+          event.item.text.includes("end of synthetic stream"),
+      ),
+    ).toBe(false);
+    const countBefore = events.length;
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(events.length).toBeGreaterThan(countBefore);
+    expect(settled).toBe(false);
+
+    await session.interrupt();
+    await expect(run).resolves.toMatchObject({ canceled: true });
+    const countAfterInterrupt = events.length;
+    expect(events.at(-1)).toMatchObject({ type: "turn_canceled", reason: "Interrupted" });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(events).toHaveLength(countAfterInterrupt);
+  });
+
+  test("without the run-until-interrupted directive the same model still ends on time", async () => {
+    vi.useFakeTimers();
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.startTurn("Stream a synthetic reply.");
+    await vi.advanceTimersByTimeAsync(11_000);
+    expect(events.at(-1)?.type).toBe("turn_completed");
+  });
+
+  test("a release with no held echo changes nothing", async () => {
+    const client = new MockLoadTestAgentClient();
+    const session = await client.createSession({
+      provider: "mock",
+      cwd: process.cwd(),
+      model: "ten-second-stream",
+    });
+    const events: AgentStreamEvent[] = [];
+    session.subscribe((event) => events.push(event));
+
+    await session.setFeature?.(MOCK_LOAD_TEST_RELEASE_USER_MESSAGE_FEATURE, true);
+    expect(events).toEqual([]);
+    await expect(session.setFeature?.("fast_mode", true)).rejects.toThrow(
+      "Mock load-test provider has no feature fast_mode",
+    );
   });
 
   test("can emit the provider user-message echo before accepting the turn", async () => {

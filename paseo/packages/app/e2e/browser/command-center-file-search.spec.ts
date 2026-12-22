@@ -31,7 +31,7 @@ async function seedMatchingWorkspaces(count: number): Promise<SeededWorkspace[]>
     Array.from({ length: count }, (_, index) =>
       seedWorkspace({
         repoPrefix: `command-center-file-search-error-${String(index).padStart(2, "0")}-`,
-        title: `Home failure ${String(index).padStart(2, "0")}`,
+        title: `Schedules failure ${String(index).padStart(2, "0")}`,
       }),
     ),
   );
@@ -122,10 +122,11 @@ test("unscoped command search keeps commands visible and reports file-search fai
     await failDirectorySuggestionRequests(page);
     await gotoWorkspace(page, seeded[0].workspaceId);
     const panel = await openCommandCenter(page);
-    await panel.getByTestId("command-center-input").fill("home");
+    // The Home command went in 1bbbca1a74; Schedules is a kept root command.
+    await panel.getByTestId("command-center-input").fill("schedules");
 
-    await expect(panel.getByRole("button", { name: "Home", exact: true })).toBeVisible();
-    await expect(panel.getByRole("button", { name: /Home failure 08/ })).toBeVisible();
+    await expect(panel.getByRole("button", { name: "Schedules", exact: true })).toBeVisible();
+    await expect(panel.getByRole("button", { name: /Schedules failure 08/ })).toBeVisible();
     await expect(panel.getByTestId("command-center-file-search-error")).toHaveText(
       "Error: Test file search transport failure.",
     );

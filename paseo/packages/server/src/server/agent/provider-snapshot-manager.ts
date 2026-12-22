@@ -26,7 +26,6 @@ import {
 } from "./provider-refresh-deadline.js";
 import type { ManagedAgent } from "./agent-manager.js";
 import type { WorkspaceGitService } from "../workspace-git-service.js";
-import type { ManagedProcessRegistry } from "../managed-processes/managed-processes.js";
 import type {
   AgentProviderRuntimeSettingsMap,
   ProviderOverride,
@@ -34,6 +33,7 @@ import type {
 import {
   buildProviderRegistry,
   shutdownAgentClients,
+  type DevProviderFactories,
   type ProviderDefinition,
   type RegisteredProviderDefinition,
 } from "./provider-registry.js";
@@ -120,8 +120,8 @@ export interface ProviderSnapshotManagerOptions {
   runtimeSettings?: AgentProviderRuntimeSettingsMap;
   providerOverrides?: Record<string, ProviderOverride>;
   workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  managedProcesses?: ManagedProcessRegistry;
-  isDev?: boolean;
+  /** Dev-only provider factories (mock); see BuildProviderRegistryOptions.devProviders. */
+  devProviders?: DevProviderFactories;
   extraClients?: Partial<Record<AgentProvider, AgentClient>>;
   refreshTimeoutMs?: number;
   diagnosticTimeoutMs?: number;
@@ -245,8 +245,7 @@ export class ProviderSnapshotManager {
   private diagnosticTimeoutMs: number;
   private readonly logger: Logger;
   private readonly workspaceGitService?: Pick<WorkspaceGitService, "resolveRepoRoot">;
-  private readonly managedProcesses?: ManagedProcessRegistry;
-  private readonly isDev: boolean;
+  private readonly devProviders?: DevProviderFactories;
   private readonly extraClients: Partial<Record<AgentProvider, AgentClient>>;
   private readonly injectedOnlyDefinitions: Map<string, RegisteredProviderDefinition>;
   private runtimeSettings: AgentProviderRuntimeSettingsMap | undefined;
@@ -264,10 +263,12 @@ export class ProviderSnapshotManager {
       options.logger.child({ module: "plugin-providers" }),
     );
     this.workspaceGitService = options.workspaceGitService;
-    this.managedProcesses = options.managedProcesses;
-    this.isDev = options.isDev === true;
+    this.devProviders = options.devProviders;
     this.extraClients = options.extraClients ?? {};
-    this.injectedOnlyDefinitions = createInjectedOnlyDefinitions(this.extraClients, this.isDev);
+    this.injectedOnlyDefinitions = createInjectedOnlyDefinitions(
+      this.extraClients,
+      this.devProviders,
+    );
     this.runtimeSettings = options.runtimeSettings;
     this.providerOverrides = options.providerOverrides;
     this.baseProviderOverrides = options.providerOverrides;
@@ -731,8 +732,7 @@ export class ProviderSnapshotManager {
       providerOverrides,
       pluginProviders: { ...this.injectedOnlyProviders(pluginProviders), ...pluginProviders },
       workspaceGitService: this.workspaceGitService,
-      managedProcesses: this.managedProcesses,
-      isDev: this.isDev,
+      devProviders: this.devProviders,
     });
 
     for (const [provider, client] of Object.entries(this.extraClients) as Array<
@@ -1264,7 +1264,7 @@ export function sameSnapshotRecords(
 
 function createInjectedOnlyDefinitions(
   extraClients: Partial<Record<AgentProvider, AgentClient>>,
-  isDev: boolean,
+  devProviders: DevProviderFactories | undefined,
 ): Map<string, RegisteredProviderDefinition> {
   const builtin = new Set(AGENT_PROVIDER_DEFINITIONS.map((definition) => definition.id));
   const devDefinitions = new Map(
@@ -1275,9 +1275,9 @@ function createInjectedOnlyDefinitions(
     if (!client || builtin.has(provider)) continue;
     const devDefinition = devDefinitions.get(provider);
     if (devDefinition) {
-      // A dev-only provider (mock) is built in when isDev; otherwise an injected client
-      // still registers, with its manifest modes, so tests need not turn on dev mode.
-      if (!isDev) {
+      // A dev-only provider (mock) is built in when its dev factory is loaded; otherwise an
+      // injected client still registers, with its manifest modes, so tests need not load them.
+      if (!devProviders?.[provider]) {
         definitions.set(provider, {
           ...devDefinition,
           supportsExactMcpPreapproval: false,

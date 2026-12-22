@@ -20,7 +20,7 @@ it("auth: DinoBot's pi gets a key command, never the token; defaults are luna lo
   const { authPath, modelsPath, reader } = auth(home, src);
   const models = readFileSync(modelsPath, "utf8");
   assert.ok(!models.includes(TOKEN), "no secret in DinoBot's models.json");
-  assert.equal(JSON.parse(models).providers["openai-codex"].apiKey, keyCommand(process.execPath, reader), "pi 1.4.0 reads openai-codex keys from models.json");
+  assert.equal(JSON.parse(models).providers["openai-codex"].apiKey, keyCommand(process.execPath, reader), "pi reads openai-codex keys from models.json");
   const text = readFileSync(authPath, "utf8");
   assert.ok(!text.includes(TOKEN) && !text.includes("R-SECRET") && !text.includes("A-SECRET"), "no secret in DinoBot's auth.json");
   assert.ok(!readFileSync(reader, "utf8").includes(TOKEN), "no secret in the reader");
