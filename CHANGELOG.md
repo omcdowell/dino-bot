@@ -1,6 +1,9 @@
 # Changelog
 
-## v0.1.28
+## v0.1.29
+
+v0.1.28 was never published (its release build stopped in CI on a release-notes test that did not know candidate
+tags); v0.1.29 is that release, with the test fixed (fix/release-candidate-tag).
 
 App-screen changes (the App section) reach an iPhone or the desktop app only with the next app build (TestFlight or an
 over-the-air update for iPhone; the desktop download for the desktop app), not with the server update.
