@@ -17,14 +17,25 @@ function fakeBin(dir: string, name: string, body: string) {
   chmodSync(path, 0o755);
 }
 
-function launch(extraEnv: Record<string, string> = {}, engine = "pi") {
+function putRules(bots: string, bot: string, { rules, stray }: { rules?: string; stray?: string }) {
+  const put = (dir: string, text: string) => {
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, ".worker-rules.md"), text);
+  };
+  if (rules !== undefined) put(join(bots, bot), rules);
+  if (stray !== undefined) for (const dir of [bots, join(bots, "other-bot")]) put(dir, stray);
+}
+
+/** rules: the text of the bot's own .worker-rules.md (absent: no file); stray: the same file where it must not count (the bots root, another bot); elsewhere: run from a folder that is no bot's, without PASEO_BOTS_ROOT. */
+function launch(extraEnv: Record<string, string> = {}, engine = "pi", opts: { rules?: string; stray?: string; elsewhere?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), "launch-sh-"));
   const bin = join(root, "bin");
-  const bots = join(root, "bots");
+  const home = join(root, "home");
+  const bots = opts.elsewhere ? join(home, ".dinobot", "data", "bots") : join(root, "bots");
   const botDir = join(bots, "tmp-bot");
   const work = join(root, "work");
-  const home = join(root, "home");
   for (const d of [bin, botDir, work, home]) mkdirSync(d, { recursive: true });
+  putRules(bots, "tmp-bot", opts);
   const log = join(root, "calls.log");
   const session = join(root, "session.jsonl");
   // herdr: agent get fails (no live worker of that name); start/prompt succeed; the prompt is "seen".
@@ -48,23 +59,24 @@ case "$1 $2" in
 esac`,
   );
   fakeBin(bin, "agy", "exit 0");
+  fakeBin(bin, "codex", "exit 0");
   fakeBin(bin, "bot-worker", `printf '%s bot-worker %s\\n' "$(node -e 'process.stdout.write(new Date().toISOString())')" "$*" >> "${log}"`);
   const brief = join(botDir, "task.md");
   writeFileSync(brief, "# task\n");
   const run = spawnSync("sh", [LAUNCH, "--engine", engine, "tmp-bot-probe", brief, "10", work], {
-    cwd: botDir,
+    cwd: opts.elsewhere ? work : botDir,
     encoding: "utf8",
     env: {
       PATH: `${bin}:${process.env.PATH}`,
       HOME: home,
-      PASEO_BOTS_ROOT: bots,
+      ...(opts.elsewhere ? {} : { PASEO_BOTS_ROOT: bots }),
       BOT: "tmp-bot",
       WORKER_MODEL: "",
       ...extraEnv,
     },
   });
   const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-  return { run, calls, root, brief, info: run.status === 0 ? JSON.parse(run.stdout) : null };
+  return { run, calls, root, bots, brief, info: run.status === 0 ? JSON.parse(run.stdout) : null };
 }
 
 test("launch.sh: the start time is taken before herdr agent start and passed to bot-worker add with a launch id", () => {
@@ -252,11 +264,12 @@ esac`,
 // the worker by hand. launch.sh now waits for the agent itself (herdr agent get), answers the known start-up
 // questions by where the cursor is, and only then sends the first prompt; never ready: exit 1, tab left open.
 // Fake herdr: state files in <root>/st: status (blocked|idle|unknown|gone), cursor (0 = "No, exit", 1 = "Yes").
-function launchCc(scenario: { status: string; cursor?: number; screen?: string; unknownPolls?: number; startError?: string; promptStall?: "arrived" | "lost" }, extraEnv: Record<string, string> = {}) {
+function launchCc(scenario: { status: string; cursor?: number; screen?: string; unknownPolls?: number; startError?: string; promptStall?: "arrived" | "lost"; rules?: string; stray?: string }, extraEnv: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), "launch-sh-ready-"));
   const [bin, bots, work, home, st] = ["bin", "bots", "work", "home", "st"].map((d) => join(root, d));
   const botDir = join(bots, "test-bot");
   for (const d of [bin, botDir, work, home, st]) mkdirSync(d, { recursive: true });
+  putRules(bots, "test-bot", scenario);
   const log = join(root, "calls.log");
   const slug = work.replace(/[^A-Za-z0-9]/g, "-");
   writeFileSync(join(st, "status"), scenario.status);
@@ -319,7 +332,7 @@ esac`,
     env: { PATH: `${bin}:${process.env.PATH}`, HOME: home, PASEO_BOTS_ROOT: bots, BOT: "test-bot", WORKER_MODEL: "", LAUNCH_READY_POLL: "0.1", ...extraEnv },
   });
   const calls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
-  return { run, calls, st };
+  return { run, calls, st, bots };
 }
 
 test("launch.sh --engine cc: Claude Code's folder trust question is answered Yes by cursor, then the first prompt goes in; no herdr error on the console", () => {
@@ -497,4 +510,46 @@ test("launch.sh confirm: the prompt echoed by the shell outside any horizontal r
   const never = launchConfirm({ stall: true, screen: "echo" });
   assert.equal(never.run.status, 1);
   assert.equal(never.enters, 0, never.calls.join("\n"));
+});
+
+// <bot folder>/.worker-rules.md: standing instructions for that bot's workers. The first prompt names the file, in its
+// middle (prompt_unsent matches the first and last 24 characters); without the file it is exactly the text below.
+const RULES = "RULES-CONTENT: say hello\n";
+const promptOf = (calls: string[]) => calls.find((c) => /(^| herdr )agent prompt /.test(c))!.replace(/^.*?agent prompt \S+ /, "");
+const promptText = (prompt: string, bot: string, bots: string, rules = false) => {
+  const minutes = /\(about (\d+) min\)/.exec(prompt)?.[1];
+  const name = /--from worker:(\S+)/.exec(prompt)?.[1];
+  const brief = /^Read and carry out (\S+) /.exec(prompt)?.[1];
+  const sentence = rules ? ` Before you report, also follow ${realpathSync(bots)}/${bot}/.worker-rules.md: standing instructions for this bot's workers.` : "";
+  const dm = `bot-dm ${bot} --from worker:${name} --kind report`;
+  return `Read and carry out ${brief} (about ${minutes} min).${sentence} When done, report with: ${dm} --text "<one-line status; report path>". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: ${dm} --status blocked --text "BLOCKED: <what you need>", then wait. Never ask a question only in your own chat.`;
+};
+/** The fakes log all of the call's arguments: the prompt, then herdr's own options. */
+const gets = (prompt: string, text: string) => assert.equal(prompt.slice(0, text.length), text);
+
+for (const engine of ["pi", "cc", "agy", "codex"]) {
+  const bot = engine === "cc" ? "test-bot" : "tmp-bot";
+  const go = (files: { rules?: string; stray?: string }) => {
+    const { run, calls, bots } = engine === "cc" ? launchCc({ status: "idle", ...files }) : launch({}, engine, files);
+    assert.equal(run.status, 0, run.stderr);
+    return { prompt: promptOf(calls), bots };
+  };
+  test(`launch.sh --engine ${engine}: the bot's own .worker-rules.md adds one sentence with its path to the first prompt`, () => {
+    const { prompt, bots } = go({ rules: RULES });
+    gets(prompt, promptText(prompt, bot, bots, true));
+    assert.doesNotMatch(prompt, /RULES-CONTENT/);
+  });
+  test(`launch.sh --engine ${engine}: a bot without .worker-rules.md (or an empty one) gets the plain prompt, also when another bot or the bots root has the file`, () => {
+    for (const files of [{}, { rules: "" }, { rules: " \n\n" }, { stray: RULES }]) {
+      const { prompt, bots } = go(files);
+      gets(prompt, promptText(prompt, bot, bots));
+      assert.doesNotMatch(prompt, /worker-rules/);
+    }
+  });
+}
+
+test("launch.sh: BOT= from another folder, without PASEO_BOTS_ROOT, uses the named bot's .worker-rules.md", () => {
+  const { run, calls, bots } = launch({}, "pi", { rules: RULES, stray: "wrong file\n", elsewhere: true });
+  assert.equal(run.status, 0, run.stderr);
+  gets(promptOf(calls), promptText(promptOf(calls), "tmp-bot", bots, true));
 });

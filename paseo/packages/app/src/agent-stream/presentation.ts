@@ -44,10 +44,12 @@ function retainItems(previous: StreamItem[], next: StreamItem[]): StreamItem[] {
 
 /**
  * The source message a display row belongs to. Every assistant message is split into
- * Markdown blocks, so an assistant row id never equals its message id; anything that
+ * Markdown blocks, so an assistant row id never equals its message id, and a plugin's
+ * card stands in for the message it was made from; anything that
  * addresses a message — find, scroll-to-message, history reveal — asks for this.
  */
 export function getStreamItemMessageId(item: StreamItem): string {
+  if (item.kind === "plugin") return item.sourceItemId ?? item.id;
   return item.kind === "assistant_message" ? (item.blockGroupId ?? item.id) : item.id;
 }
 

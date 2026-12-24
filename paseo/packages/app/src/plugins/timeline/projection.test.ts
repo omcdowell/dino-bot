@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
+import { getStreamItemMessageId } from "@/agent-stream/presentation";
 import type { StreamItem } from "@/types/stream";
 import type { TimelineItemTransform } from "./model";
 import { projectPluginTimelineItems } from "./projection";
@@ -150,5 +151,7 @@ describe("plugin timeline projection", () => {
       "split/thought-1/right",
     ]);
     expect(filtered).toEqual([]);
+    // Both rows still answer to the message they show, so a jump or a search can find them.
+    expect(exploded.map(getStreamItemMessageId)).toEqual(["thought-1", "thought-1"]);
   });
 });

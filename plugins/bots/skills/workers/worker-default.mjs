@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // The engine and model a worker starts on when launch.sh is given none (no --engine, no WORKER_ENGINE/WORKER_MODEL).
-// Prints two lines: the engine (pi, cc or agy) and the model (provider/model:thinking, or empty). Read at every launch,
-// so a change applies to the next worker without restarting the bot.
+// Prints two lines: the engine (pi, cc or agy) and the model (provider/model:thinking, or empty); and a third, the path of
+// <bot folder>/.worker-rules.md, when that file exists and is not empty (launch.sh names it in the first prompt). Read at
+// every launch, so a change applies to the next worker without restarting the bot.
 //
 // Engine, first that is set:
 //   1. WORKER_ENGINE                       this launch only (the bot's shell)
@@ -38,7 +39,8 @@ const root = await import("../../server/data-root.mjs").then(
   () => env.PASEO_BOTS_ROOT || join(home, "bots"),
 );
 const settings = json(env.PASEO_BOTS_SETTINGS || join(root, ".settings.json"));
-const bot = env.BOT && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(env.BOT) ? json(join(root, env.BOT, ".bot.json")) : {};
+const botDir = env.BOT && /^[a-z0-9][a-z0-9_-]{0,63}$/.test(env.BOT) ? join(root, env.BOT) : "";
+const bot = botDir ? json(join(botDir, ".bot.json")) : {};
 const own = bot.workers && typeof bot.workers === "object" ? bot.workers : {};
 
 /** Claude Code is signed in for workers: a proxy that holds the login, or `claude auth status` says logged in. */
@@ -71,4 +73,15 @@ if (engine === "agy" && !/^(agy\/|antigravity\/|gemini-)/.test(model)) model = "
 // codex takes only codex/openai models (codex/<model>[:effort], openai-codex/<model>[:effort], or gpt-…/o…); else codex's default.
 if (engine === "codex" && !/^(codex\/|openai-codex\/|gpt-|o[1-9])/.test(model)) model = "";
 
-process.stdout.write(`${engine}\n${model}\n`);
+// Standing instructions for this bot's workers, on any engine; only from the bot's own folder, so one bot's file never
+// reaches another bot's workers. No file: nothing (the default).
+const rules = botDir && join(botDir, ".worker-rules.md");
+let hasRules = false;
+try {
+  hasRules = rules !== "" && readFileSync(rules, "utf8").trim() !== "";
+} catch (error) {
+  // There but not readable: name it all the same, so the worker says so, rather than drop it in silence.
+  hasRules = error.code !== "ENOENT";
+}
+
+process.stdout.write(`${engine}\n${model}\n${hasRules ? `${rules}\n` : ""}`);

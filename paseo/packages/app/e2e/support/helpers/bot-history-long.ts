@@ -6,6 +6,9 @@ export const a = (n: number) => `HM-a-${String(n).padStart(5, "0")}`;
 export const ask = (n: number) => `Question ${q(n)}: how is the clock doing?`;
 export const all = (turns: number) =>
   Array.from({ length: turns }, (_u, k) => [q(k + 1), a(k + 1)]).flat();
+/** The same question as another bot sends it: the chat shows it as a DM card. */
+export const dm = (n: number) =>
+  `[dm 01TEST${String(n).padStart(5, "0")} from helper to pi kind=request hop=1 re=-]\n${ask(n)}`;
 export const DEEP = "marmalade sandwich";
 
 /** Replaces a lab bot's log: `turns` turns, tools(n) calls each, `pad` more characters per result; an import first, then day files. */
@@ -15,13 +18,14 @@ export function longLog(
   turns: number,
   tools: (n: number) => number,
   pad = 0,
+  prompt: (n: number) => string = ask,
 ) {
   const main = path.join(dir, "o/profiles", bot, "main");
   for (const f of readdirSync(main)) rmSync(path.join(main, f));
   const rows: Array<{ kind: string; text: string }> = [];
   const filler = "lorem ipsum ".repeat(Math.ceil(pad / 12)).slice(0, pad);
   for (let n = 1; n <= turns; n++) {
-    rows.push({ kind: "user", text: ask(n) });
+    rows.push({ kind: "user", text: prompt(n) });
     for (let t = 0; t < tools(n); t++)
       rows.push(
         { kind: "tool", text: `Bash {"command":"echo check-${n}-${t}"}` },

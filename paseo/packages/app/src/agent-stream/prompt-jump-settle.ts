@@ -6,6 +6,8 @@ interface PromptJumpScrollMetrics {
 
 export interface PromptJumpSettleViewport {
   findTargetTop(messageId: string): number | null;
+  /** Scrolls to where the target's row belongs now, so that it mounts. Nothing if it is mounted. */
+  approachTarget(messageId: string): void;
   getContainerTop(): number;
   getScrollMetrics(): PromptJumpScrollMetrics;
   setScrollTop(scrollTop: number): void;
@@ -97,6 +99,10 @@ export function createPromptJumpSettleController(input: {
           return;
         }
       }
+    } else {
+      // Asked again each frame: rows that arrive above, or are measured, move the target.
+      stableFrames = 0;
+      input.viewport.approachTarget(messageId);
     }
 
     if (sampledFrames >= FRAME_BUDGET) {

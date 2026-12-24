@@ -401,4 +401,66 @@ describe("useChatOutline", () => {
     await act(async () => result.current.jumpToPrompt(2));
     expect(scrollToMessage).toHaveBeenCalledWith("live-prompt");
   });
+
+  describe("tells the reader once when a jump cannot be done", () => {
+    const loaded = {
+      id: "prompt",
+      kind: "user_message" as const,
+      text: "prompt",
+      timestamp: new Date(1),
+      timelineCursor: { epoch: "epoch-1", seq: 1 },
+    };
+    async function jump(tail: (typeof loaded)[], hasRow: boolean) {
+      runtime.listAgentTimelinePrompts.mockResolvedValue({
+        epoch: "epoch-1",
+        prompts: [{ seq: 1, timestamp: new Date(1).toISOString(), preview: "prompt" }],
+      });
+      runtime.fetchAgentTimeline.mockResolvedValue(undefined);
+      const onJumpError = vi.fn();
+      const viewportRef = {
+        current: {
+          scrollToBottom: vi.fn(),
+          prepareForViewportChange: vi.fn(),
+          scrollToMessage: vi.fn(() => hasRow),
+        },
+      };
+      const visibleMessageIds = new Set(hasRow ? ["prompt"] : []);
+      const { result, rerender } = renderHook(() =>
+        useChatOutline({
+          agentId: "agent-1",
+          serverId: "server-1",
+          timelineEpoch: "epoch-1",
+          tail,
+          head: [],
+          enabled: true,
+          viewportRef,
+          onJumpError,
+          visibleMessageIds,
+          revealLoadedMessage: () => false,
+        }),
+      );
+      await waitFor(() => expect(result.current.prompts).toHaveLength(1));
+      await act(async () => result.current.jumpToPrompt(1));
+      rerender();
+      return { onJumpError, scrollToMessage: viewportRef.current.scrollToMessage };
+    }
+
+    it("because the loaded window does not hold the prompt", async () => {
+      const { onJumpError } = await jump([], true);
+      expect(runtime.fetchAgentTimeline).toHaveBeenCalledOnce();
+      expect(onJumpError).toHaveBeenCalledOnce();
+    });
+
+    it("because the loaded prompt has no row", async () => {
+      const { onJumpError, scrollToMessage } = await jump([loaded], false);
+      expect(scrollToMessage).not.toHaveBeenCalled();
+      expect(onJumpError).toHaveBeenCalledOnce();
+    });
+
+    it("and not when it lands", async () => {
+      const { onJumpError, scrollToMessage } = await jump([loaded], true);
+      expect(scrollToMessage).toHaveBeenCalledOnce();
+      expect(onJumpError).not.toHaveBeenCalled();
+    });
+  });
 });

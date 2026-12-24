@@ -1,6 +1,7 @@
 import type React from "react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
 import type { Virtualizer } from "@tanstack/react-virtual";
+import { useStableEvent } from "@/hooks/use-stable-event";
 import type { StreamItem } from "@/types/stream";
 import { getStreamItemMessageId } from "./presentation";
 import { createPromptJumpSettleController, PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
@@ -40,6 +41,26 @@ export function useScrollToMessage({
 }: UseScrollToMessageInput) {
   const occurrenceRef = useRef<ScrollToMessageOccurrence | undefined>(undefined);
   const removeAbortListener = useRef<(() => void) | null>(null);
+  const findMounted = useCallback(
+    (messageId: string) =>
+      // Every row of an assistant message carries the message id; the first one
+      // is the message's top.
+      scrollContainerRef.current?.querySelector<HTMLElement>(
+        `[data-message-id="${CSS.escape(messageId)}"]`,
+      ) ?? null,
+    [scrollContainerRef],
+  );
+  // By message, never by a kept row index: older rows can arrive above the target during the
+  // jump, and an index taken before then names an earlier message.
+  const approachTarget = useStableEvent((messageId: string) => {
+    const container = scrollContainerRef.current;
+    if (!container || findMounted(messageId)) return;
+    const index = historyVirtualized.findIndex(
+      (item) => getStreamItemMessageId(item) === messageId,
+    );
+    const offset = index < 0 ? undefined : rowVirtualizer.getOffsetForIndex(index, "start");
+    if (offset) container.scrollTop = offset[0] - PROMPT_JUMP_TOP_INSET_PX;
+  });
   const settleController = useMemo(
     () =>
       createPromptJumpSettleController({
@@ -48,13 +69,9 @@ export function useScrollToMessage({
             const occurrence = occurrenceRef.current;
             if (occurrence?.signal.aborted) return null;
             if (occurrence) return occurrence.targetTop();
-            // Every row of an assistant message carries the message id; the first one
-            // is the message's top.
-            const target = scrollContainerRef.current?.querySelector<HTMLElement>(
-              `[data-message-id="${CSS.escape(messageId)}"]`,
-            );
-            return target ? target.getBoundingClientRect().top : null;
+            return findMounted(messageId)?.getBoundingClientRect().top ?? null;
           },
+          approachTarget,
           getContainerTop() {
             return scrollContainerRef.current?.getBoundingClientRect().top ?? 0;
           },
@@ -90,7 +107,7 @@ export function useScrollToMessage({
         cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
         onSettled: onJumpSettled,
       }),
-    [onJumpSettled, scrollContainerRef],
+    [approachTarget, findMounted, onJumpSettled, scrollContainerRef],
   );
 
   useEffect(
@@ -119,9 +136,7 @@ export function useScrollToMessage({
       cancelPendingStickToBottom();
       setFollowOutput(false);
 
-      const mounted = container.querySelector<HTMLElement>(
-        `[data-message-id="${CSS.escape(messageId)}"]`,
-      );
+      const mounted = findMounted(messageId);
       if (mounted) {
         const delta =
           mounted.getBoundingClientRect().top -
@@ -133,21 +148,19 @@ export function useScrollToMessage({
         return;
       }
 
-      const index = historyVirtualized.findIndex(
-        (item) => getStreamItemMessageId(item) === messageId,
-      );
-      if (index >= 0) {
-        rowVirtualizer.scrollToIndex(index, { align: "start" });
+      if (historyVirtualized.some((item) => getStreamItemMessageId(item) === messageId)) {
+        approachTarget(messageId);
         settleController.start(messageId);
         onNearBottomChange(false);
       }
     },
     [
       active,
+      approachTarget,
       cancelPendingStickToBottom,
+      findMounted,
       historyVirtualized,
       onNearBottomChange,
-      rowVirtualizer,
       scrollContainerRef,
       settleController,
       setFollowOutput,

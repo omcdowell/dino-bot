@@ -1,5 +1,8 @@
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
 import { expect, test } from "../support/fixtures";
 import { trackPromptJumpRequests } from "../support/helpers/agent-timeline-gate";
+import { createBotHistoryLab, RUNS, type BotHistoryLab } from "../support/helpers/bot-history";
+import { a, ask, dm, longLog } from "../support/helpers/bot-history-long";
 import {
   clickChatOutlineRowEdge,
   disableChatOutlineFromAppearance,
@@ -23,6 +26,8 @@ import {
   withStreamingMarkdownOutline,
   expectReadingStreamedMarkdown,
 } from "../support/helpers/chat-outline";
+import { connectDaemonClient } from "../support/helpers/daemon-client-loader";
+import { openAgentRoute } from "../support/helpers/mock-agent";
 import {
   expectTimelineAtMaximumScrollWithPromptVisible,
   expectTimelinePromptNotMounted,
@@ -265,4 +270,74 @@ test.describe("desktop chat outline", () => {
       await agent.cleanup();
     }
   });
+});
+
+const BOT_PROMPTS = 120;
+const botTest = test.extend<object, { lab: BotHistoryLab }>({
+  lab: [
+    async ({ browserName: _browserName }, provide) => {
+      const lab = await createBotHistoryLab(["codex", "agy"]);
+      const tools = (n: number) => 1 + (n % 4);
+      longLog(lab.dir, "codex", BOT_PROMPTS, tools);
+      // Mostly messages from other bots, as in a busy bot's chat; the first is the owner's.
+      longLog(lab.dir, "agy", BOT_PROMPTS, tools, 0, (n) => (n % 5 === 1 ? ask(n) : dm(n)));
+      try {
+        await provide(lab);
+      } finally {
+        await lab.close();
+      }
+    },
+    { scope: "worker" },
+  ],
+  e2eDaemonEnvironment: [async ({ lab }, provide) => provide(lab.environment), { scope: "worker" }],
+  e2eDaemonConfig: [async ({ lab }, provide) => provide(lab.daemonConfig), { scope: "worker" }],
+});
+
+botTest.describe("a long bot chat", () => {
+  for (const [bot, prompts] of [
+    ["codex", "typed prompts"],
+    ["agy", "prompts shown as DM cards"],
+  ] as const)
+    botTest(
+      `every click on the outline lands on its message: ${prompts}`,
+      async ({ page, e2eWorker }) => {
+        void e2eWorker;
+        botTest.setTimeout(180_000);
+        const daemon = await connectDaemonClient<DaemonClient>({ clientIdPrefix: "outline-bots" });
+        const projects = async () =>
+          new Set((await daemon.fetchWorkspaces()).entries.map((entry) => entry.projectId));
+        const before = await projects();
+        try {
+          await daemon.invokePluginRpc("bots", "bots.set-chat", {
+            botId: bot,
+            chat: { provider: RUNS[bot][0] },
+          });
+          const { agentId } = (await daemon.invokePluginRpc("bots", "bots.open", {
+            botId: bot,
+          })) as { agentId: string };
+          // A new Codex chat may start without its history; a reload replays it.
+          if (bot === "codex") await daemon.refreshAgent(agentId);
+          const agent = (await daemon.fetchAgent({ agentId }))?.agent;
+          await page.setViewportSize(WIDE_VIEWPORT);
+          await openAgentRoute(page, { agentId, workspaceId: agent!.workspaceId! });
+          await expect(page.getByText(a(BOT_PROMPTS)).first()).toBeVisible({ timeout: 30_000 });
+          await expectChatOutlinePrompts(page, BOT_PROMPTS);
+          await expect(page.getByText("DM from helper").first()).toBeVisible({
+            visible: bot === "agy",
+          });
+
+          // Up to one that is not loaded, down to one near the end, down to one in the middle that is
+          // not loaded, up again; then neighbours of all of them, which are loaded by now.
+          for (const position of [1, 112, 60, 3, 113, 58, 90, 2]) {
+            await clickChatOutlineRowEdge(page, position);
+            await expectTimelinePromptLandedBelowTop(page, ask(position));
+            await expectActiveChatOutlinePrompt(page, position);
+          }
+        } finally {
+          // Opening a bot's chat makes its folder a project.
+          for (const id of await projects()) if (!before.has(id)) await daemon.removeProject(id);
+          await daemon.close();
+        }
+      },
+    );
 });

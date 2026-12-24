@@ -21,7 +21,6 @@ interface PendingPromptJump {
   requestId: number;
   seq: number;
   fetchSettled: boolean;
-  hasScrolled: boolean;
 }
 
 export interface UseChatOutlineInput {
@@ -133,47 +132,50 @@ export function useChatOutline({
     publishActivePrompt();
   }, [prompts, publishActivePrompt]);
 
+  const findLoadedPrompt = useCallback(
+    (seq: number) =>
+      loadedItems.find(
+        (item) =>
+          item.kind === "user_message" &&
+          item.timelineCursor?.epoch === timelineEpoch &&
+          item.timelineCursor.seq === seq,
+      ),
+    [loadedItems, timelineEpoch],
+  );
+
+  // Every jump, loaded or not, ends here: it scrolls, or it tells the reader that it cannot.
   useEffect(() => {
     if (pendingJump === null) return;
-    const target = loadedItems.find((item) => item.timelineCursor?.seq === pendingJump.seq);
-    if (target) {
-      if (pendingJump.hasScrolled) return;
-      if (visibleMessageIds?.has(target.id) === false) {
-        revealLoadedMessage?.(target.id);
-        return;
-      }
-      viewportRef.current?.scrollToMessage?.(target.id);
-      setPendingJump((current) => {
-        if (current?.requestId !== pendingJump.requestId) return current;
-        return { ...current, hasScrolled: true };
-      });
+    const target = findLoadedPrompt(pendingJump.seq);
+    if (!target && !pendingJump.fetchSettled) return;
+    if (target && visibleMessageIds?.has(target.id) === false && revealLoadedMessage?.(target.id))
       return;
+    setPendingJump(null);
+    if (target && visibleMessageIds?.has(target.id) !== false) {
+      viewportRef.current?.scrollToMessage?.(target.id);
+    } else {
+      onJumpError();
     }
-    if (pendingJump.fetchSettled) setPendingJump(null);
-  }, [loadedItems, pendingJump, revealLoadedMessage, viewportRef, visibleMessageIds]);
+  }, [
+    findLoadedPrompt,
+    onJumpError,
+    pendingJump,
+    revealLoadedMessage,
+    viewportRef,
+    visibleMessageIds,
+  ]);
 
   const jumpToPrompt = useCallback(
     (seq: number) => {
-      nextJumpRequestIdRef.current += 1;
-      setPendingJump(null);
-      const loaded = loadedItems.find((item) => item.timelineCursor?.seq === seq);
-      if (loaded) {
-        if (revealLoadedMessage?.(loaded.id)) {
-          const requestId = nextJumpRequestIdRef.current;
-          setPendingJump({ requestId, seq, fetchSettled: true, hasScrolled: false });
-          return;
-        }
-        viewportRef.current?.scrollToMessage?.(loaded.id);
-        return;
-      }
-      if (!index) return;
-      const requestId = nextJumpRequestIdRef.current;
-      setPendingJump({ requestId, seq, fetchSettled: false, hasScrolled: false });
+      const requestId = ++nextJumpRequestIdRef.current;
+      const isLoaded = findLoadedPrompt(seq) !== undefined;
+      if (!isLoaded && !index) return;
+      setPendingJump({ requestId, seq, fetchSettled: isLoaded });
+      if (isLoaded || !index) return;
       void getHostRuntimeStore()
         .fetchAgentTimeline(serverId, agentId, planTimelinePromptJump({ epoch: index.epoch, seq }))
         .catch((error: unknown) => {
           console.warn("Failed to load a Chat outline window", error);
-          onJumpError();
         })
         .finally(() => {
           setPendingJump((current) => {
@@ -182,7 +184,7 @@ export function useChatOutline({
           });
         });
     },
-    [agentId, index, loadedItems, onJumpError, revealLoadedMessage, serverId, viewportRef],
+    [agentId, findLoadedPrompt, index, serverId],
   );
 
   return { prompts, activePrompt, jumpToPrompt, reportReadingPosition };

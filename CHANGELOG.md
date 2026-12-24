@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.1.33
+
+**Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:
+`PASEO_HOME="$HOME/.dinobot/paseo" dinobot update`. From v0.1.30 on, plain `dinobot update` works.
+
+App-screen changes reach the desktop app only with its next app update, not with the server update.
+
+### App
+
+- Web and desktop: in a long chat, after a jump to an old message with the markers at the side, a click on another marker
+  now goes to that message. Before, the chat could stay where it was or stop at an earlier message
+  (fix/outline-second-jump).
+- The marker of the message on screen is highlighted after a jump, not another one (fix/outline-second-jump).
+- A jump that cannot be done shows an error instead of nothing (fix/outline-second-jump).
+
 ## v0.1.32
 
 **Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:

@@ -63,6 +63,7 @@ function createFakeViewport(input?: {
       requestedTargets.push(itemId);
       return targets.get(itemId) ?? null;
     },
+    approachTarget() {},
     getContainerTop() {
       return 0;
     },
@@ -181,6 +182,22 @@ describe("prompt jump settle", () => {
     for (let frame = 0; frame < 24; frame += 1) frames.runNextFrame();
 
     expect(controller.isActive()).toBe(false);
+  });
+
+  it("approaches an unmounted target every frame until it mounts, then lands on it", () => {
+    const frames = createFakeFrameScheduler();
+    const viewport = createFakeViewport();
+    let approaches = 0;
+    viewport.approachTarget = () => {
+      approaches += 1;
+      if (approaches === 3) viewport.setTargetTop("target", 8);
+    };
+    const controller = createController(viewport, frames);
+
+    controller.start("target");
+    while (frames.pendingFrames() > 0) frames.runNextFrame();
+
+    expect({ approaches, writes: viewport.scrollWrites() }).toEqual({ approaches: 3, writes: [] });
   });
 
   it("cancels the previous target when a newer jump starts", () => {

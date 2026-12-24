@@ -926,6 +926,71 @@ describe("createWebStreamStrategy", () => {
     },
   );
 
+  it("lands on the message when older rows arrive above it during the jump", async () => {
+    const viewportRef = React.createRef<StreamViewportHandle>();
+    const row = (item: StreamItem) => <div>{item.id}</div>;
+    const items = (from: number, count: number) =>
+      Array.from({ length: count }, (_, index) => userMessage(from + index));
+    const render = (historyVirtualized: StreamItem[]) =>
+      createWebStreamStrategy({ isMobileBreakpoint: true }).render({
+        agentId: "agent",
+        segments: { historyVirtualized, historyMounted: [], liveHead: [] },
+        boundary: { hasVirtualizedHistory: true, hasMountedHistory: false, hasLiveHead: false },
+        renderers: { ...createRenderers(vi.fn()), renderHistoryVirtualizedRow: row },
+        listEmptyComponent: null,
+        viewportRef,
+        routeBottomAnchorRequest: null,
+        isAuthoritativeHistoryReady: true,
+        onNearBottomChange: vi.fn(),
+        onNearHistoryStart: vi.fn(async () => true),
+        isLoadingOlderHistory: false,
+        hasOlderHistory: false,
+        olderHistoryProgressKey: `epoch-1:${historyVirtualized.length}`,
+        connectionEpoch: 1,
+        scrollEnabled: true,
+        listStyle: null,
+        baseListContentContainerStyle: null,
+        forwardListContentContainerStyle: null,
+        contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+      });
+    vi.stubGlobal("CSS", { escape: (value: string) => value }); // jsdom has none
+    layOutRows();
+    container = document.createElement("div");
+    document.body.appendChild(container);
+    root = createRoot(container);
+    // The oldest rows, a stretch that is not loaded, and the newest: as after a jump to the top.
+    act(() => root?.render(render([...items(0, 40), ...items(200, 200)])));
+    const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+    Object.defineProperty(scroll, "clientHeight", { configurable: true, value: 400 });
+    Object.defineProperty(scroll, "scrollHeight", { configurable: true, value: 40_000 });
+    await runFrames(3);
+    scrollAsReader(scroll, 0);
+    await runFrames(3);
+    const target = () => scroll.querySelector<HTMLElement>('[data-history-row-id="message-350"]');
+    expect(target()).toBeNull();
+
+    // From here frames pass only when the test says so: jsdom's own run on while it renders.
+    let frames: FrameRequestCallback[] = [];
+    vi.spyOn(window, "requestAnimationFrame").mockImplementation((callback) =>
+      frames.push(callback),
+    );
+    act(() => viewportRef.current?.scrollToMessage?.("message-350"));
+    act(() => root?.render(render([...items(0, 80), ...items(200, 200)])));
+    for (let frame = 0; frame < 10; frame += 1) {
+      act(() => {
+        // jsdom does not tell of a scrollTop that was set; a browser does, before the next frame.
+        scroll.dispatchEvent(new Event("scroll"));
+      });
+      const due = frames;
+      frames = [];
+      act(() => {
+        for (const callback of due) callback(0);
+      });
+    }
+
+    expect(target()?.getBoundingClientRect().top).toBe(PROMPT_JUMP_TOP_INSET_PX);
+  });
+
   it("keeps initial route entry anchored when delayed route readiness arrives before user scroll", async () => {
     const scrollTo = vi.fn(function (
       this: HTMLElement,

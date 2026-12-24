@@ -73,6 +73,11 @@ sh <this skill dir>/launch.sh [--engine pi|cc|agy] <name> <brief-file> <minutes>
   file with `WORKER_COMPACT_EXT`, none with `WORKER_COMPACT_EXT=`) and compacts its context past the cap
   (200k tokens). For one large task, put `PI_WORKER_COMPACT_AT=300000` in front of the launch
   command; launch.sh sets it in the worker's pane.
+- Standing instructions for this bot's workers: when `.worker-rules.md` in your bot folder exists and
+  is not empty, the first prompt of every worker you start (any engine) also says "Before you report,
+  also follow <path>: standing instructions for this bot's workers." Only your own workers get it,
+  not another bot's. Write it when the user asks for a rule for all your workers; there is none by
+  default. A worker you start by hand needs the sentence too: put it in your first prompt.
 
 ### 2a. Default engine and model
 

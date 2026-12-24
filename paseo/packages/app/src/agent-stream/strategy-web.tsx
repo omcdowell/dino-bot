@@ -714,9 +714,11 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
 
   // Loading older rows waits for a jump to settle, and no scroll event need follow it. A jump is
   // the reader's own move, also in a chat they have not scrolled yet. It kept no reading position
-  // while it settled: take the one it landed on, so that the rows put above do not push it away.
+  // while it settled: take the one it landed on, so that the rows put above do not push it away,
+  // and tell it: the last scroll event came before the rows it landed on were there.
   const handleJumpSettled = useStableEvent(() => {
     reconcileReadingPosition();
+    reportReadingPosition();
     rearmHistoryStartFromUserIntent();
   });
   const { isJumpSettling, scrollToMessage } = useScrollToMessage({

@@ -44,6 +44,8 @@
 #                 empty: none)
 #   PI_WORKER_COMPACT_AT  that extension's cap in tokens for this one worker (its own default
 #                 otherwise); set in the worker's pane, as an env prefix on pi would not reach it
+# <bot folder>/.worker-rules.md (optional; the folder of the bot that starts the worker): when it is there and not
+# empty, the first prompt, on any engine, also names it as standing instructions to follow before reporting.
 # Prints one JSON line (also written to <brief without .md>.launch.json) with the pane and the
 # pi session id needed to resume the worker. Exit 0 started, 1 a step failed, 2 usage error.
 set -eu
@@ -96,6 +98,7 @@ DEFAULTS=$(BOT=$BOT PASEO_BOTS_ROOT=${PASEO_BOTS_ROOT:-} WORKER_ENGINE=$ENGINE n
   fail "cannot read the worker defaults"
 ENGINE=$(printf '%s\n' "$DEFAULTS" | sed -n 1p)
 MODEL=$(printf '%s\n' "$DEFAULTS" | sed -n 2p)
+RULES=$(printf '%s\n' "$DEFAULTS" | sed -n 3p)
 SESSION_ID="$NAME-$(date +%Y%m%d-%H%M%S)"
 # Claude Code wants a UUID session id.
 [ "$ENGINE" != cc ] || SESSION_ID=$(node -e 'process.stdout.write(require("crypto").randomUUID())')
@@ -188,7 +191,8 @@ OUT=$(herdr agent start "$NAME" --kind pi --pane "$PANE" --timeout 60000 -- "$@"
 SESSION_FILE=$(printf '%s' "$OUT" | get result.agent.agent_session.value)
 fi
 
-PROMPT="Read and carry out $BRIEF (about $MINUTES min). When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
+# In the middle of the prompt: prompt_unsent (below) looks for its first and last 24 characters.
+PROMPT="Read and carry out $BRIEF (about $MINUTES min).${RULES:+ Before you report, also follow $RULES: standing instructions for this bot's workers.} When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
 arrived() {
   if [ "$ENGINE" = agy ] || [ "$ENGINE" = codex ]; then
     # No session file to read yet: the agent at work (herdr's status) means the prompt went in.

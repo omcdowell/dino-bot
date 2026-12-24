@@ -1025,6 +1025,8 @@ export interface CompactionItem {
 export interface PluginTimelineStreamItem {
   kind: "plugin";
   id: string;
+  /** The timeline item this row is shown instead of, if any: jumps and search address that one. */
+  sourceItemId?: string;
   timelineCursor?: TimelinePosition;
   turnId?: string;
   timestamp: Date;
