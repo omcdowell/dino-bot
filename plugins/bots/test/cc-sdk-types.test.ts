@@ -5,18 +5,19 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Options, PermissionResult, SDKRateLimitInfo, SDKUserMessage, query } from "@anthropic-ai/claude-agent-sdk";
-import type { ClaudeSdk, SdkMessage, SdkOptions, SdkPermissionResult, SdkUserMessage } from "../server/cc/sdk-types";
+import type { ClaudeSdk, SdkBlocksMessage, SdkMessage, SdkOptions, SdkPermissionResult, SdkUserMessage } from "../server/cc/sdk-types";
 import { CLAUDE_SDK_PACKAGE, CLAUDE_SDK_VERSION } from "../server/cc/sdk-load";
 
 // Each local shape where the SDK's is wanted, and back where the runtime reads one.
-export function fit(o: SdkOptions, u: SdkUserMessage, p: SdkPermissionResult, sp: PermissionResult, r: SDKRateLimitInfo, q: typeof query) {
+export function fit(o: SdkOptions, u: SdkUserMessage, b: SdkBlocksMessage, p: SdkPermissionResult, sp: PermissionResult, r: SDKRateLimitInfo, q: typeof query) {
   const options: Options = o;
   const message: SDKUserMessage = u;
+  const blocks: SDKUserMessage = b;
   const result: PermissionResult = p;
   const back: SdkPermissionResult = sp.behavior === "allow" ? { behavior: "allow", updatedInput: sp.updatedInput } : { behavior: "deny", message: sp.message };
   const info: NonNullable<SdkMessage["rate_limit_info"]> = r;
   const sdk: ClaudeSdk = { query: q };
-  return [options, message, result, back, info, sdk];
+  return [options, message, blocks, result, back, info, sdk];
 }
 
 describe("Claude Agent SDK types", () => {

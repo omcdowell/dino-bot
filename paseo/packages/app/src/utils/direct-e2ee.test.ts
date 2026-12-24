@@ -7,10 +7,7 @@ const KEY = "ZGFlbW9uLXB1YmxpYy1rZXktZm9yLXRlc3RzLTAxMjM0NTY=";
 describe("directTcpE2eeConfig", () => {
   test("a pinned key turns on the protected encrypted channel", () => {
     expect(
-      directTcpE2eeConfig(
-        { endpoint: "100.64.0.7:6767", daemonPublicKeyB64: ` ${KEY} ` },
-        { required: true },
-      ),
+      directTcpE2eeConfig({ endpoint: "100.64.0.7:6767", daemonPublicKeyB64: ` ${KEY} ` }),
     ).toEqual({
       e2ee: {
         enabled: true,
@@ -20,23 +17,17 @@ describe("directTcpE2eeConfig", () => {
     });
   });
 
-  test("public flavour: no key to another machine throws before any socket opens", () => {
-    expect(() => directTcpE2eeConfig({ endpoint: "100.64.0.7:6767" }, { required: true })).toThrow(
-      DIRECT_KEY_MISSING_MESSAGE,
-    );
-    expect(() =>
-      directTcpE2eeConfig({ endpoint: "box.tail1234.ts.net:6767" }, { required: true }),
-    ).toThrow(DIRECT_KEY_MISSING_MESSAGE);
+  test("no key to another machine throws before any socket opens, in every build", () => {
+    for (const endpoint of ["100.64.0.7:6767", "192.0.2.5:6767", "box.tail1234.ts.net:6767"]) {
+      expect(() => directTcpE2eeConfig({ endpoint })).toThrow(DIRECT_KEY_MISSING_MESSAGE);
+    }
+    expect(DIRECT_KEY_MISSING_MESSAGE).toMatch(/scan the pairing code/i);
   });
 
   test("loopback without a key stays plaintext (bytes never leave the device)", () => {
-    expect(directTcpE2eeConfig({ endpoint: "localhost:6767" }, { required: true })).toEqual({});
-    expect(directTcpE2eeConfig({ endpoint: "127.0.0.1:6767" }, { required: true })).toEqual({});
-    expect(directTcpE2eeConfig({ endpoint: "[::1]:6767" }, { required: true })).toEqual({});
-  });
-
-  test("own flavour keeps upstream behaviour without a key", () => {
-    expect(directTcpE2eeConfig({ endpoint: "192.168.1.5:6767" }, { required: false })).toEqual({});
+    expect(directTcpE2eeConfig({ endpoint: "localhost:6767" })).toEqual({});
+    expect(directTcpE2eeConfig({ endpoint: "127.0.0.1:6767" })).toEqual({});
+    expect(directTcpE2eeConfig({ endpoint: "[::1]:6767" })).toEqual({});
   });
 
   test("isLoopbackEndpoint", () => {

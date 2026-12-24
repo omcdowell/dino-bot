@@ -56,7 +56,7 @@ async function dayLines(file: string): Promise<LogLine[]> {
 }
 
 /** The bot's log folder: `<optchatHome>/profiles/<profile>`'s active memory `main`; null when the bot has none. */
-function logDir(bot: string, botsRoot: string, optchatHome: string): string | null {
+export function logDir(bot: string, botsRoot: string, optchatHome: string): string | null {
   if (!BOT.test(bot)) return null;
   let profile = "";
   try {

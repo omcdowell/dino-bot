@@ -10,6 +10,7 @@ import type {
   AgentTimelineFetchOptions,
   AgentTimelineFetchResult,
   AgentTimelineRow,
+  AgentTimelineRowPosition,
 } from "./agent-timeline-store-types.js";
 
 export interface SeedAgentTimelineOptions {
@@ -203,18 +204,34 @@ export class InMemoryAgentTimelineStore {
   append(
     agentId: string,
     item: AgentTimelineItem,
-    options?: { timestamp?: string; providerMessageId?: string; turnId?: string },
+    options?: {
+      timestamp?: string;
+      providerMessageId?: string;
+      turnId?: string;
+      position?: AgentTimelineRowPosition;
+    },
   ): AgentTimelineRow {
     const state = this.requireState(agentId);
+    // A position the timeline is already past (a second copy of the row) is an ordinary next row.
+    const position =
+      options?.position && options.position.start >= state.nextSeq ? options.position : null;
     const row: AgentTimelineRow = {
-      seq: state.nextSeq,
+      seq: position?.end ?? state.nextSeq,
       timestamp: options?.timestamp ?? new Date().toISOString(),
       item,
       ...(options?.turnId ? { turnId: options.turnId } : {}),
       ...(options?.providerMessageId ? { providerMessageId: options.providerMessageId } : {}),
+      ...(position
+        ? {
+            seqStart: position.start,
+            seqEnd: position.end,
+            sourceSeqRanges: [{ startSeq: position.start, endSeq: position.end }],
+            collapsed: [],
+          }
+        : {}),
     };
-    state.nextSeq += 1;
-    if (state.minSeq === 0) state.minSeq = row.seq;
+    state.nextSeq = row.seq + 1;
+    if (state.minSeq === 0) state.minSeq = position?.start ?? row.seq;
     state.projection.append(row);
     return cloneRow(row);
   }

@@ -475,6 +475,11 @@ persistence. Re-read credentials and provider-owned configuration on `session.op
 daemon launch from `connect` and the per-session env and MCP servers from `session.open`. There is
 no provider reload input.
 
+`session.open` carries `history: "replay"` for a new persisted session too, not only for a resumed
+one: a session may have a past that its new chat should show (a bot's memory outlives its chats).
+Send what the provider has before `session.ready`, or nothing. If the replay fails, the chat is
+still made and the daemon asks again when someone opens it. Throwaway sessions open with `"skip"`.
+
 The direct provider example lives in `plugin-examples/provider-direct`. (DinoBot removed the ACP
 shim `@getpaseo/plugin/server/acp` and its example.)
 

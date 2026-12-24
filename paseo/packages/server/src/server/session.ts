@@ -9,7 +9,7 @@ import { AgentDirectory } from "./agent/directory.js";
 import { inboundEntry, type InboundHandlerGroup } from "./protocol-registry.js";
 import { existingHeadsLog, HeadsSync, headsLogFor } from "./session/sync/heads-sync.js";
 import type { SyncCursor } from "@getpaseo/protocol/sync-cursor";
-import { searchTimeline } from "./agent/chat-search/index.js";
+import { searchHistory } from "./agent/chat-search/index.js";
 import {
   ChatSearchCancelledError,
   chatHistoryKey,
@@ -783,6 +783,8 @@ export class Session {
   private readonly projectIcons: ProjectIconReader;
   private readonly worktreesRoot: string | undefined;
   private readonly rewindInitiators = new Map<string, object | undefined>();
+  /** Chats each client was told start over, until it fetches their newest page. */
+  private readonly replacedTimelines = new WeakMap<object, Set<string>>();
 
   private agentManager: AgentManager;
   private inboundHandlerTable?: Record<
@@ -4989,10 +4991,23 @@ export class Session {
     }
   }
 
+  /**
+   * Whether this newest page answers a replacement the client was told of. The app then takes it as
+   * a fresh start even over a chat it showed empty, where it would keep "nothing older".
+   */
+  private answersTimelineReplacement(
+    agentId: string,
+    direction: string,
+    source: object | undefined,
+  ): boolean {
+    if (direction !== "tail" || !source) return false;
+    return this.replacedTimelines.get(source)?.delete(agentId) ?? false;
+  }
+
   private deliverTimelineReplacement(agentId: string, initiatingSource?: object): void {
     const agent = this.agentManager.getAgent(agentId);
     if (!agent) return;
-    const timeline = this.agentManager.fetchTimeline(agentId, { limit: 0 });
+    const timeline = this.agentManager.fetchTimeline(agentId, { limit: Number.MAX_SAFE_INTEGER });
     const epoch = timeline.epoch;
 
     if (this.clientSources.size === 0 || !this.onMessageToSource) {
@@ -5011,6 +5026,9 @@ export class Session {
         (source !== initiatingSource &&
           this.supportsForSource(CLIENT_CAPS.timelineReplacementInvalidation, source))
       ) {
+        let replaced = this.replacedTimelines.get(source);
+        if (!replaced) this.replacedTimelines.set(source, (replaced = new Set()));
+        replaced.add(agentId);
         subscription.owner.emit({
           type: "agent.timeline.replacement",
           payload: { agentId, epoch },
@@ -8153,11 +8171,19 @@ export class Session {
       const snapshot = await ensureAgentLoaded(msg.agentId, {
         agentManager: this.agentManager,
         agentStorage: this.agentStorage,
+        // A background fetch (ifLoaded) reads what is there; opening the chat loads its history.
+        retryHistory: msg.ifLoaded !== true,
         logger: this.sessionLogger,
       });
+      if (
+        this.agentManager.needsHistory(msg.agentId) &&
+        !this.agentManager.getTimeline(msg.agentId).length
+      ) {
+        throw new Error("The chat's history could not be loaded. Open the chat again to retry.");
+      }
       const agentPayload = await this.buildAgentPayload(snapshot);
 
-      const fetchedControlTimeline = this.agentManager.fetchTimeline(msg.agentId, {
+      const fetchedControlTimeline = await this.agentManager.fetchTimelinePage(msg.agentId, {
         direction,
         cursor,
         limit: pageLimit,
@@ -8199,7 +8225,9 @@ export class Session {
             direction,
             projection,
             epoch: selectedTimeline.timeline.epoch,
-            reset: fetchedControlTimeline.reset,
+            reset:
+              fetchedControlTimeline.reset ||
+              this.answersTimelineReplacement(msg.agentId, direction, source),
             staleCursor: fetchedControlTimeline.staleCursor,
             gap: fetchedControlTimeline.gap,
             window: selectedTimeline.timeline.window,
@@ -8317,7 +8345,11 @@ export class Session {
           return;
         }
       }
-      reply(null, "Item not found");
+      // A row from an older page is in the provider's log only.
+      const found = await this.agentManager
+        .timelineHistory(msg.agentId)
+        .bodies({ callIds: [msg.callId] });
+      reply(found.rows[0]?.item ?? null, found.rows[0] ? null : "Item not found");
     } catch (error) {
       reply(null, error instanceof Error ? error.message : String(error));
     }
@@ -8553,12 +8585,12 @@ export class Session {
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
       const { epoch } = this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
         limit: 1,
       });
-      const result = await searchTimeline({ rows, query: msg.query, cursor: msg.cursor });
+      const history = this.agentManager.timelineHistory(msg.agentId);
+      const result = await searchHistory(history.messages(msg.cursor), msg.query, msg.cursor);
       if (
         this.agentManager.fetchTimeline(msg.agentId, { direction: "tail", limit: 1 }).epoch !==
         epoch
@@ -8606,12 +8638,15 @@ export class Session {
         agentStorage: this.agentStorage,
         logger: this.sessionLogger,
       });
-      const rows = await this.agentManager.getTimelineRows(msg.agentId);
       const timeline = this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
         limit: 1,
       });
-      const index = buildTimelinePromptIndex(timeline.epoch, rows);
+      const index = buildTimelinePromptIndex(timeline.epoch, []);
+      const history = this.agentManager.timelineHistory(msg.agentId);
+      for await (const rows of history.messages(0, ["user"])) {
+        index.prompts.push(...buildTimelinePromptIndex(timeline.epoch, rows).prompts);
+      }
       this.emitForSource(
         {
           type: "agent.timeline.list_prompts.response",
@@ -8788,10 +8823,15 @@ export class Session {
       const agentPayload = await this.buildAgentPayload(snapshot);
       const timeline = this.agentManager.fetchTimeline(msg.agentId, {
         direction: "tail",
-        limit: 0,
+        limit: 1,
       });
+      const boundary = msg.boundaryCursor;
       const forkContext = buildAgentForkContextAttachment({
-        rows: timeline.rows,
+        // The fork's text is capped, so the rows before its boundary are enough: loaded, or a page of the log.
+        rows: await this.agentManager.timelineHistory(msg.agentId).rowsUpTo({
+          seq: boundary?.epoch === timeline.epoch ? boundary.seq : undefined,
+          messageId: msg.boundaryMessageId,
+        }),
         cursorBoundary: msg.boundaryCursor
           ? { timelineEpoch: timeline.epoch, cursor: msg.boundaryCursor }
           : null,

@@ -367,7 +367,7 @@ The daemon (Paseo) reads these; each one overrides a key of the daemon's own con
 | `TTS_MODEL` | `features.voiceMode.tts.model` |
 | `TTS_VOICE` | `features.voiceMode.tts.voice` |
 
-### Internal (51)
+### Internal (53)
 
 Set by DinoBot, the daemon or the bots plugin for their own child processes. Do not set them.
 
@@ -389,7 +389,9 @@ Set by DinoBot, the daemon or the bots plugin for their own child processes. Do 
 | `HERDR_SESSION` | herdr wiring. |
 | `HERDR_SOCKET_PATH` | herdr wiring. |
 | `OPTCHAT_BOT_PROMPT` | optchat session wiring. |
+| `OPTCHAT_CLAUDE_CODE` | Set by the bots plugin for pi chats: the socket where Claude summaries run on Claude Code. |
 | `OPTCHAT_ENGINE_FILE` | optchat session wiring. |
+| `OPTCHAT_HOST_SETTINGS` | Set by the bots plugin for pi chats, and for imports: the bots settings file, whose compaction model a bot without its own follows. |
 | `OPTCHAT_MCP_TOKEN` | optchat session wiring. |
 | `OPTCHAT_MCP_URL` | optchat session wiring. |
 | `OPTCHAT_ROOM` | optchat session wiring. |
@@ -414,7 +416,7 @@ Set by DinoBot, the daemon or the bots plugin for their own child processes. Do 
 | `PASEO_DESKTOP_MANAGED` | Set by the supervisor or the desktop app. |
 | `PASEO_DESKTOP_SANDBOX_REASON` | Set by the supervisor or the desktop app. |
 | `PASEO_PACK_COMMAND` | The command the daemon runs to add a pack (`dinobot pack add <name>`); set in daemon.env. |
-| `PASEO_SECRETS_DIR` | Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Unset: PASEO_HOME. |
+| `PASEO_SECRETS_DIR` | Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Belongs to one PASEO_HOME: a daemon with another home refuses to start on it. Unset: PASEO_HOME. |
 | `PASEO_SERVER_ID` | Daemon id override (tests). |
 | `PASEO_SUDO_CLI` | Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting. |
 | `PASEO_SUDO_NODE` | Set by `paseo sudo` for its askpass helper (the request without any password, and the Node and CLI to run); not a setting. |

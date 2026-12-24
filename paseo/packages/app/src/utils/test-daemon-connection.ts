@@ -19,7 +19,7 @@ import {
 } from "@/desktop/daemon/desktop-daemon-transport";
 import type { DesktopDaemonTransportTarget } from "@/desktop/daemon/desktop-daemon";
 import { directEndpointProblem } from "./direct-endpoint-policy";
-import { APP_LINK_SCHEME, RELEASE_POLICY } from "@/constants/flavour";
+import { APP_LINK_SCHEME } from "@/constants/flavour";
 import { directTcpE2eeConfig } from "./direct-e2ee";
 
 export interface DaemonProbeClient {
@@ -245,7 +245,7 @@ export async function buildClientConfig(
     return {
       ...base,
       url: buildDaemonWebSocketUrl(connection.endpoint, { useTls: connection.useTls ?? false }),
-      ...directTcpE2eeConfig(connection, { required: RELEASE_POLICY.directE2eeRequired }),
+      ...directTcpE2eeConfig(connection),
     };
   }
 

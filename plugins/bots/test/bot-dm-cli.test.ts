@@ -898,3 +898,35 @@ test("worker report --status blocked: recorded on the message (default done), sh
   assert.equal((await w.as(FC, ["bitzer", "--status", "blocked", "--text", "x"])).exit, 2);
   assert.equal((await run(["bitzer", "--from", "worker:wp-esc", "--kind", "report", "--status", "stuck", "--text", "x"], w.deps())).exit, 2);
 });
+
+test("a worker's report survives a refused connection: kept as failed, then sent with the same id", async () => {
+  const w = world();
+  const workerDir = join(w.root, "state", "bot-dm", "workers", "tmp-w");
+  const refused: Deps = { ...w.deps(), connect: async () => { throw new Error("Password required"); } };
+  const argv = ["bitzer", "--from", "worker:tmp-w", "--kind", "report", "--status", "blocked", "--text", "BLOCKED: need a decision"];
+  assert.equal((await run(argv, refused)).exit, 1);
+  const outbox = (): DmRecord[] =>
+    readFileSync(join(workerDir, "outbox.jsonl"), "utf8").trim().split("\n").map((l) => {
+      const parsed = parseLedgerLine(l);
+      assert.ok(parsed.ok, l);
+      return parsed.record;
+    });
+  const kept = outbox();
+  assert.deepEqual(kept.map((r) => (r.type === "status" ? [r.status, r.detail] : [r.kind, r.body, r.report_status])), [
+    ["report", "BLOCKED: need a decision", "blocked"],
+    ["failed", "Password required"],
+  ]);
+  const id = kept[0]!.id;
+  assert.ok(w.errs.some((line) => line.includes(id)), "the worker is told the id");
+
+  assert.equal((await run([...argv, "--id", id], refused)).exit, 1);
+  assert.equal(outbox().filter((r) => r.type === "message").length, 1);
+
+  // What the daemon sends: no --status.
+  const again = await run(["bitzer", "--from", "worker:tmp-w", "--kind", "report", "--id", id, "--text", "BLOCKED: need a decision"], w.deps());
+  assert.equal(again.exit, 0, w.errs.join("\n"));
+  assert.equal(w.sent.length, 1);
+  const inbox = w.ledger("bitzer", "inbox");
+  assert.equal(inbox.length, 1);
+  assert.ok(inbox[0]!.type === "message" && inbox[0]!.report_status === "blocked");
+});

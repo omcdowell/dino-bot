@@ -166,11 +166,17 @@ const SummariesSchema = z.object({
   model: z.string().nullable(),
   /** How a Claude compactor runs on this engine, in a few words (CR1: never on pi); absent: older hosts, Claude Code. */
   claude: z.string().optional(),
+  /** What runs it when that fails, before the engine's own summary model (Antigravity's own Claude models); absent: nothing. */
+  claudeThen: z.string().optional(),
+  /** Nothing here can run a Claude compactor (Codex without Claude Code): it runs on the engine's summary model. */
+  noClaude: z.boolean().optional(),
 });
 export type SummariesInfo = z.infer<typeof SummariesSchema>;
 /** Optional: an older host sends none (the app then shows no runner choice). */
 const CompactorOutputSchema = CompactorSchema.extend({
   isDefault: z.boolean(),
+  /** `anthropic/claude-sonnet` (the newest Sonnet): the exact id it means now. Absent for any other model, and older hosts. */
+  resolvedModel: z.string().optional(),
   runner: z.enum(COMPACTOR_RUNNERS).optional(),
   effectiveRunner: z.enum(EFFECTIVE_RUNNERS).optional(),
   /** The bot runs on Claude Code (only those have a runner choice before AS1). */
@@ -179,6 +185,8 @@ const CompactorOutputSchema = CompactorSchema.extend({
   hostRunner: z.enum(["in-session", "pi"]).nullable().optional(),
   /** The profile names a compactor of the bot's own (not setup's host default): "auto" on an own engine runs it on pi. */
   compactorChosen: z.boolean().optional(),
+  /** The host has Claude Code, on which a Claude compactor runs whatever the bot's engine; absent: older hosts. */
+  claudeCode: z.boolean().optional(),
   /** The bot's engine and its runner choices (AS1); absent on pi bots (pi-optchat writes their summaries) and older hosts. */
   summaries: SummariesSchema.optional(),
 });

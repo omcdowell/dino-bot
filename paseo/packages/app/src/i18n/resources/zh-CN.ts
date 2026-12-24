@@ -2363,4 +2363,7 @@ export const zhCN: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet（最新），当前为 {{version}}",
+  },
 };

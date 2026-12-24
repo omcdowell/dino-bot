@@ -11,7 +11,9 @@ import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { setDefaultChatModel } from "./bots";
 import type { CcModel } from "./cc/models";
-import { CC_SETUP_PROVIDER, ccChatProvider, ccSetupModels, ccSuggested, isCcPick } from "./cc/setup-models";
+import { isClaudeCompactor } from "./cc/compactor-runner";
+import { latestSonnet } from "./cc/latest-sonnet";
+import { CC_SETUP_PROVIDER, ccChatProvider, ccCompactorPick, ccSetupModels, ccSuggested, isCcPick, isNewestPick, newestSonnetModel, type SetupModel } from "./cc/setup-models";
 import { hostProfileConfig } from "./manage";
 import { MODEL_ROLES, parseModelPick, settingsPath, type BotsSettings, type HostModels, type ModelPick } from "./settings";
 import { writeChatSetting } from "../shared/engines";
@@ -159,6 +161,20 @@ export class Onboarding {
    * sent the user back to a sign-in step that was already done (the v0.1.11 setup loop).
    */
   async models(refresh: boolean) {
+    const r = await this.listed(refresh);
+    // With a Claude sign-in, "the newest Sonnet" is offered for summaries. Claude Code's own `sonnet` there means the same.
+    const claude = r.models.some((m) => m.provider === "anthropic" || m.provider === CC_SETUP_PROVIDER);
+    if (!claude) return r;
+    const newest = await latestSonnet.candidates(undefined, this.env).then((ids) => ids[0]!, () => latestSonnet.shown(undefined, this.env));
+    const pi = r.models.find((m) => m.provider === "anthropic" && m.id === newest);
+    const summaries = (models: HostModels): HostModels => {
+      const pick = models.compaction && ccCompactorPick(models.compaction);
+      return isNewestPick(pick) ? { ...models, compaction: pick } : models;
+    };
+    return { ...r, models: [...r.models, newestSonnetModel(newest, pi?.levels)], suggested: summaries(r.suggested), current: summaries(r.current) };
+  }
+
+  private async listed(refresh: boolean): Promise<{ available: boolean; providers: string[]; subscription: string | null; models: SetupModel[]; suggested: HostModels; current: HostModels; error: string | null }> {
     const current = this.settings.models;
     const none = { bots: null, compaction: null, workers: null };
     const h = await this.host();
@@ -223,6 +239,7 @@ export class Onboarding {
         for (const role of MODEL_ROLES) {
           const pick = models[role];
           if (!pick) continue;
+          if (role !== "compaction" && isNewestPick(pick)) throw new Error("Sonnet (latest) is for memory summaries only: pick an exact model here.");
           const m = live.models.find((x) => x.provider === pick.provider && x.id === pick.model);
           if (!m) throw new Error(`${isCcPick(pick) ? "Claude Code" : "pi"} does not offer ${pick.provider}/${pick.model} with your sign-in.`);
           if (pick.thinking && !m.levels.includes(pick.thinking)) throw new Error(`${pick.model} has no "${pick.thinking}" effort (it has: ${m.levels.join(", ") || "none"}).`);
@@ -277,7 +294,10 @@ export class Onboarding {
       const cfg = await readJson(cfgPath);
       const host = hostProfileConfig(models);
       if (host && (!cfg || cfg.setup === true)) {
-        await atomicWrite(cfgPath, `${JSON.stringify({ ...(cfg ?? {}), ...host, setup: true }, null, 2)}\n`, 0o600);
+        // A profile that names no compactor follows the host's setting: it gets no copy. Nor does a new one under a Claude default (as manage.create).
+        const follows = cfg ? cfg.compactor === undefined : isClaudeCompactor(host.compactor);
+        const own = follows ? { subagent: host.subagent } : host;
+        await atomicWrite(cfgPath, `${JSON.stringify({ ...(cfg ?? {}), ...own, setup: true }, null, 2)}\n`, 0o600);
       }
       out.push(`bot ${id}`);
     }

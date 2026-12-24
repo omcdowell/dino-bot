@@ -19,6 +19,7 @@ import {
   type ProviderConnection,
   type ProviderError,
   type ProviderEvent,
+  type ProviderHistorySelector,
   type ProviderInput,
   type ProviderPersistence,
   type ProviderPrompt,
@@ -61,6 +62,12 @@ import type {
   StoredChatMessage,
   StoredMessageSearch,
 } from "./agent-sdk-types.js";
+import {
+  setBotHistoryClients,
+  type AgentHistoryPage,
+  type AgentHistorySelector,
+} from "./agent-history.js";
+import { projectAgentMessage } from "./agent-messages/index.js";
 import {
   resolveProviderLaunch,
   checkProviderLaunchAvailable,
@@ -117,7 +124,12 @@ function providerError(error: ProviderError): Error {
   });
 }
 
-type ProviderRequestReply = "request.completed" | "catalog" | "sessions" | "session.search";
+type ProviderRequestReply =
+  | "request.completed"
+  | "catalog"
+  | "sessions"
+  | "session.search"
+  | "session.history";
 
 function isProviderRequestReply(
   event: ProviderEvent,
@@ -126,7 +138,8 @@ function isProviderRequestReply(
     event.type === "request.completed" ||
     event.type === "catalog" ||
     event.type === "sessions" ||
-    event.type === "session.search"
+    event.type === "session.search" ||
+    event.type === "session.history"
   );
 }
 
@@ -296,6 +309,50 @@ class ProviderRuntime {
     if (event.type !== "session.search")
       throw new Error("Provider returned an invalid session search response");
     return event.messages;
+  }
+
+  /** Null when the provider does not page its stored sessions (no `session.history`). */
+  async readHistory(
+    persistence: ProviderPersistence,
+    select: ProviderHistorySelector,
+  ): Promise<AgentHistoryPage | null> {
+    const connection = await this.getConnection();
+    if (!connection.capabilities.includes("session.history")) return null;
+    const event = await this.complete({
+      type: "session.history",
+      requestId: randomUUID(),
+      persistence,
+      select,
+    });
+    if (event.type !== "session.history")
+      throw new Error("Provider returned an invalid session history response");
+    const { rows, older, newer } = event.page;
+    return {
+      older,
+      newer,
+      rows: rows.flatMap(({ item: raw, timestamp, position }) => {
+        const mapped = mapTimelineItem(raw, new Map());
+        const item = mapped ? projectAgentMessage(mapped) : null;
+        return item ? [{ item, timestamp, position }] : [];
+      }),
+    };
+  }
+
+  /** The revert token of a stored message that no open session has replayed. */
+  async readRevertToken(
+    persistence: ProviderPersistence,
+    id: string,
+  ): Promise<ProviderTimelineItem["revertToken"]> {
+    const connection = await this.getConnection();
+    if (!connection.capabilities.includes("session.history")) return undefined;
+    const select = { ids: [id] };
+    const event = await this.complete({
+      type: "session.history",
+      requestId: randomUUID(),
+      persistence,
+      select,
+    });
+    return event.type === "session.history" ? event.page.rows[0]?.item.revertToken : undefined;
   }
 
   async archive(persistence: ProviderPersistence): Promise<void> {
@@ -612,6 +669,8 @@ class ProviderRuntimeSession {
   config: ProviderConfigState = { models: [], modes: [], thinkingOptions: [], settings: [] };
   commands: Array<{ name: string; description: string; argumentHint?: string }> = [];
   persistence: ProviderPersistence | null = null;
+  /** The replay began after the start of the stored history. */
+  older = false;
 
   constructor(
     private readonly runtime: ProviderRuntime,
@@ -691,6 +750,16 @@ class ProviderRuntimeSession {
     await this.runtime.complete(input);
   }
 
+  async readHistory(select: ProviderHistorySelector): Promise<AgentHistoryPage> {
+    const page = this.persistence ? await this.runtime.readHistory(this.persistence, select) : null;
+    if (!page) throw new Error("Provider does not keep this session's history");
+    return page;
+  }
+
+  async revertToken(id: string): Promise<ProviderTimelineItem["revertToken"]> {
+    return this.persistence ? await this.runtime.readRevertToken(this.persistence, id) : undefined;
+  }
+
   async interrupt(): Promise<void> {
     await this.runtime.complete({
       type: "session.interrupt",
@@ -747,6 +816,7 @@ class ProviderRuntimeSession {
       openRequest.requestId === event.requestId
     ) {
       this.openRequest = null;
+      this.older = event.older === true && this.capabilities.includes("session.history");
       this.runtime.releasePendingOpenDescendants(this);
       openRequest.deferred.resolve();
       return;
@@ -876,6 +946,7 @@ export class PluginAgentClientRegistry {
       );
       this.providers.set(id, { registration, client, definition, clients });
     }
+    setBotHistoryClients([...this.providers.values()].map(({ client }) => client));
   }
 
   definitions(): Record<string, RegisteredProviderDefinition> {
@@ -950,11 +1021,14 @@ class PluginAgentClient implements AgentClient {
     launchContext?: AgentLaunchContext,
     options?: AgentCreateSessionOptions,
   ): Promise<AgentSession> {
+    const persist = options?.persistSession !== false;
     return await this.openSession({
       config,
       launchContext,
-      history: "skip",
-      persist: options?.persistSession !== false,
+      // A new session may have a past: a bot's memory outlives its chats. The provider replays
+      // what it has, usually nothing. A throwaway session shows none.
+      history: persist ? "replay" : "skip",
+      persist,
     });
   }
 
@@ -1064,6 +1138,13 @@ class PluginAgentClient implements AgentClient {
     return messages?.map(({ role, text }) => ({ role, text })) ?? null;
   }
 
+  async readHistoryPage(
+    handle: AgentPersistenceHandle,
+    select: AgentHistorySelector,
+  ): Promise<AgentHistoryPage | null> {
+    return await this.runtime.readHistory(decodePersistence(handle), select);
+  }
+
   async archiveNativeSession(handle: AgentPersistenceHandle): Promise<void> {
     await this.runtime.archive(decodePersistence(handle));
   }
@@ -1142,6 +1223,9 @@ class PluginAgentClient implements AgentClient {
   }
 }
 
+/** What a chat rewound past everything it had replayed shows again, as an opening does. */
+const REWOUND_PAGE_ROWS = 200;
+
 class PluginAgentSession implements AgentSession {
   readonly initialTimeline: ImportedProviderSession["timeline"];
   private readonly listeners = new Set<(event: AgentStreamEvent) => void>();
@@ -1158,6 +1242,7 @@ class PluginAgentSession implements AgentSession {
   private unsubscribe: (() => void) | null = null;
   private currentTurnId: string | null = null;
   private closed = false;
+  private older: boolean;
   private readonly usageSessionKey = randomUUID();
 
   constructor(
@@ -1168,6 +1253,7 @@ class PluginAgentSession implements AgentSession {
     private readonly usageEnv: Record<string, string> = {},
   ) {
     this.subagentIdsBySession.set(bridge.id, null);
+    this.older = bridge.older;
     for (const event of bridge.history) this.accept(event, false);
     // Opening notices arrive before the manager subscribes to the session.
     // Commit them on registration and replay the same timestamps from history.
@@ -1263,6 +1349,14 @@ class PluginAgentSession implements AgentSession {
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
     for (const event of this.history) yield event;
+  }
+
+  hasOlderHistory(): boolean {
+    return this.older;
+  }
+
+  async readHistoryPage(select: AgentHistorySelector): Promise<AgentHistoryPage> {
+    return await this.bridge.readHistory(select);
   }
 
   /** Usage sources match plugin sessions on the provider id, current model and launch env, as built-in ones. */
@@ -1502,6 +1596,7 @@ class PluginAgentSession implements AgentSession {
             item,
             turnId: this.currentTurnId ?? undefined,
             timestamp: event.timestamp,
+            ...(event.position ? { position: event.position } : {}),
           },
         ]
       : [];
@@ -1635,7 +1730,8 @@ class PluginAgentSession implements AgentSession {
   }
 
   private async revert(messageId: string, scope: "conversation" | "files" | "both") {
-    const token = this.revertTokens.get(messageId);
+    // A message from an older page was never replayed here: its token is in the log.
+    const token = this.revertTokens.get(messageId) ?? (await this.bridge.revertToken(messageId));
     if (token === undefined) throw new Error(`No provider revert token for message ${messageId}`);
     await this.bridge.revert({
       type: "session.revert",
@@ -1653,9 +1749,16 @@ class PluginAgentSession implements AgentSession {
         event.item.type === "user_message" &&
         event.item.messageId === messageId,
     );
-    if (at < 0) return;
+    if (at < 0 && !this.older) return;
     const kept = this.history.filter((event, k) => k < at || event.type !== "timeline");
     this.history.splice(0, this.history.length, ...kept);
+    // Everything replayed went, and there is more below it: the chat now ends in an older page.
+    if (this.older && !kept.some((event) => event.type === "timeline")) {
+      const page = await this.bridge.readHistory({ before: null, limit: REWOUND_PAGE_ROWS });
+      this.older = page.older;
+      for (const { item, timestamp, position } of page.rows)
+        this.history.push({ type: "timeline", provider: this.provider, item, timestamp, position });
+    }
   }
 
   private publish(event: AgentStreamEvent): void {

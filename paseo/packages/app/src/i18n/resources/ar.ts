@@ -2393,4 +2393,7 @@ export const ar: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (الأحدث)، حاليًا {{version}}",
+  },
 };

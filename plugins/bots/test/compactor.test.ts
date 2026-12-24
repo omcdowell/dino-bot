@@ -7,7 +7,7 @@ import { BotFiles, CHATGPT_COMPACTOR, CLAUDE_COMPACTOR, DEFAULT_COMPACTOR, Manag
 import { compactorModelId, compactorFromModelId, compactorLabel, runnerNote, runnerPreview } from "../shared/compactor";
 
 /** A bot not on Claude Code with the default (Claude) compactor: automatic, which is in-session. */
-const PI_BOT = { runner: "auto", effectiveRunner: "in-session", ccBot: false, hostRunner: null } as const;
+const PI_BOT = { runner: "auto", effectiveRunner: "in-session", ccBot: false, hostRunner: null, claudeCode: true, compactorChosen: false } as const;
 
 /** A Claude Code bot's runner choices (AS1 `summaries`). */
 const CC_SUMMARIES = { engine: "claude-code", label: "Claude Code", how: "the bot's Claude Code session", choices: ["auto", "in-session", "pi"] as Array<"auto" | "in-session" | "pi">, model: null };
@@ -22,15 +22,15 @@ function host() {
     mkdirSync(join(optchatHome, "profiles", bot), { recursive: true });
   }
   const pi = join(base, "pi"); // no auth.json: nothing signed in, whatever this computer has
-  return { base, root, optchatHome, pi, files: new BotFiles({ root, optchatHome, piAgentDir: pi }), profile: (b: string) => join(optchatHome, "profiles", b), done: () => rmSync(base, { recursive: true, force: true }) };
+  return { base, root, optchatHome, pi, files: new BotFiles({ root, optchatHome, piAgentDir: pi, claudeCode: () => true }), profile: (b: string) => join(optchatHome, "profiles", b), done: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 test("compactor: reads config.json, defaults without one", async () => {
   const h = host();
   try {
-    assert.deepEqual(await h.files.compactor("alpha"), { ...DEFAULT_COMPACTOR, isDefault: true, ...PI_BOT });
+    assert.deepEqual(await h.files.compactor("alpha"), { ...DEFAULT_COMPACTOR, resolvedModel: "claude-sonnet-5-6", isDefault: true, ...PI_BOT });
     writeFileSync(join(h.profile("beta"), "config.json"), JSON.stringify({ compactor: { provider: "openai-codex", model: "gpt-5.6-luna", thinking: "low" } }));
-    assert.deepEqual(await h.files.compactor("beta"), { provider: "openai-codex", model: "gpt-5.6-luna", thinking: "low", isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null });
+    assert.deepEqual(await h.files.compactor("beta"), { provider: "openai-codex", model: "gpt-5.6-luna", thinking: "low", isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null, claudeCode: true, compactorChosen: true });
   } finally {
     h.done();
   }
@@ -43,7 +43,7 @@ test("setCompactor keeps every other key and their order, keeps a .bak and the m
     const before = { compactor: { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" }, subagent: { provider: "anthropic", model: "claude-opus-5-5", thinking: "high" }, subagentLevels: 1, previousExchangeKB: 16 };
     writeFileSync(path, `${JSON.stringify(before, null, 2)}\n`, { mode: 0o600 });
     const glm = { provider: "openrouter", model: "z-ai/glm-5.3", thinking: "high" as const };
-    assert.deepEqual(await h.files.setCompactor("beta", glm), { ...glm, isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null });
+    assert.deepEqual(await h.files.setCompactor("beta", glm), { ...glm, isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null, claudeCode: true, compactorChosen: true });
     const after = JSON.parse(readFileSync(path, "utf8"));
     assert.deepEqual(Object.keys(after), Object.keys(before));
     assert.deepEqual(after, { ...before, compactor: glm });
@@ -81,14 +81,14 @@ test("compactor runner (FF1): per bot in config.json, automatic by default; ccBo
     writeFileSync(path, `${JSON.stringify({ compactor: sonnet, subagent: sonnet }, null, 2)}\n`);
     mkdirSync(join(h.root, ".cc", "beta"), { recursive: true });
     writeFileSync(join(h.root, ".cc", "beta", "engine.json"), "{}");
-    assert.deepEqual(await h.files.compactor("beta"), { ...sonnet, isDefault: false, runner: "auto", effectiveRunner: "in-session", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
+    assert.deepEqual(await h.files.compactor("beta"), { ...sonnet, isDefault: false, runner: "auto", effectiveRunner: "in-session", ccBot: true, hostRunner: null, claudeCode: true, compactorChosen: true, summaries: CC_SUMMARIES });
     // The host default applies to automatic bots, but not to a Claude model (CR1: pi is not used for them).
     writeFileSync(join(h.root, ".settings.json"), JSON.stringify({ compactorRunner: "pi" }));
     assert.equal((await h.files.compactor("beta")).effectiveRunner, "in-session");
     assert.equal((await h.files.compactor("beta")).hostRunner, "pi");
     writeFileSync(join(h.root, ".settings.json"), "{}");
     // Set: pi is written next to compactor; auto removes it; leaving it out keeps it.
-    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "in-session", ccBot: true, hostRunner: null, summaries: CC_SUMMARIES });
+    assert.deepEqual(await h.files.setCompactor("beta", sonnet, "pi"), { ...sonnet, isDefault: false, runner: "pi", effectiveRunner: "in-session", ccBot: true, hostRunner: null, claudeCode: true, compactorChosen: true, summaries: CC_SUMMARIES });
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
     await h.files.setCompactor("beta", sonnet);
     assert.equal(JSON.parse(readFileSync(path, "utf8")).compactorRunner, "pi");
@@ -114,8 +114,8 @@ test("compactor <-> Paseo model id", () => {
   assert.equal(compactorLabel({ provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" }), "anthropic/claude-sonnet-5-5 · medium");
 });
 
-test("sign-in compactor (owner, 15 Nov): Claude Sonnet 5.6 medium, ChatGPT GPT-6.1 Sol low, else none", () => {
-  assert.deepEqual(CLAUDE_COMPACTOR, { provider: "anthropic", model: "claude-sonnet-5-6", thinking: "medium" });
+test("sign-in compactor (owner, 15 Nov): the newest Claude Sonnet medium, ChatGPT GPT-6.1 Sol low, else none", () => {
+  assert.deepEqual(CLAUDE_COMPACTOR, { provider: "anthropic", model: "claude-sonnet", thinking: "medium" });
   assert.deepEqual(CHATGPT_COMPACTOR, { provider: "openai-codex", model: "gpt-6.1-sol", thinking: "low" });
   assert.deepEqual(signInCompactor({ chatProvider: "optchat-cc/opus", piSignIns: [] }), CLAUDE_COMPACTOR);
   assert.deepEqual(signInCompactor({ chatProvider: "optchat-cc", piSignIns: ["openai-codex"] }), CLAUDE_COMPACTOR);
@@ -140,7 +140,7 @@ test("create before setup chose models: config.json from the sign-in (or none); 
     assert.deepEqual(gpt.compactor, CHATGPT_COMPACTOR);
     assert.equal(gpt.setup, true, "a later Choose models moves it");
     assert.deepEqual(await h.files.compactor("nobody"), { ...CHATGPT_COMPACTOR, isDefault: true, ...PI_BOT, effectiveRunner: "pi" }, "a non-Claude compactor runs on pi (FF1)");
-    // A Claude Code bot: Sonnet 5.6 medium, and it has its AGENTS.md like any bot.
+    // A Claude Code bot: the newest Sonnet, medium, and it has its AGENTS.md like any bot.
     await h.files.create({ name: "Cody", agentsMd: "", chat: { provider: "optchat-cc/opus" } });
     assert.deepEqual(JSON.parse(readFileSync(join(h.profile("cody"), "config.json"), "utf8")).compactor, CLAUDE_COMPACTOR);
     assert.match(readFileSync(join(h.profile("cody"), "AGENTS.md"), "utf8"), /^# Cody\n/);

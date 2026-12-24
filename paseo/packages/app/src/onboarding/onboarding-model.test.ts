@@ -7,6 +7,7 @@ import {
   clampEffort,
   filterModels,
   initialPicks,
+  modelsForRole,
   nextStep,
   pickModel,
   previousStep,
@@ -103,7 +104,9 @@ describe("sign-in badges", () => {
 
 describe("models screen copy and Settings route (SR1 fixes 1, 3, 14)", () => {
   it("lead: who the suggestions are for, or no models yet (no 'Suggested for .')", () => {
-    expect(modelsLead(["ChatGPT (Codex)"], 12)).toBe("Suggested for ChatGPT (Codex). Change any of them.");
+    expect(modelsLead(["ChatGPT (Codex)"], 12)).toBe(
+      "Suggested for ChatGPT (Codex). Change any of them.",
+    );
     expect(modelsLead([], 0)).toMatch(/^No models yet/);
     expect(modelsLead(["X"], 0)).toMatch(/^No models yet/);
   });
@@ -112,5 +115,25 @@ describe("models screen copy and Settings route (SR1 fixes 1, 3, 14)", () => {
   });
   it("workers are called Workers, not Herdr subagents", () => {
     expect(ROLE_COPY.workers.title).toBe("Workers");
+  });
+});
+
+describe("Sonnet (latest)", () => {
+  const model = (provider: string, id: string, latest?: string): PiModel => ({
+    provider,
+    id,
+    name: id,
+    levels: [],
+    ...(latest === undefined ? {} : { latest }),
+  });
+  const alias = model("claude-code", "sonnet");
+  const other = model("claude-code", "opus");
+  const latest = model("anthropic", "claude-sonnet", "5.6");
+  it("is offered for summaries only, first, instead of Claude Code's own sonnet", () => {
+    const models = [alias, other, latest];
+    expect(modelsForRole(models, "compaction")).toEqual([latest, other]);
+    expect(modelsForRole(models, "bots")).toEqual([alias, other]);
+    expect(modelsForRole(models, "workers")).toEqual([alias, other]);
+    expect(modelsForRole([alias, other], "compaction")).toEqual([alias, other]);
   });
 });

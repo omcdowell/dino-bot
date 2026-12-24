@@ -2449,4 +2449,7 @@ export const es: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (la más reciente), ahora {{version}}",
+  },
 };

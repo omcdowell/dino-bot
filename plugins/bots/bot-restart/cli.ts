@@ -4,7 +4,7 @@
  * prints one JSON line and logs it. Run it from a herdr worker or a terminal.
  */
 import { spawnSync } from "node:child_process";
-import { appendFileSync, closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -22,6 +22,8 @@ once, checks DinoBot is back, prints one JSON line and appends it to the log.
   bot-restart agents all|<bot>...    reload bots' agents: all OptChat bots, or named ones (name, id or short id);
                                      named: waits only for those bots, all: for every bot
   bot-restart wait-idle              only wait (as for daemon) until no bot is mid-turn; restarts nothing.
+                                     A daemon that is not running has no turns: done. One that stops during
+                                     the wait may be restarting: done only once it stays away for 5 checks
                                      \`dinobot update\` runs it before it restarts the daemon
 
 Mid-turn: a Paseo agent \`running\`, or a Claude Code TUI (herdr cc-*) \`working\` or \`blocked\` (a turn waiting on
@@ -30,13 +32,17 @@ are not: no turn of theirs can be cut off.
 
 Options:
   --dry-run          say what it would do and who is busy now; do nothing
-  --now              named agents only: no idle wait, to repair a bot stuck mid-turn (logged as forced)
+  --now              named agents only: no idle wait, to repair a bot stuck mid-turn (logged as forced);
+                     goes ahead also when the daemon does not say who is mid-turn
   --timeout <s|Nm>   give up (exit 5, nothing done) if bots stay busy this long (default 20m)
   --gap <s>          seconds between the two idle checks, and between polls (default 15)
   --service <unit>   systemd unit to restart (default: whichever of paseo.service, dinobot.service is active)
 
+A daemon that does not answer is asked again; 5 checks in a row without an answer, or one refused sign-in, end the
+wait (exit 1, nothing done).
+
 Log: $XDG_STATE_HOME/bot-restart/log.jsonl (default ~/.local/state/bot-restart/log.jsonl).
-Exit 0 done, 1 action or check failed, 2 usage, 3 refused (bot session), 4 another run holds the lock,
+Exit 0 done, 1 action or check failed (also: the daemon could not say who is mid-turn), 2 usage, 3 refused (bot session), 4 another run holds the lock,
 5 timed out waiting for idle (wait-idle: still busy).`;
 
 export type Exec = (cmd: string, args: string[]) => { code: number; stdout: string; stderr: string };
@@ -185,8 +191,9 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
   const plan = describe(action, deps);
   if (opt["dry-run"]) {
     const busy = busyNow(action, deps);
+    if (busy.asked !== "answered" && !opt.now && !(busy.asked === "down" && action.kind === "wait")) throw new Fail(1, notKnown(busy));
     const checks = opt.now ? "none (--now: no idle wait)" : `two idle checks ${gapS}s apart, give up after ${timeoutS}s`;
-    deps.out(JSON.stringify({ ok: true, dryRun: true, would: plan, ...(opt.now ? { forced: true } : {}), busyNow: busy.busy, ccState: busy.cc, checks }));
+    deps.out(JSON.stringify({ ok: true, dryRun: true, would: plan, ...(opt.now ? { forced: true } : {}), busyNow: busy.busy, ...asked(busy), ccState: busy.cc, checks }));
     return 0;
   }
 
@@ -195,15 +202,16 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
   const started = deps.now().getTime();
   try {
     const forced = opt.now === true;
-    const onWait = action.kind === "wait" ? (busy: string[]) => deps.err(`bot-restart: waiting until no bot is mid-turn; busy now: ${busy.join(", ")}`) : undefined;
-    const waited = forced ? { ok: true, ...busyNow(action, deps) } : await waitIdle(action, deps, timeoutS * 1000, gapS * 1000, onWait);
+    const say = action.kind === "wait" ? (line: string) => deps.err(`bot-restart: ${line}`) : () => {};
+    // --now repairs a stuck bot: it goes ahead whatever the check says, also when the daemon does not answer it.
+    const waited = forced ? { ok: true, ...busyNow(action, deps) } : await waitIdle(action, deps, timeoutS * 1000, gapS * 1000, say);
     if (!waited.ok) {
       const result = { ok: false, action: plan, error: `timed out after ${timeoutS}s; still busy: ${waited.busy.join(", ")}; nothing done` };
       finish(result, deps, started);
       return 5;
     }
     if (action.kind === "wait") {
-      finish({ ok: true, action: plan, ccState: waited.cc }, deps, started);
+      finish({ ok: true, action: plan, ...asked(waited), ccState: waited.cc }, deps, started);
       return 0;
     }
     const acted = act(action, deps);
@@ -213,13 +221,24 @@ async function runInner(argv: string[], deps: Deps): Promise<number> {
     }
     const check = await verify(action, acted.before, deps, acted.cc ?? []);
     const cc = acted.cc?.length ? { cc: ccNote(acted.cc) } : {};
-    finish({ ok: check.ok, action: plan, ...cc, ...(forced ? { forced: true, busyAtStart: waited.busy } : {}), ccState: waited.cc, verified: check.detail, ...(check.ok ? {} : { error: "not back after the action" }) }, deps, started);
+    finish({ ok: check.ok, action: plan, ...cc, ...(forced ? { forced: true, busyAtStart: waited.busy, ...asked(waited) } : {}), ccState: waited.cc, verified: check.detail, ...(check.ok ? {} : { error: "not back after the action" }) }, deps, started);
     return check.ok ? 0 : 1;
+  } catch (error) {
+    // The wait could not go on (waitIdle): on the JSON line and in the log like every other outcome.
+    if (!(error instanceof Fail)) throw error;
+    finish({ ok: false, action: plan, error: error.message }, deps, started);
+    return error.code;
   } finally {
     try {
       unlinkSync(lockFile);
     } catch {}
   }
+}
+
+/** On the JSON line when the daemon did not say who is mid-turn: the busy list alone would read as "nobody". */
+function asked(c: Check): Record<string, string> {
+  if (c.asked === "answered") return {};
+  return { daemon: c.asked === "down" ? "not running" : `not known who is mid-turn: ${c.why}` };
 }
 
 function finish(result: Record<string, unknown>, deps: Deps, started: number) {
@@ -258,9 +277,28 @@ function takeLock(file: string, deps: Deps) {
   throw new Fail(4, `cannot take the lock ${file}`);
 }
 
+/** A command that failed; `reason`: the `error.code` of the Paseo CLI's --json error, when it printed one. */
+class CommandError extends Error {
+  readonly reason: string | null;
+  constructor(message: string, reason: string | null) {
+    super(message);
+    this.reason = reason;
+  }
+}
+function errorCode(stderr: string): string | null {
+  const start = stderr.indexOf("{");
+  if (start < 0) return null;
+  try {
+    const code = (JSON.parse(stderr.slice(start)) as { error?: { code?: unknown } }).error?.code;
+    return typeof code === "string" ? code : null;
+  } catch {
+    return null;
+  }
+}
+
 function json(deps: Deps, cmd: string, args: string[]): unknown {
   const r = deps.exec(cmd, args);
-  if (r.code !== 0) throw new Error(`${cmd} ${args.join(" ")}: exit ${r.code} ${r.stderr.trim().slice(0, 200)}`);
+  if (r.code !== 0) throw new CommandError(`${cmd} ${args.join(" ")}: exit ${r.code} ${r.stderr.trim().slice(0, 200)}`, errorCode(r.stderr));
   return JSON.parse(r.stdout);
 }
 
@@ -333,15 +371,30 @@ function describe(a: Action, deps: Deps): string {
   );
 }
 
+/** Codes of the Paseo CLI for a refused sign-in: asking again gets the same answer. */
+const SIGN_IN_REFUSED = new Set(["AUTH_REQUIRED", "AUTH_FAILED"]);
+/** This many checks in a row without an answer end a wait: about a minute at the default --gap. */
+const MAX_UNANSWERED = 5;
+
+/**
+ * One check. `asked`: what `paseo ls` said. "answered": `busy` is complete. "down": no daemon runs (the CLI's
+ * DAEMON_NOT_RUNNING). "refused": the sign-in was refused. "unanswered": anything else (a timeout, a dropped connection,
+ * a daemon still starting). Only "answered" says who is mid-turn; for the others `why` has the reason, and `busy` holds
+ * the Claude Code terminals only.
+ */
+type Check = { busy: string[]; cc: string; asked: "answered" | "down" | "refused" | "unanswered"; why: string };
+
 /**
  * Who is mid-turn: bot agents (OptChat providers, Claude Code bots included) not idle, and cc-* TUIs in herdr not idle;
  * for a daemon restart (and wait-idle) also any other agent running. For named agents (`agents <bot>…`) only those bots
  * count. Mid-turn: BUSY_AGENT, BUSY_TUI.
  */
-function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
+function busyNow(action: Action, deps: Deps): Check {
   const named = action.kind === "agents" && !action.all ? action.agents : null;
   const ccNames = named ? new Set(named.map(ccHerdrName)) : null;
   const busy: string[] = [];
+  let asked: Check["asked"] = "answered";
+  let why = "";
   try {
     for (const a of agents(deps)) {
       if (named && !named.some((n) => n.id === a.id)) continue;
@@ -350,7 +403,9 @@ function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
       if (bot || named || action.kind === "daemon" || action.kind === "wait") busy.push(`${a.name ?? a.id}(${a.status})`);
     }
   } catch (error) {
-    busy.push(`paseo ls failed: ${error instanceof Error ? error.message.slice(0, 120) : String(error)}`);
+    const code = error instanceof CommandError ? (error.reason ?? "") : "";
+    asked = code === "DAEMON_NOT_RUNNING" ? "down" : SIGN_IN_REFUSED.has(code) ? "refused" : "unanswered";
+    why = error instanceof Error ? error.message : String(error);
   }
   let cc = "read";
   try {
@@ -362,25 +417,53 @@ function busyNow(action: Action, deps: Deps): { busy: string[]; cc: string } {
   } catch {
     cc = "unknown (herdr not readable; Claude Code bots counted by their Paseo status only)";
   }
-  return { busy, cc };
+  return { busy, cc, asked, why };
 }
 
-async function waitIdle(action: Action, deps: Deps, timeoutMs: number, gapMs: number, onWait?: (busy: string[]) => void): Promise<{ ok: boolean; busy: string[]; cc: string }> {
+const notKnown = (c: Check, checks = 1) =>
+  c.asked === "down"
+    ? `the DinoBot daemon that \`paseo\` asks is not running, so nothing was done: ${c.why}`
+    : `cannot tell whether a bot is mid-turn, so nothing was done${checks > 1 ? ` (${checks} checks in a row without an answer)` : ""}: ${c.why}`;
+
+/**
+ * Waits for two checks in a row, a gap apart, that say nobody is mid-turn.
+ * - Sign-in refused: fails at once.
+ * - No answer: neither idle nor busy. Asks again; MAX_UNANSWERED in a row fail. An answer starts the count again.
+ * - No daemon since the wait began: it has no turns, so wait-idle is done; every other action needs a daemon and fails.
+ * - No daemon, but there was one earlier in this wait (it answered, or did not answer in time): it is stopping or
+ *   restarting, and its bots may go on with their turns once it is back. Only MAX_UNANSWERED such checks in a row mean
+ *   it is stopped; then as above.
+ */
+async function waitIdle(action: Action, deps: Deps, timeoutMs: number, gapMs: number, say: (line: string) => void): Promise<Check & { ok: boolean }> {
   const deadline = deps.now().getTime() + timeoutMs;
-  let last = { busy: [] as string[], cc: "" };
+  let seen = false; // a daemon was there earlier in this wait
+  let idle = 0;
+  let down = 0;
+  let unanswered = 0;
   let said = "";
   for (;;) {
-    last = busyNow(action, deps);
-    if (onWait && last.busy.length && last.busy.join(", ") !== said) {
-      onWait(last.busy);
-      said = last.busy.join(", ");
+    const c = busyNow(action, deps);
+    if (c.asked === "refused") throw new Fail(1, notKnown(c));
+    if (c.asked !== "down") seen = true;
+    down = c.asked === "down" ? down + 1 : 0;
+    if (c.asked === "answered") unanswered = 0;
+    else if (c.asked === "unanswered") unanswered++;
+    if (unanswered >= MAX_UNANSWERED) throw new Fail(1, notKnown(c, unanswered));
+    const stopped = c.asked === "down" && (!seen || down >= MAX_UNANSWERED);
+    if (stopped && action.kind !== "wait") throw new Fail(1, notKnown(c));
+
+    const known = c.asked === "answered" || stopped;
+    idle = known && !c.busy.length ? idle + 1 : 0;
+    // A daemon that was watched stopping has had its checks a gap apart already.
+    if (idle >= 2 || (idle && stopped && seen)) return { ok: true, ...c };
+
+    const line = !known ? "no answer from the DinoBot daemon, so not known who is mid-turn; asking again" : c.busy.length ? `waiting until no bot is mid-turn; busy now: ${c.busy.join(", ")}` : said;
+    if (line !== said) say(line);
+    said = line;
+    if (!idle && deps.now().getTime() + gapMs > deadline) {
+      if (!known) throw new Fail(1, notKnown(c));
+      return { ok: false, ...c };
     }
-    if (!last.busy.length) {
-      await deps.sleep(gapMs);
-      last = busyNow(action, deps);
-      if (!last.busy.length) return { ok: true, ...last };
-    }
-    if (deps.now().getTime() + gapMs > deadline) return { ok: false, ...last };
     await deps.sleep(gapMs);
   }
 }
@@ -487,6 +570,15 @@ export function makeExec(env: NodeJS.ProcessEnv): Exec {
   };
 }
 
+/** `systemctl --user` from a shell without a login session (cron, an empty env): as lib/service.mjs systemdUserEnv. */
+export function withUserBus(env: NodeJS.ProcessEnv, uid = process.getuid?.() ?? 0, exists = existsSync): NodeJS.ProcessEnv {
+  const out = { ...env };
+  const dir = `/run/user/${uid}`;
+  if (!out.XDG_RUNTIME_DIR && exists(dir)) out.XDG_RUNTIME_DIR = dir;
+  if (!out.DBUS_SESSION_BUS_ADDRESS && exists(`${dir}/bus`)) out.DBUS_SESSION_BUS_ADDRESS = `unix:path=${dir}/bus`;
+  return out;
+}
+
 export function defaultDeps(): Deps {
   return {
     env: process.env,
@@ -497,7 +589,7 @@ export function defaultDeps(): Deps {
     sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
     out: (line) => process.stdout.write(`${line}\n`),
     err: (line) => process.stderr.write(`${line}\n`),
-    exec: makeExec(process.env),
+    exec: makeExec(process.platform === "linux" ? withUserBus(process.env) : process.env),
     botSession: () => (process.platform === "linux" ? linuxBotSession(process.env) : process.env.PASEO_AGENT_ID?.trim() ? "PASEO_AGENT_ID is set" : null),
     alive: (pid) => {
       try {

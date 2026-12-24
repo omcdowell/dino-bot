@@ -1,3 +1,4 @@
+import "../../scripts/drop-live-daemon-env.mjs";
 import { defineConfig, devices } from "@playwright/test";
 
 // E2E_METRO_PORT is set dynamically by global-setup.ts after finding a free port

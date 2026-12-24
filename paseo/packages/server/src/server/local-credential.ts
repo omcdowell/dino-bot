@@ -1,11 +1,11 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { chmod, rename, unlink, writeFile } from "node:fs/promises";
+import { randomBytes, timingSafeEqual } from "node:crypto";
+import { readFileSync, rmSync, watch, type FSWatcher } from "node:fs";
 import { dirname, join } from "node:path";
 import {
   normalizeLoopbackToLocalhost,
   parseConnectionUri,
 } from "@getpaseo/protocol/daemon-endpoints";
+import { writePrivateFileAtomicSync } from "./private-files.js";
 import { secretFilePath } from "./secret-files.js";
 
 const FILE_NAME = "local-credential";
@@ -14,35 +14,61 @@ function credentialPath(home: string): string {
   return secretFilePath(home, FILE_NAME);
 }
 
-export async function writeLocalCredential(home: string): Promise<string> {
+export interface LocalCredential {
+  readonly token: string;
+  /** Stops watching and removes the file, if it still holds this daemon's token. */
+  withdraw(): void;
+}
+
+/**
+ * Writes this daemon's token for local programs, and keeps it there: when the file is removed or
+ * replaced while the daemon runs, the same token is written back. The token is only ever written
+ * from memory, never read from the file, so changing the file lets nobody in.
+ */
+export function publishLocalCredential(
+  home: string,
+  onError: (error: unknown) => void = () => {},
+): LocalCredential {
   const token = randomBytes(32).toString("base64url");
+  // Resolved once: with the file gone, a symlink in PASEO_HOME no longer leads to its folder.
   const target = credentialPath(home);
-  const temporary = join(dirname(target), `${FILE_NAME}.${randomUUID()}.tmp`);
+  const write = () => writePrivateFileAtomicSync(target, `${token}\n`);
+  const isOurs = () => readToken(target) === token;
+  write();
+  let watcher: FSWatcher | null = null;
   try {
-    await writeFile(temporary, `${token}\n`, { mode: 0o600, flag: "wx" });
-    await chmod(temporary, 0o600);
-    await rename(temporary, target);
-    return token;
-  } finally {
-    await unlink(temporary).catch((error: NodeJS.ErrnoException) => {
-      if (error.code !== "ENOENT") throw error;
+    watcher = watch(dirname(target), { persistent: false }, (_event, name) => {
+      if ((name !== null && name !== FILE_NAME) || isOurs()) return;
+      try {
+        write();
+      } catch (error) {
+        onError(error);
+      }
     });
+    watcher.on("error", onError);
+  } catch (error) {
+    onError(error);
   }
+  return {
+    token,
+    withdraw() {
+      watcher?.close();
+      if (isOurs()) rmSync(target, { force: true });
+    },
+  };
 }
 
-export async function deleteLocalCredential(home: string): Promise<void> {
-  await unlink(credentialPath(home)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
-}
-
-export function readLocalCredential(home: string): string | null {
+function readToken(file: string): string | null {
   try {
-    const token = readFileSync(credentialPath(home), "utf8").trim();
+    const token = readFileSync(file, "utf8").trim();
     return /^[A-Za-z0-9_-]{43}$/.test(token) ? token : null;
   } catch {
     return null;
   }
+}
+
+export function readLocalCredential(home: string): string | null {
+  return readToken(credentialPath(home));
 }
 
 export function matchesLocalCredential(expected: string, candidate: string): boolean {

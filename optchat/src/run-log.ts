@@ -111,7 +111,9 @@ export function logMessage(
     }
     const failure = failureOf(message, date);
     if (failure) onFailure(failure);
-  } else if (message.role === 'toolResult') memory.append('echo', cap(`${message.toolName}: ${textContent(message.content)}`), date);
+  } else if (message.role === 'toolResult')
+    // The mark a reopened chat reads to show the call as failed (the bots plugin's replayItems).
+    memory.append('echo', cap(`${message.toolName}: ${message.isError ? '[error] ' : ''}${textContent(message.content)}`), date);
 }
 const clip = (text: string, limit: number) => {
   const line = flat(text).trim();

@@ -22,8 +22,20 @@ vi.mock("react-native", () => {
     Text: el("span"),
     Modal: () => null,
     FlatList: () => null,
-    Pressable: ({ children, onPress, testID }: { children?: React.ReactNode; onPress?: () => void; testID?: string }) =>
-      React.createElement("button", { type: "button", "data-testid": testID, onClick: onPress }, children),
+    Pressable: ({
+      children,
+      onPress,
+      testID,
+    }: {
+      children?: React.ReactNode;
+      onPress?: () => void;
+      testID?: string;
+    }) =>
+      React.createElement(
+        "button",
+        { type: "button", "data-testid": testID, onClick: onPress },
+        children,
+      ),
   };
 });
 vi.mock("react-native-unistyles", () => ({
@@ -32,6 +44,11 @@ vi.mock("react-native-unistyles", () => ({
 }));
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+}));
+vi.mock("react-i18next", () => ({
+  useTranslation: () => ({
+    t: (key: string, o: Record<string, string>) => `${key} ${o.version}`,
+  }),
 }));
 vi.mock("expo-router", () => ({
   useLocalSearchParams: () => h.params,
@@ -42,8 +59,22 @@ vi.mock("@/components/headers/back-header", () => ({
   BackHeader: ({ title }: { title: string }) => React.createElement("h1", null, title),
 }));
 vi.mock("@/components/ui/button", () => ({
-  Button: ({ children, onPress, disabled, testID }: { children?: React.ReactNode; onPress?: () => void; disabled?: boolean; testID?: string }) =>
-    React.createElement("button", { type: "button", "data-testid": testID, disabled, onClick: onPress }, children),
+  Button: ({
+    children,
+    onPress,
+    disabled,
+    testID,
+  }: {
+    children?: React.ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    testID?: string;
+  }) =>
+    React.createElement(
+      "button",
+      { type: "button", "data-testid": testID, disabled, onClick: onPress },
+      children,
+    ),
 }));
 vi.mock("@/components/ui/loading-spinner", () => ({ LoadingSpinner: () => null }));
 vi.mock("@/constants/layout", () => ({ setupColumnStyle: {} }));
@@ -130,12 +161,22 @@ describe("Choose models with no models (SR1 fix 1: no dead end)", () => {
 
   it("with models: the role cards and Continue, workers named Workers", async () => {
     h.params = { serverId: "s" };
-    const m = { provider: "openai-codex", id: "gpt-5.5", name: "GPT-5.5", levels: ["low", "medium"] };
+    const m = {
+      provider: "openai-codex",
+      id: "gpt-5.5",
+      name: "GPT-5.5",
+      levels: ["low", "medium"],
+    };
     const pick = { provider: "openai-codex", model: "gpt-5.5", thinking: "medium" };
     h.invoke.mockImplementation(async (_p: string, method: string) => {
       if (method === "signin.options") return { signedIn: ["ChatGPT (Codex)"] };
       if (method === "setup.models")
-        return { ...EMPTY, providers: ["openai-codex"], models: [m], suggested: { bots: pick, compaction: pick, workers: pick } };
+        return {
+          ...EMPTY,
+          providers: ["openai-codex"],
+          models: [m],
+          suggested: { bots: pick, compaction: pick, workers: pick },
+        };
       throw new Error(method);
     });
     await render();
@@ -149,12 +190,22 @@ describe("Choose models with no models (SR1 fix 1: no dead end)", () => {
 describe("Choose models after a Claude Code sign-in (v0.1.12: the setup loop)", () => {
   it("Claude Code's models listed: role cards, Continue, the lead names Claude Code", async () => {
     h.params = { serverId: "s" };
-    const m = { provider: "claude-code", id: "sonnet", name: "Sonnet", levels: ["low", "medium", "high", "xhigh", "max"] };
+    const m = {
+      provider: "claude-code",
+      id: "sonnet",
+      name: "Sonnet",
+      levels: ["low", "medium", "high", "xhigh", "max"],
+    };
     const pick = { provider: "claude-code", model: "sonnet", thinking: "medium" };
     h.invoke.mockImplementation(async (_p: string, method: string) => {
       if (method === "signin.options") return { signedIn: [] };
       if (method === "setup.models")
-        return { ...EMPTY, providers: ["claude-code"], models: [m], suggested: { bots: pick, compaction: pick, workers: pick } };
+        return {
+          ...EMPTY,
+          providers: ["claude-code"],
+          models: [m],
+          suggested: { bots: pick, compaction: pick, workers: pick },
+        };
       throw new Error(method);
     });
     await render();
@@ -167,7 +218,13 @@ describe("Choose models after a Claude Code sign-in (v0.1.12: the setup loop)", 
     h.params = { serverId: "s" };
     h.invoke.mockImplementation(async (_p: string, method: string) => {
       if (method === "signin.options") return { signedIn: [] };
-      if (method === "engines.status") return { available: true, pi: null, claudeCode: { installed: true, loggedIn: true, plan: "Max plan" }, error: null };
+      if (method === "engines.status")
+        return {
+          available: true,
+          pi: null,
+          claudeCode: { installed: true, loggedIn: true, plan: "Max plan" },
+          error: null,
+        };
       if (method === "setup.models") return EMPTY;
       throw new Error(method);
     });
@@ -195,3 +252,35 @@ describe("Choose models after a Claude Code sign-in (v0.1.12: the setup loop)", 
   });
 });
 
+describe("Sonnet (latest)", () => {
+  it("the summaries card names it in the app's language, with its version now", async () => {
+    const newest = { provider: "anthropic", model: "claude-sonnet", thinking: "medium" };
+    const model = {
+      provider: "anthropic",
+      id: "claude-sonnet",
+      name: "Sonnet (latest), now 5.7",
+      levels: ["medium"],
+      latest: "5.7",
+    };
+    const opus = { provider: "claude-code", id: "opus", name: "Opus", levels: ["medium"] };
+    const bots = { provider: "claude-code", model: "opus", thinking: "medium" };
+    const picks = { bots, compaction: newest, workers: bots };
+    h.params = { serverId: "s" };
+    h.invoke.mockImplementation(async (_p: string, method: string) =>
+      method === "setup.models"
+        ? {
+            ...EMPTY,
+            providers: ["claude-code"],
+            models: [opus, model],
+            suggested: picks,
+            current: picks,
+          }
+        : { signedIn: [] },
+    );
+    await render();
+    expect(byId("setup-models-compaction-model")!.textContent).toContain(
+      "setupModels.latestSonnet 5.7",
+    );
+    expect(byId("setup-models-bots-model")!.textContent).toContain("Opus");
+  });
+});

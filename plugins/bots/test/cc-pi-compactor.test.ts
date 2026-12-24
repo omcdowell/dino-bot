@@ -79,7 +79,7 @@ describe("compactor runner setting", () => {
     assert.equal(compactorPlan(d, null).runner, "in-session");
     assert.equal(compactorPlan(d, "pi").runner, "in-session", "CR1: the host default pi does not take a Claude model");
     // No config.json: pi-optchat's default (Sonnet medium), in-session.
-    assert.deepEqual(compactorPlan(profile("plan-none"), null), { runner: "in-session", why: "default", pi: SONNET, inSession: { model: "claude-sonnet-5-6", effort: "medium" } });
+    assert.deepEqual(compactorPlan(profile("plan-none"), null), { runner: "in-session", why: "default", pi: { ...SONNET, model: "claude-sonnet" }, inSession: { model: "claude-sonnet", effort: "medium" } });
   });
 });
 

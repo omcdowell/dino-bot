@@ -50,10 +50,10 @@ test("setup.apply: bots, compaction and workers models go to settings, default-f
     assert.deepEqual(piSettings.packages, ["npm:pi-web-access"]);
     // New chats and new bots follow the choice; nothing falls back to a fixed Anthropic model.
     assert.deepEqual(await chatConfig({ config: { get: async () => ({}) } } as never), { provider: "optchat/openai-codex/gpt-6-sol", thinkingOptionId: "medium" });
-    const files = new BotFiles({ root, optchatHome: optchat });
+    const files = new BotFiles({ root, optchatHome: optchat, claudeCode: () => true });
     const made = await files.create({ name: "Newbie" });
     assert.deepEqual(read(join(optchat, "profiles", made.botId, "config.json")).compactor, models.compaction);
-    assert.deepEqual(await files.compactor("juniper"), { ...models.compaction, isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null });
+    assert.deepEqual(await files.compactor("juniper"), { ...models.compaction, isDefault: false, runner: "auto", effectiveRunner: "pi", ccBot: false, hostRunner: null, claudeCode: true, compactorChosen: false });
     // A model without effort: no thinking anywhere (pi's own default applies).
     await ob.apply({ models: { ...models, workers: { provider: "local", model: "llama-3", thinking: null } } });
     assert.equal(read(join(pi, "settings.json")).defaultThinkingLevel, undefined);

@@ -21,6 +21,7 @@
  *   npm run build:client
  */
 
+import "./drop-live-daemon-env.mjs";
 import { spawn, execSync, type ChildProcess } from "node:child_process";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import net from "node:net";

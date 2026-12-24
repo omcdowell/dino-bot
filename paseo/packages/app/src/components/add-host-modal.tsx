@@ -20,6 +20,7 @@ import {
   DaemonConnectionTestError,
   getConnectionAuthFailureReason,
 } from "@/utils/test-daemon-connection";
+import { DIRECT_KEY_MISSING_MESSAGE } from "@/utils/direct-e2ee";
 import { AdaptiveModalSheet, AdaptiveTextInput, type SheetHeader } from "./adaptive-modal-sheet";
 import { Button } from "@/components/ui/button";
 import { PairingTargetTracker } from "./pair-link-credentials";
@@ -262,6 +263,9 @@ function buildConnectionFailureCopy(input: {
 
   if (getConnectionAuthFailureReason(error)) {
     detail = error instanceof Error ? error.message : raw;
+  } else if (raw === DIRECT_KEY_MISSING_MESSAGE) {
+    // Nothing was contacted, so advice about the host and port would mislead.
+    detail = raw;
   } else if (rawLower.includes("timed out")) {
     detail = labels.timedOut;
   } else if (

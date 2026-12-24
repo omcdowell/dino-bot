@@ -10582,16 +10582,18 @@ test("a shared agent load upgrades provider history hydration to broadcast", asy
     historyAllowed.resolve();
     await Promise.all([quietLoad, broadcastingLoad]);
 
-    expect(events).toContainEqual(
-      expect.objectContaining({
-        type: "agent_stream",
+    // Clients are told once to fetch the newest page; replayed rows are not sent live.
+    expect(events.filter((event) => event.type === "timeline_replacement")).toEqual([
+      {
+        type: "timeline_replacement",
         agentId: agent.id,
-        event: expect.objectContaining({
-          type: "timeline",
-          item: { type: "assistant_message", text: "Recovered history" },
-        }),
-      }),
-    );
+        epoch: manager.fetchTimeline(agent.id).epoch,
+      },
+    ]);
+    expect(events.filter((event) => event.type === "agent_stream")).toEqual([]);
+    expect(manager.getTimeline(agent.id)).toEqual([
+      { type: "assistant_message", text: "Recovered history" },
+    ]);
   } finally {
     historyAllowed.resolve();
     await manager.flush().catch(() => undefined);
@@ -12086,7 +12088,12 @@ test("commits startup notices once on create and after restored history", async 
   try {
     const created = await manager.createAgent({ provider: "codex", cwd: workdir }, undefined, {});
     ids.push(created.id);
-    expect((await manager.getTimelineRows(created.id)).map((row) => row.item)).toEqual([notice]);
+    // A new chat opens with the history its session has, notices after it.
+    expect((await manager.getTimelineRows(created.id)).map((row) => row.item)).toEqual([
+      history,
+      limitedToolOutput,
+      notice,
+    ]);
     const resumed = await manager.resumeAgentFromPersistence({
       provider: "codex",
       sessionId: "existing",

@@ -44,6 +44,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, sep } from "node:path";
 import { realDir } from "./data-root.mjs";
+import { parseLedgerLine } from "../shared/dm-schema.ts";
 import { tailLines } from "./tail.ts";
 import { herdrErrorReader, sessionErrorReader, type ErrorReader, type StallError } from "./worker-errors.ts";
 import { BG_CAP_DEFAULT_MIN, backgroundStallText, type BackgroundTask } from "./worker-bg-task.ts";
@@ -231,6 +232,28 @@ export async function lastReport(workersRoot: string, worker: string): Promise<{
     }
   }
   return last;
+}
+
+/** Reports of a worker that bot-dm could not deliver (last status `failed`), written since `since`. */
+export async function undeliveredReports(
+  workersRoot: string,
+  worker: string,
+  since: number,
+): Promise<Array<{ id: string; to: string; body: string; failedAt: number }>> {
+  if (!WORKER_RE.test(worker)) return [];
+  const open = new Map<string, { id: string; to: string; body: string; failedAt: number }>();
+  for (const line of await tailLines(join(workersRoot, worker, "outbox.jsonl"), OUTBOX_TAIL_BYTES)) {
+    const parsed = parseLedgerLine(line);
+    if (!parsed.ok) continue;
+    const r = parsed.record;
+    if (r.type === "message") {
+      if (r.kind === "report" && Date.parse(r.ts) >= since) open.set(r.id, { id: r.id, to: r.to, body: r.body, failedAt: 0 });
+      continue;
+    }
+    const report = open.get(r.id);
+    if (report) report.failedAt = r.status === "failed" ? Date.parse(r.ts) : 0;
+  }
+  return [...open.values()].filter((r) => r.failedAt > 0);
 }
 
 /** Time of the last delivered report in a worker's bot-dm outbox, or null. */

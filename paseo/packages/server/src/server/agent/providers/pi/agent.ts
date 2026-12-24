@@ -21,6 +21,7 @@ import {
   type AgentProviderNotice,
   type AgentPersistenceHandle,
   type StoredChatMessage,
+  type StoredMessageSearch,
   type AgentPromptInput,
   type AgentProvider,
   type AgentRunOptions,
@@ -73,6 +74,14 @@ import {
   type PiExtensionEventOutput,
 } from "./extensions/index.js";
 import { revertPiConversation } from "./rewind.js";
+import {
+  BotHistory,
+  botHistoryMethods,
+  botOfFolder,
+  hiddenRanges,
+  receiptOf,
+  type BotLog,
+} from "./bot-history.js";
 import { listPiImportableSessions, readPiImportSessionConfig } from "./session-descriptor.js";
 import type { PiRuntime, PiRuntimeSession, PiStartSessionInput } from "./runtime.js";
 import type {
@@ -192,6 +201,8 @@ export interface PiRpcAgentClientOptions {
   runtimeSettings?: ProviderRuntimeSettings;
   runtime?: PiRuntime;
   usagePollScheduler?: PiUsagePollScheduler;
+  /** For the provider that runs bots: a bot's chat replays the bot's log, not only its pi session. */
+  botLog?: BotLog;
 }
 
 interface PiPromptPayload {
@@ -249,6 +260,8 @@ interface PiRpcAgentSessionOptions {
   extensionTimeoutMs?: number;
   logger: Logger;
   usagePollScheduler?: PiUsagePollScheduler;
+  /** Set for a bot's chat: its history is the bot's log (bot-history.ts), not this pi session. */
+  botHistory?: BotHistory | null;
 }
 
 interface PiResumeConfig {
@@ -285,6 +298,8 @@ interface PiTempFile {
 
 interface PiCapturedEntry extends PiCapturedUserMessageEntry {
   parentId: string | null;
+  /** The id of the message in the bot's OptChat log (pi-optchat stamps it on the session's message). */
+  receipt?: string;
 }
 
 interface PendingExtensionResult {
@@ -676,6 +691,7 @@ function createPiPaseoExtensionFile({
 	  return {
 	      id: entry.id,
 	      parentId: entry.parentId ?? null,
+	      receipt: entry.message.receipt,
 	      text: readTextContent(entry.message.content),
 	    };
 	}
@@ -934,11 +950,13 @@ function parseCapturedEntries(value: unknown): PiCapturedEntry[] {
       return [];
     }
     const parentId = entry.parentId === null ? null : optionalString(entry.parentId)?.trim();
+    const receipt = optionalString(entry.receipt);
     return [
       {
         id,
         parentId: parentId || null,
         text,
+        ...(receipt ? { receipt } : {}),
       },
     ];
   });
@@ -1251,6 +1269,8 @@ export class PiRpcAgentSession implements AgentSession {
     this.provider = PI_PROVIDER;
     this.currentModeId = options.currentModeId ?? null;
     this.cleanup = options.cleanup;
+    this.botHistory = options.botHistory ?? null;
+    if (this.botHistory) Object.assign(this, botHistoryMethods(this.botHistory));
     this.extensionTimeoutMs = options.extensionTimeoutMs ?? DEFAULT_PI_EXTENSION_RESULT_TIMEOUT_MS;
     this.logger = options.logger;
     this.extensionHost = createPiExtensionHost(this.logger);
@@ -1281,6 +1301,7 @@ export class PiRpcAgentSession implements AgentSession {
   private readonly runtimeSession: PiRuntimeSession;
   private readonly config: AgentSessionConfig;
   private readonly cleanup?: () => void;
+  private readonly botHistory: BotHistory | null;
   private readonly extensionTimeoutMs: number;
 
   get id(): string | null {
@@ -1436,6 +1457,11 @@ export class PiRpcAgentSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    const logged = await this.botHistory?.replay(this.provider);
+    if (logged) {
+      yield* logged;
+      return;
+    }
     await this.requestEntryCapture("history");
     yield* streamPiHistory(
       this.provider,
@@ -1525,6 +1551,7 @@ export class PiRpcAgentSession implements AgentSession {
         ...(this.config.model ? { model: this.config.model } : {}),
         ...(this.config.thinkingOptionId ? { thinkingOptionId: this.config.thinkingOptionId } : {}),
         ...(this.currentModeId ? { modeId: this.currentModeId } : {}),
+        ...this.botHistory?.metadata(),
       },
     };
   }
@@ -1602,6 +1629,10 @@ export class PiRpcAgentSession implements AgentSession {
     }
     await this.refreshState().catch(() => undefined);
     await this.requestEntryCapture("rewind");
+    if (this.botHistory) {
+      await this.revertBotConversation(this.botHistory, input.messageId);
+      return;
+    }
     const targetEntry = this.treeUserEntriesById.get(input.messageId);
     if (!targetEntry) {
       throw new Error(`Pi rewind target ${input.messageId} was not found in captured tree entries`);
@@ -1613,6 +1644,33 @@ export class PiRpcAgentSession implements AgentSession {
       },
     });
     this.currentLeafOverrideId = targetEntry.parentId;
+    this.activeToolCalls.clear();
+  }
+
+  /**
+   * A bot's chat shows its log, so a rewind hides the log from that message on; pi's tree moves too when the message
+   * is in this session (not when it is older than the bot's move to pi: the model's context comes from the log).
+   */
+  private async revertBotConversation(history: BotHistory, messageId: string): Promise<void> {
+    const live = this.treeUserEntriesById.get(messageId);
+    const row = await history.findUserRow({ id: messageId, receipt: live?.receipt });
+    if (!row) throw new Error("That message is not in the bot's history, so it cannot be rewound.");
+    const receipt = receiptOf(row);
+    const entry =
+      live ??
+      (receipt
+        ? [...this.treeUserEntriesById.values()].find((e) => e.receipt === receipt)
+        : undefined);
+    if (entry) {
+      await revertPiConversation({
+        messageId: entry.id,
+        navigator: {
+          navigateTree: (treeEntryId) => this.runPiTreeExtensionCommand(treeEntryId),
+        },
+      });
+      this.currentLeafOverrideId = entry.parentId;
+    }
+    await history.hideFrom(row);
     this.activeToolCalls.clear();
   }
 
@@ -2544,6 +2602,7 @@ export class PiRpcAgentClient implements AgentClient {
   private readonly runtimeSettings?: ProviderRuntimeSettings;
   private readonly runtime?: PiRuntime;
   private readonly usagePollScheduler?: PiUsagePollScheduler;
+  private readonly botLog?: BotLog;
 
   constructor(options: PiRpcAgentClientOptions) {
     this.provider = PI_PROVIDER;
@@ -2552,6 +2611,17 @@ export class PiRpcAgentClient implements AgentClient {
     this.runtimeSettings = options.runtimeSettings;
     this.runtime = options.runtime;
     this.usagePollScheduler = options.usagePollScheduler;
+    this.botLog = options.botLog;
+  }
+
+  /** The history of the bot whose folder the chat is in, for the provider that runs bots; null for any other pi agent. */
+  private botHistoryFor(
+    chat: { cwd?: string; internal?: boolean },
+    metadata?: AgentMetadata,
+  ): BotHistory | null {
+    const bot = this.botLog && !chat.internal ? botOfFolder(chat.cwd) : null;
+    if (!bot || !this.botLog) return null;
+    return new BotHistory(bot, this.botLog, this.logger, hiddenRanges(metadata));
   }
 
   async createSession(
@@ -2587,8 +2657,10 @@ export class PiRpcAgentClient implements AgentClient {
       throw error;
     }
     try {
+      const botHistory = this.botHistoryFor(config);
       const session = new PiRpcAgentSession({
         runtimeSession,
+        botHistory,
         config,
         initialState: await runtimeSession.getState(),
         capabilities: capabilitiesForSession(mcp !== null),
@@ -2597,7 +2669,7 @@ export class PiRpcAgentClient implements AgentClient {
         logger: this.logger,
         usagePollScheduler: this.usagePollScheduler,
       });
-      return this.parkWhenIdle(session, config, launchContext);
+      return this.parkWhenIdle(session, config, launchContext, botHistory);
     } catch (error) {
       await runtimeSession.close().catch(() => undefined);
       mcpConfigFile?.cleanup();
@@ -2611,8 +2683,10 @@ export class PiRpcAgentClient implements AgentClient {
     overrides?: Partial<AgentSessionConfig>,
     launchContext?: AgentLaunchContext,
   ): Promise<AgentSession> {
-    const session = await this.resumePiSession(handle, overrides, launchContext);
-    return this.parkWhenIdle(session, overrides, launchContext);
+    const cwd = overrides?.cwd ?? parsePersistenceMetadata(handle.metadata).cwd;
+    const botHistory = this.botHistoryFor({ cwd }, handle.metadata);
+    const session = await this.resumePiSession(handle, overrides, launchContext, botHistory);
+    return this.parkWhenIdle(session, overrides, launchContext, botHistory);
   }
 
   /**
@@ -2623,6 +2697,7 @@ export class PiRpcAgentClient implements AgentClient {
     session: PiRpcAgentSession,
     config: Partial<AgentSessionConfig> | undefined,
     launchContext: AgentLaunchContext | undefined,
+    botHistory: BotHistory | null,
   ): AgentSession {
     // Internal sessions (no session file) are short-lived helpers: nothing to resume.
     const idleMs = config?.internal === true ? null : engineIdleMs();
@@ -2635,7 +2710,8 @@ export class PiRpcAgentClient implements AgentClient {
     };
     return new IdleParkedSession(session, {
       idleMs,
-      resume: (handle) => this.resumePiSession(handle, overrides, launchContext),
+      botHistory,
+      resume: (handle) => this.resumePiSession(handle, overrides, launchContext, botHistory),
       onPark: (handle) =>
         this.logger.info({ sessionFile: handle.nativeHandle }, "Pi idle: its process closed"),
       onWake: (handle) =>
@@ -2645,8 +2721,9 @@ export class PiRpcAgentClient implements AgentClient {
 
   private async resumePiSession(
     handle: AgentPersistenceHandle,
-    overrides?: Partial<AgentSessionConfig>,
-    launchContext?: AgentLaunchContext,
+    overrides: Partial<AgentSessionConfig> | undefined,
+    launchContext: AgentLaunchContext | undefined,
+    botHistory: BotHistory | null,
   ): Promise<PiRpcAgentSession> {
     const sessionFile = handle.nativeHandle;
     if (!sessionFile) {
@@ -2698,6 +2775,7 @@ export class PiRpcAgentClient implements AgentClient {
       const initialState = await this.applyResumeModel(runtimeSession, resumeConfig.model);
       return new PiRpcAgentSession({
         runtimeSession,
+        botHistory,
         config: {
           ...resumeConfig.config,
           model: modelToId(initialState.model) ?? resumeConfig.config.model,
@@ -2822,6 +2900,15 @@ export class PiRpcAgentClient implements AgentClient {
       resumeSession: this.resumeSession.bind(this),
       config: importConfig,
     });
+  }
+
+  /** A bot's chat is searched in its whole log; any other pi chat in its session file (readStoredMessages). */
+  async searchStoredMessages(
+    handle: AgentPersistenceHandle,
+    input: StoredMessageSearch,
+  ): Promise<StoredChatMessage[] | null> {
+    const { cwd } = parsePersistenceMetadata(handle.metadata);
+    return (await this.botHistoryFor({ cwd }, handle.metadata)?.search(input)) ?? null;
   }
 
   async readStoredMessages(handle: AgentPersistenceHandle): Promise<StoredChatMessage[] | null> {

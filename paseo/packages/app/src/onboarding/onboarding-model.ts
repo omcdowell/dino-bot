@@ -116,6 +116,8 @@ export interface PiModel {
   name: string;
   /** Effort levels pi says this model supports ([] = none: no effort picker). */
   levels: string[];
+  /** "The newest Sonnet", for summaries only: its version now ("5.6"). Absent for every other model. */
+  latest?: string;
 }
 export interface ModelPick {
   provider: string;
@@ -179,6 +181,15 @@ export function initialPicks(answer: ModelsAnswer): ModelPicks {
     out[role] = model && pick ? { ...pick, thinking: clampEffort(model, pick.thinking) } : null;
   }
   return out;
+}
+
+/** What a role may pick: "Sonnet (latest)" is for summaries, where it replaces Claude Code's own `sonnet`. */
+export function modelsForRole(models: readonly PiModel[], role: ModelRole | null): PiModel[] {
+  if (role !== "compaction") return models.filter((m) => m.latest === undefined);
+  const latest = models.filter((m) => m.latest !== undefined);
+  if (!latest.length) return [...models];
+  const alias = (m: PiModel) => m.provider === "claude-code" && m.id === "sonnet";
+  return [...latest, ...models.filter((m) => m.latest === undefined && !alias(m))];
 }
 
 /** Search in the model list: name, id or provider; models of the signed-in providers only. */

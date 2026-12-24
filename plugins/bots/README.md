@@ -115,7 +115,9 @@ nudge line ("not a message from the owner"), when a worker that has not reported
 prompt for 60 s (last 15 pane lines), idle past the grace period ("stopped without reporting; last
 message: …"), stalled (the error; 401: sign in again; 429: the reset time when known) or gone (the
 resume command). Each is claimed in `~/.local/state/bot-dm/worker-notices.jsonl` before sending and
-retried with the same DM id (at most 3 tries, 5 min apart). One is told again: a Claude Code worker
+retried with the same DM id (at most 3 tries, 5 min apart). A worker's report that bot-dm could not
+deliver, also when the daemon refused or could not be reached, stays in the worker's outbox as
+`failed`; the notifier sends it as that worker, every 5 min until it lands. One is told again: a Claude Code worker
 waiting on its own background job past the cap (the launch's minutes, else 30). The first DM comes at
 the cap, the next after the cap or 30 min, whichever is longer, the one after that after twice that
 gap; 3 DMs per job at most, and a new job starts anew (`server/worker-bg-task.ts` finds the job

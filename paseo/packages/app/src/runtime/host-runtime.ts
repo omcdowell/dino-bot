@@ -707,9 +707,7 @@ function createDefaultDeps(): HostRuntimeControllerDeps {
           url: buildDaemonWebSocketUrl(connection.endpoint, {
             useTls: connection.useTls ?? false,
           }),
-          ...directTcpE2eeConfig(connection, {
-            required: RELEASE_POLICY.directE2eeRequired,
-          }),
+          ...directTcpE2eeConfig(connection),
         });
       }
       return new DaemonClient({

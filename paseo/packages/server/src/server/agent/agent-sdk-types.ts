@@ -12,6 +12,7 @@ import type {
 } from "@getpaseo/protocol/agent-types";
 import type { AgentAttachment } from "@getpaseo/protocol/messages";
 import type { AssistantTextDigest } from "@getpaseo/protocol/assistant-text-digest";
+import type { AgentHistoryPosition, AgentHistorySource } from "./agent-history.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
 
 export type {
@@ -456,6 +457,8 @@ export type AgentStreamEvent =
       provider: AgentProvider;
       turnId?: string;
       timestamp?: string;
+      /** A replayed row's place in the provider's stored history (agent-history.ts): its seqs in the timeline. */
+      position?: AgentHistoryPosition;
     }
   | {
       type: "permission_requested";
@@ -683,7 +686,7 @@ export interface AgentUsageSession {
   sessionKey: string;
 }
 
-export interface AgentSession {
+export interface AgentSession extends AgentHistorySource {
   usageSession?(): AgentUsageSession | null;
   readonly provider: AgentProvider;
   readonly id: string | null;

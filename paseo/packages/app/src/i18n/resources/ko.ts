@@ -2408,4 +2408,7 @@ export const ko: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet(최신), 현재 {{version}}",
+  },
 };

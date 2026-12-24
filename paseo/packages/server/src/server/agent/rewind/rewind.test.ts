@@ -64,6 +64,8 @@ async function createRewindHarness(options: { historyGate?: RewindHistoryGate } 
     undefined,
     { workspaceId: undefined },
   );
+  // Making the chat reads its history once; the tests count what a rewind reads.
+  session.historyReadCount = 0;
   return { manager, session, agentId: agent.id };
 }
 
@@ -164,8 +166,8 @@ describe("AgentManager rewind", () => {
 
   test("blocks new prompts until the rehydrate epoch broadcasts", async () => {
     const historyGate = new RewindHistoryGate();
-    historyGate.hold();
     const { manager, agentId } = await createRewindHarness({ historyGate });
+    historyGate.hold();
 
     const rewind = manager.rewind(agentId, "message-1", "both");
 

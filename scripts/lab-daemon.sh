@@ -14,6 +14,8 @@
 # if set, else the nearest ancestor that is not a non-interactive shell: for an agent's tool call
 # (`bash -c ...`) that is the agent process, for a terminal pane it is the pane's shell.
 set -euo pipefail
+# The caller's shell may belong to the install's daemon: its secrets folder, password and address are not the lab's.
+unset PASEO_SECRETS_DIR PASEO_PASSWORD PASEO_LISTEN
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 CMD=${1:-}
@@ -63,7 +65,16 @@ case $CMD in
       c.daemon = { ...c.daemon, listen, relay: { ...c.daemon?.relay, enabled: false } };
       fs.writeFileSync(file, JSON.stringify(c, null, 2) + "\n");
     ' "$LAB/paseo/config.json" "127.0.0.1:$PORT"
-    PASEO_HOME=$LAB/paseo DINOBOT_HOME=$LAB/dinobot PASEO_OWNER_PID=$owner \
+    # An install's commands always reach that install, whatever PASEO_HOME says. So the lab's agents get
+    # their own, first on PATH, that reach the lab.
+    mkdir -p "$LAB/bin"
+    for c in bot-dm bot-room bot-worker; do
+      printf '#!/bin/sh\nexport PASEO_HOME="%s" PASEO_CLI_DIST="${PASEO_CLI_DIST:-%s}"\nunset PASEO_HOST\nexec node "%s" "$@"\n' \
+        "$LAB/paseo" "$ROOT/paseo/packages/cli/dist" "$ROOT/plugins/bots/bin/$c.mjs" >"$LAB/bin/$c"
+      chmod +x "$LAB/bin/$c"
+    done
+    PATH=$LAB/bin:$PATH PASEO_BOTS_BOT_DM=$LAB/bin/bot-dm \
+      PASEO_HOME=$LAB/paseo DINOBOT_HOME=$LAB/dinobot PASEO_OWNER_PID=$owner \
       paseo daemon start --home "$LAB/paseo" --timeout "${LAB_TIMEOUT:-120}"
     echo "tied to owner pid $owner ($(tr '\0' ' ' <"/proc/$owner/cmdline" 2>/dev/null | cut -c1-60 || echo '?')): it stops when that process ends"
     ;;

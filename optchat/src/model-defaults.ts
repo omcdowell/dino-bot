@@ -1,4 +1,5 @@
 import type { ModelChoice } from './compactor.ts';
+import { NEWEST_SONNET } from './newest-sonnet.ts';
 
 /**
  * Default models per sign-in. One table, meant to be edited: change a row here and every new bot (and every
@@ -10,7 +11,7 @@ import type { ModelChoice } from './compactor.ts';
  * - compaction: the ongoing memory compactor (one short call per message and per merge). Only the common sign-ins
  *   have one (the owner, 15 Nov: "default compactor model should be sonnet 5.5 medium if claude, sol 6.1 low if
  *   chatgpt. anything else is not common enough to need defaults we can just let the user choose"): Claude (login or
- *   API key) Sonnet medium, today 5.6, ChatGPT (Codex login) GPT-6.1 Sol low. Elsewhere none: setup asks the user to pick.
+ *   API key) the newest Sonnet, medium (newest-sonnet.ts), ChatGPT (Codex login) GPT-6.1 Sol low. Elsewhere none: setup asks the user to pick.
  * - importCompaction: the one-off compactor for the first import of old chats. It makes ~9 calls per imported
  *   message, so it is the cheapest model that still writes a usable 512-byte summary line.
  *
@@ -61,7 +62,7 @@ export const MODEL_DEFAULTS = {
     provider: 'anthropic',
     main: m('anthropic', 'claude-sonnet-5-6'),
     worker: m('anthropic', 'claude-sonnet-5-6'),
-    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
+    compaction: m('anthropic', NEWEST_SONNET, 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'plan',
@@ -73,7 +74,7 @@ export const MODEL_DEFAULTS = {
     provider: 'anthropic',
     main: m('anthropic', 'claude-opus-5-6'),
     worker: m('anthropic', 'claude-sonnet-5-6'),
-    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
+    compaction: m('anthropic', NEWEST_SONNET, 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'plan',
@@ -85,7 +86,7 @@ export const MODEL_DEFAULTS = {
     provider: 'anthropic',
     main: m('anthropic', 'claude-sonnet-5-6'),
     worker: m('anthropic', 'claude-sonnet-5-6'),
-    compaction: m('anthropic', 'claude-sonnet-5-6', 'medium'),
+    compaction: m('anthropic', NEWEST_SONNET, 'medium'),
     importCompaction: m('anthropic', ANTHROPIC_IMPORT_MODEL, 'off'),
     importPrice: HAIKU,
     billing: 'api',

@@ -152,7 +152,7 @@ function host(name: string, chat: Record<string, unknown> | null, config: Record
   const profile = join(optchatHome, "profiles", "kit");
   mkdirSync(profile, { recursive: true });
   if (config) writeFileSync(join(profile, "config.json"), `${JSON.stringify(config, null, 2)}\n`);
-  return { root, profile, files: new BotFiles({ root, optchatHome, piAgentDir: join(TMP, name, "pi") }) };
+  return { root, profile, files: new BotFiles({ root, optchatHome, piAgentDir: join(TMP, name, "pi"), claudeCode: () => true }) };
 }
 
 describe("bots.compactor / bots.set-compactor (server/manage.ts)", () => {
@@ -166,10 +166,10 @@ describe("bots.compactor / bots.set-compactor (server/manage.ts)", () => {
     assert.equal(got.effectiveRunner, "engine");
     assert.equal(got.compactorChosen, false);
     assert.equal(got.ccBot, false);
-    assert.deepEqual(got.summaries, { engine: "antigravity", label: "Antigravity", how: "agy -p, your Google plan", choices: ["auto", "engine", "pi"], model: "gemini-4-hydrogen · low", claude: "agy -p, your Google plan" });
+    assert.deepEqual(got.summaries, { engine: "antigravity", label: "Antigravity", how: "agy -p, your Google plan", choices: ["auto", "engine", "pi"], model: "gemini-4-hydrogen · low", claude: "Claude Code, your Claude sign-in", claudeThen: "agy -p, your Google plan" });
   });
 
-  it("an Antigravity bot whose profile names its own compactor: automatic runs it on agy's Claude (not pi), and says so to the app", async () => {
+  it("an Antigravity bot whose profile names its own compactor: automatic runs it on Claude (not pi), and says so to the app", async () => {
     const h = host("m1b", AGY_CHAT, { compactor: SONNET });
     const got = await h.files.compactor("kit");
     assert.equal(got.runner, "auto");

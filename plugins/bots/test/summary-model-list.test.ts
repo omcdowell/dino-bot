@@ -79,7 +79,9 @@ describe("an Antigravity summary before the model list has loaded", () => {
     const e = await host.engine("kit", profile, {
       env: { ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "" },
       acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
+      claudeInstalled: () => false,
       hostRunner: () => "pi",
+      hostCompactor: () => null,
       pi: async (req) => (pis.push(req.model), { text: "pi summary", model: req.model }),
       print: async (o) => (prints.push(o.model), { text: "agy summary", result: { status: "SUCCESS", response: "agy summary" } }),
       ...extra,
@@ -187,7 +189,8 @@ esac
     );
     chmodSync(bin, 0o755);
     const said = () => (existsSync(calls) ? readFileSync(calls, "utf8").trim().split("\n") : []);
-    const env = { AGY_BIN: bin, DINOBOT_USER: "Owner" };
+    // A computer without Claude Code, so that agy writes the Claude summaries.
+    const env = { AGY_BIN: bin, DINOBOT_USER: "Owner", PATH: "/usr/bin:/bin", HOME: root };
     const host = new AgyHost(join(root, "ah"));
     cleanup.push(() => host.close());
     // What a restart leaves: messages in the log with no summary yet.

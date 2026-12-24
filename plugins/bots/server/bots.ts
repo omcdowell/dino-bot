@@ -108,15 +108,6 @@ export function setClaudeCodeReady(check: () => Promise<boolean>): void {
   claudeCodeReady = check;
 }
 
-let ccChatCreated: (bot: Bot, agentId: string) => void = () => {};
-/**
- * Called once a Claude Code or Antigravity chat is made (index.server.ts: when the bot's OptChat profile already has a log, the chat
- * is reloaded so it shows that history; a new chat opens with history "skip", so it looked empty until a refresh).
- */
-export function setCcChatCreated(hook: (bot: Bot, agentId: string) => void): void {
-  ccChatCreated = hook;
-}
-
 /** Config for a new bot chat when no "bot" agent profile names a model. */
 export function defaultChatConfig(): ChatConfig {
   if (!defaultModel) return DEFAULT_CHAT_CONFIG;
@@ -415,11 +406,7 @@ export async function createChat(bot: Bot, paseo: BotsPaseo, carried?: ChatConfi
     title: bot.name,
     labels: { [BOT_LABEL]: bot.id, [SEND_BEHAVIOR_LABEL]: "queue", [KEEP_LIVE_LABEL]: "1" },
   });
-  // Both engines that keep OptChat memory in the plugin (Claude Code, Antigravity) open a new chat without history.
-  if (chatEngine(config) === "claude-code" || chatEngine(config) === "antigravity")
-    try {
-      ccChatCreated(bot, agent.id);
-    } catch {}
+  // Its history comes with it, on every engine: the daemon reads it as it makes the chat (agent-manager.ts historyAtStart).
   return agent.id;
 }
 

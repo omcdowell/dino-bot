@@ -174,12 +174,7 @@ import type { TerminalManager } from "../terminal/terminal-manager.js";
 import { createConfiguredTerminalManager } from "../terminal/terminal-manager-factory.js";
 import { applyTerminalAgentHookSetting } from "../terminal/agent-hooks/terminal-agent-hook-setting.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
-import {
-  DIRECT_E2EE_REQUIRED_MESSAGE,
-  directE2eePolicyFromEnv,
-  isSameMachineRequest,
-  trustLoopbackFromEnv,
-} from "./direct-e2ee.js";
+import { directE2eePolicyFromEnv, trustLoopbackFromEnv } from "./direct-e2ee.js";
 import { createRelayRuntime, type RelayRuntime } from "./relay-runtime.js";
 import { admitSecuredRelaySocket } from "./websocket/secure-relay-ingress.js";
 import type { PushNotificationSender } from "./push/index.js";
@@ -210,10 +205,12 @@ import { withTimeout } from "../utils/promise-timeout.js";
 import { isHostnameAllowed, type HostnamesConfig } from "./hostnames.js";
 import {
   createRequireBearerMiddleware,
+  createRequireEncryptedConnectionMiddleware,
   isAgentMcpRequestAuthorized,
   type DaemonAuthConfig,
 } from "./auth.js";
-import { deleteLocalCredential, writeLocalCredential } from "./local-credential.js";
+import { publishLocalCredential, type LocalCredential } from "./local-credential.js";
+import { claimSecretsDirectory } from "./secret-files.js";
 import { mountOtaUpdates } from "./ota/ota-routes.js";
 import { createWebUiMiddleware } from "./web-ui.js";
 import { WorkspaceAutoName } from "./workspace-auto-name.js";
@@ -583,6 +580,7 @@ export async function createPaseoDaemon(
 ): Promise<PaseoDaemon> {
   configureGitProcessPolicy(config.git ?? resolveGitProcessPolicy({ env: process.env }));
   const logger = rootLogger.child({ module: "bootstrap" });
+  claimSecretsDirectory(config.paseoHome);
   const obsoleteTimelineDirectory = path.join(config.paseoHome, "agent-timelines");
   await rm(obsoleteTimelineDirectory, { recursive: true, force: true }).catch((error) => {
     logger.warn(
@@ -779,8 +777,13 @@ export async function createPaseoDaemon(
 
   mountWebUi(app, config, logger);
 
-  let localCredential: string | null = null;
-  const daemonAuth = { ...config.auth, localCredential: () => localCredential };
+  let localCredential: LocalCredential | null = null;
+  const daemonAuth = { ...config.auth, localCredential: () => localCredential?.token ?? null };
+  app.use(
+    createRequireEncryptedConnectionMiddleware({
+      localProofs: () => [daemonAuth.localCredential(), agentMcpAuthToken],
+    }),
+  );
   app.use(
     createRequireBearerMiddleware(daemonAuth, (context) => {
       logger.warn(context, "Rejected HTTP request with invalid daemon password");
@@ -808,15 +811,6 @@ export async function createPaseoDaemon(
   });
 
   const handleFileDownload = async (req: express.Request, res: express.Response): Promise<void> => {
-    // PASEO_DIRECT_E2EE=required: file contents never cross the network in clear. Apps read
-    // files over the encrypted socket; a plain-HTTP download from another machine is refused.
-    if (
-      directE2eePolicyFromEnv() === "required" &&
-      !isSameMachineRequest(req, { trustLoopback: trustLoopbackFromEnv() })
-    ) {
-      res.status(426).json({ error: DIRECT_E2EE_REQUIRED_MESSAGE });
-      return;
-    }
     const token =
       typeof req.query.token === "string" && req.query.token.trim().length > 0
         ? req.query.token.trim()
@@ -1614,7 +1608,9 @@ export async function createPaseoDaemon(
   const start = async () => {
     let mainStarted = false;
     try {
-      localCredential = await writeLocalCredential(config.paseoHome);
+      localCredential = publishLocalCredential(config.paseoHome, (error) =>
+        logger.error({ err: error }, "Cannot keep the local credential file in place"),
+      );
       if (serviceProxyListenTarget) {
         const boundServiceProxyTarget = await serviceProxy.startStandalone({
           listenTarget: serviceProxyListenTarget,
@@ -1836,8 +1832,8 @@ export async function createPaseoDaemon(
       speechService.start();
       scriptHealthMonitor.start();
     } catch (error) {
+      localCredential?.withdraw();
       localCredential = null;
-      await deleteLocalCredential(config.paseoHome);
       unsubscribePluginProviders();
       await pluginRuntime.stopAllPlugins().catch(() => undefined);
       await serviceProxy.stopStandalone().catch(() => undefined);
@@ -1851,8 +1847,8 @@ export async function createPaseoDaemon(
   };
 
   const stop = async () => {
+    localCredential?.withdraw();
     localCredential = null;
-    await deleteLocalCredential(config.paseoHome);
     // Stop tracking plugin provider registrations before anything tears plugins
     // down, so plugin shutdown cannot withdraw a provider from under an agent
     // that is still open. Plugins themselves are stopped once every session

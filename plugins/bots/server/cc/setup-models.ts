@@ -10,15 +10,24 @@
  */
 import type { HostModels, ModelPick } from "../settings";
 import type { CcModel } from "./models";
+import { latestSonnetName, SONNET_COMPACTOR, sonnetNumber } from "../../shared/compactor";
 import { chatProvider, engineById } from "../../shared/engines";
 
 export const CC_SETUP_PROVIDER = "claude-code";
 /** Claude Code's --effort levels (the same list the chat's effort picker shows, server/cc/provider.ts). */
 export const CC_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-export type SetupModel = { provider: string; id: string; name: string; levels: string[] };
+export type SetupModel = { provider: string; id: string; name: string; levels: string[]; latest?: string };
 
 export const isCcPick = (pick: ModelPick | null | undefined): boolean => pick?.provider === CC_SETUP_PROVIDER;
+
+/** "The newest Sonnet", offered for summaries; `id`: the exact model it is now. */
+export function newestSonnetModel(id: string, levels: string[] = [...CC_EFFORTS]): SetupModel {
+  const { provider, model } = SONNET_COMPACTOR;
+  return { provider, id: model, name: latestSonnetName(id), levels, latest: sonnetNumber(id) ?? "" };
+}
+
+export const isNewestPick = (pick: ModelPick | null | undefined): boolean => pick?.provider === SONNET_COMPACTOR.provider && pick.model === SONNET_COMPACTOR.model;
 
 /** Claude Code's model list in setup.models' shape. */
 export function ccSetupModels(list: readonly CcModel[]): SetupModel[] {

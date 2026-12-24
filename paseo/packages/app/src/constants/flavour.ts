@@ -60,12 +60,6 @@ export interface ReleasePolicy {
   /** Pair over Tailscale addresses only: LAN, .local and localhost endpoints are dropped, and the
    * manual host:port entry is hidden (privacy review 27 Oct). */
   tailnetOnly: boolean;
-  /**
-   * Never send the password over a direct connection to another machine unless it runs the
-   * encrypted channel keyed to the daemon key from the QR (27 Oct: "why are we sending
-   * passwords in plaintext?"). Off: upstream behaviour (plaintext when no key is saved).
-   */
-  directE2eeRequired: boolean;
   /** Network page probes (internet reachability) and the GitHub changelog fetch run only when the
    * user asks (privacy review 27 Oct). */
   networkProbesOnDemand: boolean;
@@ -111,7 +105,6 @@ export const RELEASE_POLICIES: Record<AppFlavour, ReleasePolicy> = {
     debrand: false,
     relayPairing: true,
     tailnetOnly: false,
-    directE2eeRequired: false,
     networkProbesOnDemand: false,
     upstreamChangelog: true,
     desktopBuiltInDaemon: true,
@@ -132,7 +125,6 @@ export const RELEASE_POLICIES: Record<AppFlavour, ReleasePolicy> = {
     debrand: true,
     relayPairing: false,
     tailnetOnly: true,
-    directE2eeRequired: true,
     networkProbesOnDemand: true,
     upstreamChangelog: false,
     desktopBuiltInDaemon: false,

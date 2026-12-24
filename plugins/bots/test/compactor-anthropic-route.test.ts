@@ -3,8 +3,8 @@
  * longer used for Anthropic"). Each engine runs them the way Anthropic already runs for that bot:
  *
  * - Claude Code: in-session (its own Claude Code), even when the bot or the host names pi.
- * - Antigravity: `agy -p` on agy's own Claude model (`agy models` lists claude-sonnet-5-5-<level>); not listed: agy's
- *   summary model, with one notice.
+ * - Antigravity without Claude Code: `agy -p` on agy's own Claude model (`agy models` lists claude-sonnet-5-5-<level>);
+ *   not listed: agy's summary model, with one notice. With Claude Code: test/claude-summaries.test.ts.
  * - Codex (no Claude of its own): one Claude Code call on the Claude Agent SDK the Claude Code bots already run on
  *   (server/cc/claude-complete.ts), on their sign-in; when it cannot run: Codex's own summary model, with one notice.
  *
@@ -39,6 +39,7 @@ after(async () => {
   for (const c of cleanup.reverse()) await c().catch(() => {});
   rmSync(TMP, { recursive: true, force: true });
 });
+const promptOf = (r: ClaudeCompleteRequest) => (typeof r.prompt === "string" ? r.prompt : r.prompt.map((b) => b.text).join("\n\n"));
 const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 let seq = 0;
 
@@ -113,12 +114,12 @@ describe("bots.compactor (server/manage.ts): no pi for a Claude compactor", () =
     const profile = join(optchatHome, "profiles", "kit");
     mkdirSync(profile, { recursive: true });
     writeFileSync(join(profile, "config.json"), JSON.stringify(config));
-    return new BotFiles({ root, optchatHome, piAgentDir: join(TMP, name, "pi") });
+    return new BotFiles({ root, optchatHome, piAgentDir: join(TMP, name, "pi"), claudeCode: () => true });
   }
   it("Antigravity, Codex and Claude Code bots naming Sonnet: engine, engine, in-session; the engine says how it runs Claude", async () => {
     const agy = await host({ engine: "antigravity", model: "gemini-4-neon", provider: "optchat-agy/gemini-4-neon" }, { compactor: SONNET }).compactor("kit");
     assert.equal(agy.effectiveRunner, "engine");
-    assert.equal(agy.summaries?.claude, "agy -p, your Google plan");
+    assert.deepEqual([agy.summaries?.claude, agy.summaries?.claudeThen], ["Claude Code, your Claude sign-in", "agy -p, your Google plan"]);
     const codex = await host({ engine: "codex", model: "gpt-6.3-astra", provider: "optchat-codex/gpt-6.3-astra" }, { compactor: SONNET, compactorRunner: "pi" }).compactor("kit");
     assert.equal(codex.effectiveRunner, "engine");
     assert.equal(codex.summaries?.claude, "Claude Code, your Claude sign-in");
@@ -152,7 +153,7 @@ describe("Claude Code bot: Sonnet never touches pi", () => {
   });
 });
 
-describe("Antigravity bot: Sonnet on agy's own Claude model", () => {
+describe("Antigravity bot without Claude Code: Sonnet on agy's own Claude model", () => {
   async function engine(config: Record<string, unknown>, extra: AgyEngineOptions = {}) {
     const agent = await new FakeAgent().listen();
     cleanup.push(() => agent.close());
@@ -167,6 +168,7 @@ describe("Antigravity bot: Sonnet on agy's own Claude model", () => {
     const warnings: string[] = [];
     const e = await host.engine("kit", profile, {
       env: { ...process.env, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "" },
+      claudeInstalled: () => false,
       catalogue: () => parseAgyModels(AGY_LIST),
       acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
       hostRunner: () => "pi",
@@ -291,7 +293,7 @@ describe("Codex bot: Sonnet through the Claude Code SDK; Codex's own model when 
     const c = b.claudeCalls[0]!;
     assert.deepEqual([c.model, c.effort, c.botDir], ["claude-sonnet-5-5", "medium", join(b.root, "bot")]);
     assert.match(c.system, /Compaction/);
-    assert.match(c.prompt, /Compaction: compress/);
+    assert.match(promptOf(c), /Compaction: compress/);
     assert.deepEqual(b.codexCalls, []);
     assert.deepEqual(b.pis, []);
     const u = lines(join(b.profile, "compactor-usage.jsonl"));
@@ -424,6 +426,7 @@ describe("agy -p with a NUL byte in the summary's input", () => {
     cleanup.push(() => host.close());
     const e = await host.engine("kit", profile, {
       env: { ...process.env, AGY_BIN: bin, DINOBOT_USER: "Owner", DINOBOT_AGY_ASK_PERMISSIONS: "" },
+      claudeInstalled: () => false,
       catalogue: () => parseAgyModels(AGY_LIST),
       acp: (o) => acpSession({ ...o, ...agent.sessionOptions(), timeouts: TEST_TIMEOUTS }),
     });

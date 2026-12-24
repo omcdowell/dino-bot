@@ -2728,6 +2728,9 @@ export const en = {
       failed: "Could not send the answer: {{message}}",
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (latest), now {{version}}",
+  },
 } as const;
 
 type WidenStringLeaves<T> = {

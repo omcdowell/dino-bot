@@ -117,6 +117,10 @@ export async function startIsolatedHostDaemon(
           "--no-audit",
           "--no-fund",
           "--no-package-lock",
+          // The optional packages are the Claude binary (over 300 MB, a new download after every
+          // Claude release: 63 s of one test's setup) and the speech libraries. These daemons run
+          // the mock provider with speech off, so neither is ever loaded.
+          "--omit=optional",
           `@getpaseo/server@${options.publishedVersion}`,
         ],
         { cwd: publishedPackageRoot, stdio: "ignore" },

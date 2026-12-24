@@ -2438,4 +2438,7 @@ export const ru: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (последняя), сейчас {{version}}",
+  },
 };

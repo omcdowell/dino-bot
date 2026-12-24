@@ -23,6 +23,8 @@ export {
 } from './turn-context.ts';
 export { task } from './compaction-task.ts';
 export { viewBlocks } from './cache.ts';
+export { primeFirst } from './prime.ts';
+export { writeLine, type PromptBlock } from './write-line.ts';
 export { promptParts, sendWith, Turns } from './turn.ts';
 export { userText } from './run-log.ts';
 export { exportBrowser } from './browser.ts';
@@ -38,3 +40,15 @@ export {
   runBackground,
   startBackground,
 } from './import/auto.ts';
+export { hostClaudeCode } from './claude-code-host.ts';
+export { CLAUDE_CODE_ENV, type ClaudeCodeAnswer, type ClaudeCodeRequest } from './claude-code-wire.ts';
+export { compactorOfPick, HOST_SETTINGS_ENV, hostCompactorAt, type HostCompactor } from './host-compactor.ts';
+export {
+  BUILTIN_SONNET,
+  isModelRefusal,
+  NEWEST_SONNET,
+  newestFirst,
+  newestSonnets,
+  sonnetVersion,
+  type ListedModel,
+} from './newest-sonnet.ts';

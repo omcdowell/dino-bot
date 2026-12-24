@@ -280,6 +280,16 @@ describe("update: waits until no bot is mid-turn (bot-restart wait-idle), --now 
       assert.deepEqual(r.calls, []);
       assert.equal(builtOf(L), "old");
     }
+    // wait-idle found no daemon at our home, but the port answers: not known to be idle.
+    {
+      const d = mkdtempSync(join(TMP, "u-"));
+      const L = installed(d);
+      const { r, out } = runUpdate(L, { tarball: release(d, { version: "0.1.9", built: "new" }) }, { idle: { code: 0, result: { ok: true, daemon: "not running" } } });
+      assert.equal(r.idleUnknown, true, out);
+      assert.match(out, /port 1 answers, but no daemon runs in .*update --now` to restart anyway\. Nothing changed\./);
+      assert.deepEqual(r.calls, []);
+      assert.equal(builtOf(L), "old");
+    }
     // No bot-restart in the install at all: not a silent restart either.
     const d = mkdtempSync(join(TMP, "u-"));
     const tar = release(d, { version: "0.1.9", built: "new" });
@@ -356,13 +366,13 @@ describe("update: the Claude Code bots line follows the runtime", () => {
 
 describe("update keeps previous.tar.zst; rollback puts it back offline (R5)", () => {
   /** rollback() in a child, with the same stand-ins as runUpdate. */
-  function runRollback(L, opts = {}, { ready = [true] } = {}) {
+  function runRollback(L, opts = {}, { ready = [true], idle = { code: 0 } } = {}) {
     const code = `import { rollback } from ${JSON.stringify(join(HERE, "lib", "rollback.mjs"))};
       const answers = ${JSON.stringify(ready)}; const calls = [];
       const r = await rollback(${JSON.stringify(L)}, ${JSON.stringify(opts)}, {
         startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); return []; },
         waitForReady: async () => ({ ready: answers.length > 1 ? answers.shift() : answers[0] }),
-        daemonUp: async () => true, waitIdle: async () => ({ code: 0 }),
+        daemonUp: async () => true, waitIdle: async () => (${JSON.stringify(idle)}),
       });
       console.log("RESULT" + JSON.stringify({ ...r, calls }));`;
     const c = spawnSync(process.execPath, ["--input-type=module", "-e", code], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: L.home, DINOBOT_NO_PATH_LINK: "1" }, timeout: 120_000 });
@@ -382,6 +392,12 @@ describe("update keeps previous.tar.zst; rollback puts it back offline (R5)", ()
     assert.equal(meta.tarballSha256, "old");
     assert.equal(meta.archiveSha256, sha(join(L.root, "previous.tar.zst")));
     assert.match(up.out, /previous\.tar\.zst until the next update; `dinobot rollback` puts it back/);
+    // Not known who is mid-turn: says that, not that bots are busy, and changes nothing.
+    const unknown = runRollback(L, {}, { idle: { code: 1, result: { ok: false, error: "no answer" } } });
+    assert.equal(unknown.r.idleUnknown, true, unknown.out);
+    assert.match(unknown.out, /Could not check whether a bot is mid-turn \(no answer\).*rollback --now.*Nothing changed/);
+    assert.doesNotMatch(unknown.out, /still mid-turn/);
+    assert.equal(builtOf(L), "new");
     // Offline: the source tarball is gone.
     rmSync(tar);
     const back = runRollback(L);

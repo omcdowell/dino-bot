@@ -550,3 +550,40 @@ test("worker-notify: gone agy worker: resume with agy --conversation <id>; none 
   assert.match(withId.text, /herdr agent start tmp-agy --kind agy --pane <pane> --timeout 60000 -- --conversation 19643edd-7aff-4196-8121-def1ed298545 --model gemini-4-neon-high --dangerously-skip-permissions/);
   assert.match(without.text, /launch\.sh --engine agy .*cannot resume by id/);
 });
+
+test("worker-notify: a report the worker could not deliver is sent for it, 5 min after each failure, until it lands", async () => {
+  const f = fixture();
+  f.launch("tmp-w", T0 - 10 * 60_000);
+  f.report("tmp-w", T0 - 9 * 60_000); // an earlier report silences the idle and gone DMs
+  const outbox = join(f.root, "workers", "tmp-w", "outbox.jsonl");
+  const id = "01KD5M0000000000000000000A";
+  const status = (value: string, at: number) =>
+    appendJsonl(outbox, { v: 1, type: "status", id, ts: iso(at), status: value, detail: null });
+  appendJsonl(outbox, {
+    v: 1, type: "message", id, ts: iso(T0), from: "worker:tmp-w", to: "bitzer", kind: "report", thread: id, re: null, hop: 1,
+    subject: "Done.", body: "Done. See REPORT.md", attachments: [], expects_reply: false, from_agent_id: null, to_agent_id: null, origin: "bot-dm",
+  });
+  status("failed", T0);
+  const delivered: unknown[] = [];
+  let lands = false;
+  const n = f.notifier({
+    deliver: async (worker, dm) => {
+      delivered.push([worker, dm]);
+      if (lands) status("started", f.now);
+      return lands;
+    },
+  });
+  assert.equal((await n.check()).nextAt, T0 + RETRY_MS);
+  assert.equal(delivered.length, 0, "the worker may still retry itself");
+  f.now = T0 + RETRY_MS;
+  assert.equal((await n.check()).nextAt, T0 + 2 * RETRY_MS);
+  assert.deepEqual(delivered, [["tmp-w", { to: "bitzer", id, text: "Done. See REPORT.md" }]]);
+  await n.check();
+  assert.equal(delivered.length, 1);
+  lands = true;
+  f.now = T0 + 2 * RETRY_MS;
+  await n.check();
+  f.now = T0 + 4 * RETRY_MS;
+  await n.check();
+  assert.equal(delivered.length, 2, "delivered once");
+});

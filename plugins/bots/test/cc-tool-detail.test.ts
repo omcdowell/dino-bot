@@ -37,6 +37,16 @@ describe("cc tool detail", () => {
     );
   });
 
+  it("Pi's own tools (lowercase) get the cards they have live", () => {
+    assert.deepEqual(done("bash", { command: "date" }, "Sat"), { type: "shell", command: "date", output: "Sat", exitCode: null });
+    assert.deepEqual(done("read", { path: "/a", offset: 2, limit: 3 }, "x"), { type: "read", filePath: "/a", content: "x", offset: 2, limit: 3 });
+    assert.deepEqual(done("write", { path: "/a", content: "hi" }, "ok"), { type: "write", filePath: "/a", content: "hi" });
+    assert.deepEqual(done("edit", { path: "/a", edits: [{ oldText: "x", newText: "y" }] }, "ok"), { type: "edit", filePath: "/a", oldString: "x", newString: "y" });
+    assert.deepEqual(done("grep", { pattern: "p" }, "a:1"), { type: "search", query: "p", toolName: "grep", content: "a:1" });
+    assert.deepEqual(done("find", { pattern: "*.ts" }, "a.ts"), { type: "search", query: "*.ts", toolName: "search", content: "a.ts" });
+    assert.deepEqual(done("ls", {}, "a"), { type: "search", query: "ls", content: "a" });
+  });
+
   it("Grep, Glob and WebSearch are searches; WebFetch is a fetch", () => {
     assert.deepEqual(done("Grep", { pattern: "TODO", path: "src", output_mode: "content" }, "src/a.ts:1:TODO"), {
       type: "search",

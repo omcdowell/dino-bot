@@ -5,6 +5,7 @@
  * graceful daemon lifecycle shutdown to complete (no early forced exit path).
  */
 
+import "../../../scripts/drop-live-daemon-env.mjs";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm } from "node:fs/promises";

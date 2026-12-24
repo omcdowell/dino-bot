@@ -117,7 +117,30 @@ export function timelineMessages(
   return messages;
 }
 
-export async function searchTimeline({ rows, query, cursor = 0 }: SearchInput) {
+/** searchTimeline over a history read a batch at a time, oldest first. */
+export async function searchHistory(
+  batches: AsyncIterable<readonly AgentTimelineRow[]>,
+  query: string,
+  cursor = 0,
+): Promise<{ locations: SearchLocation[]; nextCursor: number | null }> {
+  const locations: SearchLocation[] = [];
+  if (!query.trim()) return { locations, nextCursor: null };
+  for await (const rows of batches) {
+    const found = await searchTimeline({ rows, query, cursor });
+    locations.push(...found.locations);
+    if (found.nextCursor !== null || locations.length > PAGE_SIZE) {
+      const page = locations.slice(0, PAGE_SIZE);
+      return { locations: page, nextCursor: page.at(-1)!.seq };
+    }
+  }
+  return { locations, nextCursor: null };
+}
+
+export async function searchTimeline({
+  rows,
+  query,
+  cursor = 0,
+}: SearchInput): Promise<{ locations: SearchLocation[]; nextCursor: number | null }> {
   const locations: SearchLocation[] = [];
   if (!query.trim()) return { locations, nextCursor: null };
   const pattern = searchPattern(query);

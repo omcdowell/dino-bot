@@ -16,6 +16,7 @@ import type {
   SteerActiveTurnOptions,
   SteerResult,
 } from "../../agent-sdk-types.js";
+import { botHistoryMethods, type BotHistory } from "./bot-history.js";
 
 /**
  * Engine idle-stop for pi (DinoBot R14). A pi agent idle for DINOBOT_ENGINE_IDLE_MINUTES (default 15; `never`, `off`
@@ -45,6 +46,8 @@ export interface IdleParkOptions {
   idleMs: number;
   /** Opens the same native session again (the provider's resumeSession with the parked session's handle). */
   resume: (handle: AgentPersistenceHandle) => Promise<ParkableSession>;
+  /** A bot's chat replays the bot's log, which needs no pi process. */
+  botHistory?: BotHistory | null;
   onPark?: (handle: AgentPersistenceHandle) => void;
   onWake?: (handle: AgentPersistenceHandle) => void;
 }
@@ -102,6 +105,7 @@ export class IdleParkedSession implements AgentSession {
       usage: null,
     };
     this.attach(inner);
+    if (options.botHistory) Object.assign(this, botHistoryMethods(options.botHistory));
   }
 
   get id(): string | null {
@@ -152,6 +156,11 @@ export class IdleParkedSession implements AgentSession {
   }
 
   async *streamHistory(): AsyncGenerator<AgentStreamEvent> {
+    const logged = await this.options.botHistory?.replay(this.provider);
+    if (logged) {
+      yield* logged;
+      return;
+    }
     const inner = await this.live();
     this.calls++;
     try {

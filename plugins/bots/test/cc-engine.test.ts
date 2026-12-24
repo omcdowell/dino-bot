@@ -140,7 +140,7 @@ describe("cc engine", () => {
   it("compactor model: the profile's Anthropic one as named, else haiku", () => {
     const d = join(TMP, "m");
     mkdirSync(d, { recursive: true });
-    assert.deepEqual(compactorModel(d), { model: "claude-sonnet-5-6", effort: "medium" });
+    assert.deepEqual(compactorModel(d), { model: "claude-sonnet", effort: "medium" }, "the newest Sonnet");
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: { provider: "openai-codex", model: "gpt-6", thinking: "low" } }));
     assert.deepEqual(compactorModel(d), { model: "haiku" });
     writeFileSync(join(d, "config.json"), JSON.stringify({ compactor: { provider: "anthropic", model: "claude-haiku-5-5", thinking: "off" } }));

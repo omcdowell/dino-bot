@@ -6,6 +6,7 @@ import { bytes, end, name, NODE, start, type Compression, type Compressor } from
 import { cachePayload, markedPrefix, TurnPrefix } from './cache.ts';
 import { IMPORT_GUIDANCE } from './import/guidance.ts';
 import { DEFAULT_SETTINGS } from './settings.ts';
+import { BUILTIN_SONNET, isNewestSonnet, newestFirst, newestSonnets } from './newest-sonnet.ts';
 import { CompactorError, parseFailure, retryAfterMs, type ProviderFailure } from './provider-error.ts';
 
 export interface ModelChoice {
@@ -21,45 +22,8 @@ export const reasoningFor = (model: Model<Api>, level: ThinkingLevel) => {
 /** A realistic summary line of exactly NODE bytes, on a topic no real chat shares so its wording can't leak into summaries. */
 export { SCALE, task } from './compaction-task.ts';
 import { task } from './compaction-task.ts';
-const WARM_MS = 4 * 60_000; // Anthropic's short cache lives 5 minutes from its last use.
+import { primeFirst } from './prime.ts';
 
-/** Parallel calls can't read a cache entry that isn't written yet, so one call primes a cold prefix and the rest wait until it answers. */
-function primeFirst() {
-  const warm = new Map<string, number | Promise<void>>();
-  return async (prefix: string, signal: AbortSignal) => {
-    for (let state = warm.get(prefix); state !== undefined; state = warm.get(prefix)) {
-      if (typeof state === 'number') {
-        if (Date.now() - state < WARM_MS) break;
-        warm.delete(prefix);
-        continue;
-      }
-      // A cancelled waiter leaves at once instead of waiting for someone else's primer.
-      signal.throwIfAborted();
-      let wake = () => {};
-      const aborted = new Promise<void>(resolve => {
-        wake = resolve;
-      });
-      signal.addEventListener('abort', wake, { once: true });
-      await Promise.race([state, aborted]);
-      signal.removeEventListener('abort', wake);
-      signal.throwIfAborted();
-    }
-    let release = () => {};
-    const pending = warm.has(prefix)
-      ? undefined
-      : new Promise<void>(resolve => {
-          release = resolve;
-        });
-    if (pending) warm.set(prefix, pending);
-    return (ok: boolean) => {
-      if (ok) {
-        for (const [k, at] of warm) if (typeof at === 'number' && Date.now() - at >= WARM_MS) warm.delete(k);
-        warm.set(prefix, Date.now());
-      } else if (warm.get(prefix) === pending) warm.delete(prefix);
-      release();
-    };
-  };
-}
 /**
  * The model is asked for 512 bytes; `accepted` is the longest line kept without a retry (the profile's summary size tolerance).
  * On Anthropic, a compaction on the last turn's provider and model sends that turn's system prompt and tools byte for byte
@@ -77,8 +41,7 @@ export function createCompressor(
   const gate = primeFirst();
   // Adapters that refuse a custom fetch (Bedrock; before pi 1.11.0 Google too), by their own answer: they go without.
   const ownFetch = new Set<string>();
-  return async (input, signal) => {
-    const selected = choice();
+  const once = async (input: Compression, signal: AbortSignal, selected: ModelChoice): Promise<string> => {
     const asked = `${selected.provider}/${selected.model}`,
       model = registry.find(selected.provider, selected.model);
     if (!model) throw new CompactorError(`Compactor model unavailable: ${asked}. Use /optchat model.`, undefined, undefined, asked);
@@ -175,5 +138,13 @@ export function createCompressor(
     }
     if (!tries.length) throw new Error('Compactor called tools instead of writing the line.');
     return tries.reduce((a, b) => (bytes(a) <= bytes(b) ? a : b));
+  };
+  const newest = newestFirst();
+  return (input, signal) => {
+    const selected = choice();
+    if (!isNewestSonnet(selected)) return once(input, signal, selected);
+    // "The newest Sonnet": the newest this pi lists, and the one before it when that is refused.
+    const listed = newestSonnets(registry.getAll().filter(m => m.provider === selected.provider));
+    return newest(listed.length ? listed.slice(0, 3) : [BUILTIN_SONNET], model => once(input, signal, { ...selected, model }));
   };
 }

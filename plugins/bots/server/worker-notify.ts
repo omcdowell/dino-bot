@@ -22,6 +22,8 @@
  * its bot already heard from it). Launches from well before the notifier's first run get no
  * blocked/idle/gone DM (no flood of old workers on install).
  *
+ * A report the worker's bot-dm could not deliver (kept in its outbox as `failed`) is sent from here (redeliver).
+ *
  * Once only, per (worker, launch id, condition): claimed in `$XDG_STATE_HOME/bot-dm/worker-notices.jsonl`
  * with a DM id *before* sending, and the send reuses that id (`bot-dm --id`), so a retry after a
  * failed or interrupted send is dropped as a duplicate if the first one did land. A failed send is
@@ -51,6 +53,7 @@ import {
   appendJsonl,
   findAgent,
   lastReport,
+  undeliveredReports,
   latestLaunches,
   launchStart,
   readRegistry,
@@ -287,6 +290,8 @@ export interface WorkerNotifierOptions {
   /** Last `lines` lines of a pane (`herdr agent read`). */
   readPane: (pane: string, lines: number) => Promise<string>;
   send: DmSend;
+  /** Sends a report the worker could not deliver itself, as that worker (same id: bot-dm drops duplicates). */
+  deliver?: (worker: string, dm: Parameters<DmSend>[0]) => Promise<boolean>;
   /** Bot of a launching Paseo agent, for launches that name no bot. */
   ownerOf?: (agentId: string) => Promise<string | null> | string | null;
   /**
@@ -358,6 +363,8 @@ export class WorkerNotifier {
     for (const { launch, doneAt } of latestLaunches(registry)) {
       const since = launchStart(launch);
       if (doneAt !== null || now - since > MAX_AGE_MS) continue;
+      const retryAt = await this.redeliver(launch.worker, since);
+      if (retryAt !== null) due(retryAt);
       const report = await lastReport(this.o.workersRoot, launch.worker).catch(() => null);
       const view = await resolveWorker(launch, {
         now,
@@ -404,6 +411,28 @@ export class WorkerNotifier {
     for (const lk of this.blockedSince.keys()) if (!seen.has(lk)) this.blockedSince.delete(lk);
     await this.sendAll(todo, records);
     return { panes: [...panes].sort(), nextAt, herdr: true };
+  }
+
+  /** Last redelivery per DM id, for a bot-dm that fails without recording it. */
+  private readonly redelivered = new Map<string, number>();
+
+  /**
+   * Reports the worker's own bot-dm could not deliver (it was refused by the daemon, or could not reach it) are sent
+   * from here, RETRY_MS after each failure. bot-dm records the outcome in the outbox. -> when the next try is due.
+   */
+  private async redeliver(worker: string, since: number): Promise<number | null> {
+    if (!this.o.deliver) return null;
+    let next: number | null = null;
+    for (const { id, to, body, failedAt } of await undeliveredReports(this.o.workersRoot, worker, since).catch(() => [])) {
+      let at = Math.max(failedAt, this.redelivered.get(id) ?? 0) + RETRY_MS;
+      if (at <= this.now()) {
+        this.redelivered.set(id, this.now());
+        if (await this.o.deliver(worker, { to, id, text: body }).catch(() => false)) continue;
+        at = this.now() + RETRY_MS;
+      }
+      next = next === null ? at : Math.min(next, at);
+    }
+    return next;
   }
 
   private legacyKey(c: Candidate): string | null {

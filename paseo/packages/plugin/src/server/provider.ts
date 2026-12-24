@@ -11,6 +11,7 @@ export const PROVIDER_CAPABILITIES = [
   "prompt.steer",
   "session.archive",
   "session.configure",
+  "session.history",
   "session.list",
   "session.persistence",
   "session.revert.both",
@@ -290,6 +291,17 @@ export type ProviderInput =
       query: string;
       limit?: number;
     }
+  /**
+   * Read a page of a stored session's history without opening it: what a chat's opening replay left out, as the person
+   * scrolls up. The answer is a `session.history` event. A provider with it gives its replayed rows a `position` and
+   * says in `session.ready` whether there are `older` ones.
+   */
+  | {
+      type: "session.history";
+      requestId: string;
+      persistence: ProviderPersistence;
+      select: ProviderHistorySelector;
+    }
   | { type: "session.close"; requestId: string; sessionId: string };
 
 export interface ProviderThinkingOption {
@@ -364,6 +376,37 @@ export interface ProviderSessionSummary {
   title?: string;
   description?: string;
   updatedAt?: string;
+}
+
+/**
+ * Where a row sits in its session's stored history: a dense range of positive integers, the same in every page. Rows
+ * neither overlap nor leave holes: `start` is the previous row's `end` + 1.
+ */
+export interface ProviderHistoryPosition {
+  start: number;
+  end: number;
+}
+
+export type ProviderHistorySelector =
+  /** The newest `limit` rows that start before `before`; null is the newest page. */
+  | { before: number | null; limit: number }
+  /** The oldest `limit` rows that start after `after`; with `roles`, those messages only. */
+  | { after: number; limit: number; roles?: Array<"user" | "assistant"> }
+  /** The rows with these item ids; unknown ones are left out. */
+  | { ids: string[] };
+
+export interface ProviderHistoryRow {
+  item: ProviderTimelineItem;
+  /** When it was written (ISO 8601), if known. */
+  timestamp?: string;
+  position: ProviderHistoryPosition;
+}
+
+/** Rows oldest first, and whether there are more on either side. */
+export interface ProviderHistoryPage {
+  rows: ProviderHistoryRow[];
+  older: boolean;
+  newer: boolean;
 }
 
 /** A message of a stored session that matched a `session.search`, as the reader saw it. */
@@ -603,6 +646,7 @@ export type ProviderEvent =
   | { type: "catalog"; requestId: string; catalog: ProviderCatalog }
   | { type: "sessions"; requestId: string; sessions: ProviderSessionSummary[] }
   | { type: "session.search"; requestId: string; messages: ProviderSearchMessage[] }
+  | { type: "session.history"; requestId: string; page: ProviderHistoryPage }
   | { type: "request.completed"; requestId: string }
   | { type: "request.failed"; requestId: string; error: ProviderError }
   | {
@@ -620,7 +664,8 @@ export type ProviderEvent =
       description?: string;
       cwd: string;
     }
-  | { type: "session.ready"; requestId?: string; sessionId: string }
+  /** `older`: the replay began after the start of the history; `session.history` reads the rest. */
+  | { type: "session.ready"; requestId?: string; sessionId: string; older?: boolean }
   | { type: "session.closed"; sessionId: string; error?: ProviderError }
   | { type: "session.runtime_failed"; sessionId: string; error: ProviderError }
   | { type: "session.persistence"; sessionId: string; persistence: ProviderPersistence }
@@ -652,7 +697,14 @@ export type ProviderEvent =
   | { type: "session.permission"; sessionId: string; request: ProviderPermissionRequest }
   | { type: "session.permission_resolved"; sessionId: string; permissionId: string }
   | { type: "session.notice"; sessionId: string; notice: ProviderNotice }
-  | { type: "timeline.item"; sessionId: string; item: ProviderTimelineItem; timestamp?: string };
+  | {
+      type: "timeline.item";
+      sessionId: string;
+      item: ProviderTimelineItem;
+      timestamp?: string;
+      /** Its place in the stored history, on a replayed row of a provider with `session.history`. */
+      position?: ProviderHistoryPosition;
+    };
 
 export function negotiateProviderCapabilities(
   offered: readonly string[],
@@ -714,6 +766,8 @@ export function requiredProviderCapabilities(input: ProviderInput): readonly Pro
       return ["session.unarchive"];
     case "session.search":
       return ["session.search"];
+    case "session.history":
+      return ["session.history"];
   }
 }
 
@@ -1019,6 +1073,29 @@ export const ProviderInputSchema: z.ZodType<ProviderInput> = z.discriminatedUnio
       persistence: persistenceSchema,
       query: z.string(),
       limit: z.number().int().positive().optional(),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("session.history"),
+      requestId: idSchema,
+      persistence: persistenceSchema,
+      select: z.union([
+        z
+          .object({
+            before: z.number().int().positive().nullable(),
+            limit: z.number().int().positive(),
+          })
+          .strict(),
+        z
+          .object({
+            after: z.number().int().nonnegative(),
+            limit: z.number().int().positive(),
+            roles: z.array(z.enum(["user", "assistant"])).optional(),
+          })
+          .strict(),
+        z.object({ ids: z.array(z.string()) }).strict(),
+      ]),
     })
     .strict(),
   z.object({ type: z.literal("session.close"), requestId: idSchema, sessionId: idSchema }).strict(),
@@ -1352,6 +1429,10 @@ const providerPermissionRequestSchema: z.ZodType<ProviderPermissionRequest> = z
   })
   .strip();
 
+const historyPositionSchema = z
+  .object({ start: z.number().int().positive(), end: z.number().int().positive() })
+  .strip();
+
 export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnion("type", [
   z.object({ type: z.literal("catalog"), requestId: idSchema, catalog: catalogSchema }).strip(),
   z
@@ -1386,6 +1467,27 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       ),
     })
     .strip(),
+  z
+    .object({
+      type: z.literal("session.history"),
+      requestId: idSchema,
+      page: z
+        .object({
+          rows: z.array(
+            z
+              .object({
+                item: timelineItemSchema,
+                timestamp: z.string().optional(),
+                position: historyPositionSchema,
+              })
+              .strip(),
+          ),
+          older: z.boolean(),
+          newer: z.boolean(),
+        })
+        .strip(),
+    })
+    .strip(),
   z.object({ type: z.literal("request.completed"), requestId: idSchema }).strip(),
   z
     .object({ type: z.literal("request.failed"), requestId: idSchema, error: providerErrorSchema })
@@ -1410,6 +1512,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       type: z.literal("session.ready"),
       requestId: idSchema.optional(),
       sessionId: idSchema,
+      older: z.boolean().optional(),
     })
     .strip(),
   z
@@ -1508,6 +1611,7 @@ export const ProviderEventSchema: z.ZodType<ProviderEvent> = z.discriminatedUnio
       sessionId: idSchema,
       item: timelineItemSchema,
       timestamp: z.string().optional(),
+      position: historyPositionSchema.optional(),
     })
     .strip(),
 ]);

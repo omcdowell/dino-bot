@@ -395,7 +395,15 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
   // Escalation bot: BOT_DM_FC, else the `escalation` setting; "" when there is none.
   const fc = env.BOT_DM_FC || settings.escalation || "";
   const root = botsRoot(env);
-  const paseo = await deps.connect();
+  const paseo = await deps.connect().catch(async (error) => {
+    if (worker && kind === "report" && !toUser && !opt["dry-run"]) {
+      const id = await keepReport(join(stateRoot(env), "workers", fromFlag!.slice("worker:".length)), errorText(error), deps.now(), {
+        id: opt.id ?? null, from: fromFlag!, to, subject, body, attachments, expects_reply: opt["expects-reply"] || defaultExpectsReply(kind), report_status: reportStatus,
+      });
+      if (id) deps.err(`bot-dm: report ${id} is kept on disk; the daemon delivers it when it can (server/worker-notify.ts). To send it yourself, retry with --id ${id}.`);
+    }
+    throw error;
+  });
   try {
     const agents = await paseo.listAgents();
 
@@ -715,6 +723,30 @@ async function runInner(argv: string[], deps: Deps): Promise<Result> {
   } finally {
     await paseo.close().catch(() => {});
   }
+}
+
+/**
+ * No connection to the daemon: a worker's report goes into its outbox as `failed`, so it is not lost
+ * with the worker (WorkerNotifier.redeliver sends it). -> its id, or null when it may not be sent at all.
+ */
+async function keepReport(
+  dir: string,
+  detail: string,
+  now: Date,
+  dm: Pick<DmMessage, "from" | "to" | "subject" | "body" | "attachments" | "expects_reply" | "report_status"> & { id: string | null },
+): Promise<string | null> {
+  if (checkAllowed(dm.from, dm.to, "report", "") || checkSize(dm.body)) return null;
+  const id = dm.id ?? ulid(now.getTime());
+  await withLocks([dir], () => {
+    if (!readRecords(ledgerPath(dir, "outbox")).some((r) => r.type === "message" && r.id === id)) {
+      appendRecord(dir, "outbox", {
+        ...dm, v: DM_SCHEMA_VERSION, type: "message", id, ts: now.toISOString(), kind: "report", thread: id, re: null, hop: 1,
+        from_agent_id: null, to_agent_id: null, origin: DM_ORIGIN,
+      }, now);
+    }
+    appendRecord(dir, "outbox", { v: DM_SCHEMA_VERSION, type: "status", id, ts: now.toISOString(), status: "failed", detail }, now);
+  });
+  return id;
 }
 
 /**

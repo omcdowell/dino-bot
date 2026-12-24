@@ -298,3 +298,17 @@ it("keys a pi chat by its session file, where its history is read from", () => {
     chatHistoryKey({ provider: "optchat", sessionId: "s2", nativeHandle: "/sessions/a.jsonl" }),
   );
 });
+
+it("keys a bot's pi chat by the bot's log, as its chats on other engines", () => {
+  const persistence = { version: 1, data: { bot: "kit" } };
+  expect(
+    chatHistoryKey({
+      provider: "optchat",
+      sessionId: "s",
+      nativeHandle: "/sessions/a.jsonl",
+      metadata: { pluginProviderPersistence: persistence },
+    }),
+  ).toBe(
+    chatHistoryKey({ provider: "optchat-cc", sessionId: `plugin:${JSON.stringify(persistence)}` }),
+  );
+});

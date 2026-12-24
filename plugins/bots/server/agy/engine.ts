@@ -21,6 +21,8 @@
 import { existsSync, mkdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { sendWith, Turns } from "pi-optchat/api";
+import type { ClaudeComplete } from "../cc/claude-complete";
+import { claudeCodeRoute } from "../cc/claude-route";
 import { MemoryHost, compactionUsage, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
 import { EngineError, ledgerTokens, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
 import { ANTIGRAVITY_RULES } from "../engine/acp/antigravity";
@@ -48,6 +50,10 @@ export interface AgyEngineOptions extends CcEngineOptions {
   acp?: (o: Parameters<typeof acpSession>[0]) => AcpEngineSession;
   /** Test seam: the one-shot completion (default: `agy -p`). */
   print?: typeof agyPrint;
+  /** Test seam: a Claude compactor's Claude Code call (default: the Claude Agent SDK, cc/claude-complete.ts). */
+  claudeComplete?: ClaudeComplete;
+  /** Test seam: whether this computer has Claude Code (default: findClaude). */
+  claudeInstalled?: () => boolean;
 }
 
 /** One log entry of a running turn, as MemoryHost.append takes them. */
@@ -126,25 +132,30 @@ export class AgyEngine extends MemoryHost {
     };
     super(bot, dir, turns, {
       ...agyOpts,
-      // A Claude compactor (CR1: never pi): agy's own Claude model at the profile's level (`agy models` lists
-      // claude-sonnet-5-5-<level> on the owner's plan), when this account's list has it.
-      ownCompactor: ownCompactorOf("Antigravity", () => late.engine?.summaryModel(), complete, {
-        // Until the list is loaded: the name the profile gives, not one agy may not have.
-        label: (c) => (agyOpts.catalogue?.() ? late.engine?.claudeModel(c, agyOpts.catalogue()!) : c.model),
-        run: async (c, system, prompt, signal) => {
-          const list = await listed(signal);
-          if (!list) return { error: `agy's model list could not be read (agy models: not installed, signed out or no answer), so no agy name for ${c.model} is known` };
-          const model = late.engine!.claudeModel(c, list);
-          if (!model) return { error: `agy lists no ${c.model} for this account` };
-          try {
-            const r = await complete({ system, prompt, signal, model });
-            return { text: r.text, ...(r.usage ? { tokens: ledgerTokens(r.usage) } : {}), model, engine: "Antigravity" };
-          } catch (error) {
-            if (signal.aborted) throw error;
-            return { error: (error as Error).message };
-          }
+      // A Claude compactor (CR1: never pi): Claude Code, on the exact model the profile names (CS1); else agy's own Claude
+      // model at the profile's level (`agy models` lists claude-sonnet-5-5-<level> on the owner's plan), when this
+      // account's list has it; else agy's summary model.
+      ownCompactor: ownCompactorOf("Antigravity", () => late.engine?.summaryModel(), complete, [
+        claudeCodeRoute({ dir, botDir: agyOpts.botDir, env: () => late.engine?.opts.env ?? agyOpts.env ?? process.env, complete: agyOpts.claudeComplete, installed: agyOpts.claudeInstalled }),
+        {
+          name: "Antigravity",
+          // Until the list is loaded: the name the profile gives, not one agy may not have.
+          label: (c) => (agyOpts.catalogue?.() ? late.engine?.claudeModel(c, agyOpts.catalogue()!) : c.model),
+          run: async (c, system, prompt, signal) => {
+            const list = await listed(signal);
+            if (!list) return { error: `agy's model list could not be read (agy models: not installed, signed out or no answer), so no agy name for ${c.model} is known` };
+            const model = late.engine!.claudeModel(c, list);
+            if (!model) return { error: `agy lists no ${c.model} for this account` };
+            try {
+              const r = await complete({ system, prompt: prompt.map((b) => b.text).join("\n\n"), signal, model });
+              return { text: r.text, ...(r.usage ? { tokens: ledgerTokens(r.usage) } : {}), model, engine: "Antigravity" };
+            } catch (error) {
+              if (signal.aborted) throw error;
+              return { error: (error as Error).message };
+            }
+          },
         },
-      }),
+      ]),
     });
     late.engine = this;
     const make = agyOpts.acp ?? acpSession;
@@ -214,8 +225,8 @@ export class AgyEngine extends MemoryHost {
     const level = c.thinking === "minimal" || c.thinking === "off" ? "low" : c.thinking === "xhigh" || c.thinking === "max" ? "high" : c.thinking;
     if (catalogue.some((m) => m.id === c.model)) return agySlug(c.model, level, catalogue);
     // A version agy does not list (profiles name Sonnet 5.6, agy lists 5.5; STEER-2, 22 Dec): agy's newest model of the
-    // same family, preferring one with this level, as Claude Code's `sonnet` alias does. Never another family.
-    const family = /^claude-([a-z]+)-\d/.exec(c.model)?.[1];
+    // same family (all `claude-sonnet`, the newest Sonnet, asks for), preferring one with this level, as Claude Code's `sonnet` alias does. Never another family.
+    const family = /^claude-([a-z]+)(?:-\d|$)/.exec(c.model)?.[1];
     if (!family) return undefined;
     const version = (id: string) => (new RegExp(`^claude-${family}-(\\d+(?:-\\d+)*)$`).exec(id)?.[1] ?? "").split("-").filter(Boolean).map(Number);
     const newer = (a: number[], b: number[]) => {

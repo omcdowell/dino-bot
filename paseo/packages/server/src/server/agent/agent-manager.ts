@@ -91,6 +91,7 @@ import {
   type PendingForegroundRun,
 } from "./agent-run-state.js";
 import { invokeRewindCapability, type RewindMode } from "./rewind/rewind.js";
+import { AgentHistoryReader, type AgentHistoryPosition } from "./agent-history.js";
 import { projectAgentMessage } from "./agent-messages/index.js";
 import { storeChatImages } from "./chat-images/store.js";
 import { isStaleProviderSessionError } from "./stale-provider-session-error.js";
@@ -295,7 +296,6 @@ export interface SubscribeOptions {
 interface HydrateTimelineOptions {
   force?: boolean;
   broadcast?: boolean | (() => boolean);
-  broadcastTimeline?: boolean;
 }
 
 export type ImportablePersistedAgentQueryOptions = ListImportableSessionsOptions & {
@@ -881,6 +881,12 @@ export class AgentManager {
   private readonly idFactory: () => string;
   private readonly registry?: AgentStorage;
   private readonly durableTimelineStore?: AgentTimelineStore;
+  private readonly historyLoads = new WeakMap<
+    AgentSession,
+    { broadcasts: Array<boolean | (() => boolean)>; done: Promise<void> }
+  >();
+  /** Chats whose timeline started over with a new epoch, until their clients are told. */
+  private readonly replacedTimelines = new Set<string>();
   private readonly previousStatuses = new Map<string, AgentLifecycleStatus>();
   private readonly backgroundTasks = new Set<Promise<void>>();
   private readonly agentRegistrationTasks = new Set<Promise<void>>();
@@ -1437,7 +1443,8 @@ export class AgentManager {
     keys: TimelineBodyKeys,
   ): Promise<(TimelineBodyLookup & { epoch: string | null }) | null> {
     if (this.timelineStore.has(id)) {
-      return { ...this.timelineStore.findRows(id, keys), epoch: this.timelineStore.getEpoch(id) };
+      const epoch = this.timelineStore.getEpoch(id);
+      return { ...(await this.timelineHistory(id).bodies(keys)), epoch };
     }
     if (!this.durableTimelineStore) return null;
     const rows = await this.durableTimelineStore.getCommittedRows(id);
@@ -1447,6 +1454,21 @@ export class AgentManager {
     return { ...findTimelineBodyRows(projection, keys), epoch: null };
   }
 
+  /** A page of the chat's whole history: the loaded timeline, and below it the provider's log. */
+  async fetchTimelinePage(
+    id: string,
+    options?: AgentTimelineFetchOptions,
+  ): Promise<AgentTimelineFetchResult> {
+    this.requireAgent(id);
+    return await this.timelineHistory(id).fetch(options);
+  }
+
+  /** The chat's timeline with the history below it, for readers of the whole chat (search, prompt list, fork). */
+  timelineHistory(id: string): AgentHistoryReader {
+    return new AgentHistoryReader(this.timelineStore, id, this.agents.get(id)?.session ?? null);
+  }
+
+  /** The loaded rows only (what the chat opened with, and since). */
   fetchTimeline(id: string, options?: AgentTimelineFetchOptions): AgentTimelineFetchResult {
     this.requireAgent(id);
     return this.timelineStore.fetch(id, options);
@@ -1536,7 +1558,11 @@ export class AgentManager {
       initialTitle: options.initialTitle,
       workspaceId: options.workspaceId,
       owner: options.owner,
-      historyPrimed: true,
+      // A new chat opens with whatever its session already knows (a bot's log outlives its
+      // chats), on any engine. A throwaway session has no past to show.
+      ...(config.internal || options.persistSession === false
+        ? { historyPrimed: true }
+        : { historyAtStart: "try" as const }),
     });
     if (!agent.internal) {
       this.pluginLifecycle?.emit("agent.created", {
@@ -1828,8 +1854,9 @@ export class AgentManager {
 
       if (rehydrateFromDisk) {
         // Wipe the in-memory timeline so registerSession mints a new epoch and
-        // hydrateTimelineFromProvider re-streams the freshly read provider history.
+        // hydrateTimelineFromProvider loads the freshly read provider history.
         this.timelineStore.delete(agentId);
+        this.replacedTimelines.add(agentId);
         for (const event of this.providerSubagents.deleteParent(agentId)) {
           this.dispatch({ type: "provider_subagent", event });
         }
@@ -2007,6 +2034,7 @@ export class AgentManager {
       // outlive its runtime: the next resume would read its presence as "primed" and
       // skip the replay, leaving the chat without its history.
       this.timelineStore.delete(agentId);
+      this.replacedTimelines.add(agentId);
     }
 
     let persistError: unknown;
@@ -3548,6 +3576,20 @@ export class AgentManager {
     await this.hydrateTimelineFromLegacyProviderHistory(agent, options);
   }
 
+  /**
+   * Whether a loaded chat still lacks its history (its replay failed or timed out) and can load
+   * it now: not while it is being registered, nor during a turn, whose rows a replay would drop.
+   */
+  needsHistory(agentId: string): boolean {
+    const agent = this.agents.get(agentId);
+    return Boolean(
+      agent &&
+      !agent.historyPrimed &&
+      agent.lifecycle !== "initializing" &&
+      !this.hasInFlightRun(agentId),
+    );
+  }
+
   async rewind(agentId: string, messageId: string, mode: RewindMode): Promise<void> {
     const agent = this.requireSessionAgent(agentId);
     const submittedRow = this.timelineStore
@@ -3578,12 +3620,6 @@ export class AgentManager {
         await this.hydrateTimelineFromProvider(agentId, {
           force: true,
           broadcast: true,
-          broadcastTimeline: false,
-        });
-        this.dispatch({
-          type: "timeline_replacement",
-          agentId,
-          epoch: this.timelineStore.getEpoch(agentId),
         });
       }
       // Rewind stages provider events under the run lock; publish its final state directly.
@@ -3885,6 +3921,12 @@ export class AgentManager {
       timelineNextSeq?: number;
       persistence?: AgentPersistenceHandle;
       historyPrimed?: boolean;
+      /**
+       * Read the session's history before the agent is published, so no client sees the chat
+       * without it. A read that fails does not cost the user the chat: it stays unprimed, and
+       * retryHistory loads it when the chat is opened.
+       */
+      historyAtStart?: "try";
       lastUsage?: AgentUsage;
       lastError?: string;
       attention?: AttentionState;
@@ -3929,31 +3971,24 @@ export class AgentManager {
         options,
       });
 
-      // Read history before publishing the agent: a provider failure must leave the
-      // session unregistered so the registration catch closes it.
-      const startupHistory: AgentStreamEvent[] = [];
-      if (session.initialTimeline?.length && !managed.historyPrimed) {
-        for await (const event of session.streamHistory()) {
-          startupHistory.push(limitAgentStreamEventContent(event));
-        }
-      }
+      // Read history before publishing the agent: when resuming, a provider failure must
+      // leave the session unregistered so the registration catch closes it.
+      const startupHistory = await this.readStartupHistory(managed, options?.historyAtStart);
 
       this.assertAcceptingAgentRegistrations();
       this.agents.set(resolvedAgentId, managed);
       registered = true;
       // Initialize previousStatus to track transitions
       this.previousStatuses.set(resolvedAgentId, managed.lifecycle);
-      if (session.initialTimeline?.length) {
-        if (!managed.historyPrimed) {
-          // Legacy/imported chats need their existing history before startup rows.
-          await this.primeTimelineFromLegacyProviderHistory(managed, false, startupHistory);
-        } else {
-          for (const entry of buildImportedTimelineRows(session.initialTimeline)) {
-            this.recordTimeline(managed.id, entry.item, { timestamp: entry.timestamp });
-          }
+      if (startupHistory) {
+        // The history holds the startup rows too, after the older ones.
+        await this.primeTimelineFromLegacyProviderHistory(managed, false, startupHistory);
+      } else {
+        for (const entry of buildImportedTimelineRows(session.initialTimeline ?? [])) {
+          this.recordTimeline(managed.id, entry.item, { timestamp: entry.timestamp });
         }
-        this.refreshSessionPersistence(managed);
       }
+      if (session.initialTimeline?.length) this.refreshSessionPersistence(managed);
       await this.refreshRuntimeInfo(managed, { emit: false });
       this.assertAgentRegistrationActive(managed);
       await this.persistSnapshot(managed, {
@@ -3984,6 +4019,28 @@ export class AgentManager {
       }
       throw error;
     }
+  }
+
+  /** The session's history to register the agent with, or null when there is none to load now. */
+  private async readStartupHistory(
+    agent: ActiveManagedAgent,
+    mode: "try" | undefined,
+  ): Promise<AgentStreamEvent[] | null> {
+    if (agent.historyPrimed || (!mode && !agent.session.initialTimeline?.length)) return null;
+    const history: AgentStreamEvent[] = [];
+    try {
+      for await (const event of agent.session.streamHistory()) {
+        history.push(limitAgentStreamEventContent(event));
+      }
+    } catch (error) {
+      if (mode !== "try") throw error;
+      this.logger.warn(
+        { err: error, agentId: agent.id },
+        "New chat opened without its history; it is loaded when the chat is opened",
+      );
+      return null;
+    }
+    return history;
   }
 
   private assertAcceptingAgentRegistrations(): void {
@@ -4169,6 +4226,7 @@ export class AgentManager {
 
   private discardRetainedAgentState(agentId: string): void {
     this.timelineStore.delete(agentId);
+    this.replacedTimelines.delete(agentId);
     this.paseoToolPolicies.delete(agentId);
     for (const event of this.providerSubagents.deleteParent(agentId)) {
       this.dispatch({ type: "provider_subagent", event });
@@ -4424,33 +4482,55 @@ export class AgentManager {
     }
   }
 
+  /**
+   * Loads the session's history. Clients of a chat whose timeline started over are told once, when
+   * the new rows are in, and fetch the newest page: a replay may start anywhere in the history, so
+   * its rows say nothing about what came before them.
+   */
   private async hydrateTimelineFromLegacyProviderHistory(
     agent: ActiveManagedAgent,
     options?: HydrateTimelineOptions,
   ): Promise<void> {
-    if (agent.historyPrimed && !options?.force) {
-      return;
+    if (options?.force || !agent.historyPrimed) {
+      await this.loadProviderHistory(agent, options);
     }
+    if (!this.replacedTimelines.delete(agent.id)) return;
+    const epoch = this.timelineStore.getEpoch(agent.id);
+    this.dispatch({ type: "timeline_replacement", agentId: agent.id, epoch });
+  }
 
+  private async loadProviderHistory(
+    agent: ActiveManagedAgent,
+    options?: HydrateTimelineOptions,
+  ): Promise<void> {
     const broadcast = options?.broadcast ?? false;
-    const broadcastTimeline = options?.broadcastTimeline ?? broadcast;
 
     if (options?.force) {
       await this.forceHydrateTimelineFromLegacyProviderHistory(
         agent,
         typeof broadcast === "function" ? broadcast() : broadcast,
-        typeof broadcastTimeline === "function" ? broadcastTimeline() : broadcastTimeline,
       );
       return;
     }
 
-    await this.primeTimelineFromLegacyProviderHistory(agent, broadcast);
+    // One load at a time per session: a refresh and a client opening the chat both ask for it,
+    // and two replays would record the history twice.
+    const loading = this.historyLoads.get(agent.session);
+    if (loading) {
+      loading.broadcasts.push(broadcast);
+      return await loading.done;
+    }
+    const broadcasts = [broadcast];
+    const done = this.primeTimelineFromLegacyProviderHistory(agent, () =>
+      broadcasts.some((wanted) => (typeof wanted === "function" ? wanted() : wanted)),
+    ).finally(() => this.historyLoads.delete(agent.session));
+    this.historyLoads.set(agent.session, { broadcasts, done });
+    await done;
   }
 
   private async forceHydrateTimelineFromLegacyProviderHistory(
     agent: ActiveManagedAgent,
     broadcast: boolean,
-    broadcastTimeline: boolean,
   ): Promise<void> {
     const historyEvents: Extract<AgentStreamEvent, { type: "timeline" }>[] = [];
     const providerSubagentEvents: Extract<AgentStreamEvent, { type: "provider_subagent" }>[] = [];
@@ -4469,6 +4549,7 @@ export class AgentManager {
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     await this.deleteCommittedTimeline(agent.id);
     this.timelineStore.delete(agent.id);
+    this.replacedTimelines.add(agent.id);
     this.timelineStore.initialize(agent.id, { timestamp: new Date().toISOString() });
     agent.historyPrimed = true;
 
@@ -4484,17 +4565,11 @@ export class AgentManager {
       }
     }
     for (const event of historyEvents) {
-      const row = this.recordTimeline(agent.id, event.item, {
+      this.recordTimeline(agent.id, event.item, {
         timestamp: event.timestamp,
         turnId: event.turnId,
+        position: event.position,
       });
-      if (broadcastTimeline) {
-        this.dispatchStream(agent.id, event, {
-          seq: row.seq,
-          epoch: this.timelineStore.getEpoch(agent.id),
-          timestamp: row.timestamp,
-        });
-      }
     }
     this.touchUpdatedAt(agent);
     this.emitState(agent);
@@ -4538,11 +4613,15 @@ export class AgentManager {
     // The replay is the timeline, so drop the rows a previous hydration committed.
     // Keeping them would leave getTimelineRows reading one copy per hydration.
     await this.deleteCommittedTimeline(agent.id);
+    // Rows recorded while the history was missing are in the replay too, after the older ones.
+    // A new epoch tells clients holding them to start over.
+    if (this.timelineStore.getRows(agent.id).length > 0) {
+      this.agentStreamCoalescer.flushAndDiscard(agent.id);
+      this.timelineStore.delete(agent.id);
+      this.replacedTimelines.add(agent.id);
+      this.timelineStore.initialize(agent.id, { timestamp: new Date().toISOString() });
+    }
 
-    const timelineEvents: Array<{
-      event: Extract<AgentStreamEvent, { type: "timeline" }>;
-      row: AgentTimelineRow;
-    }> = [];
     const providerSubagentEvents: AgentManagerEvent[] = [];
     for (const event of historySubagentEvents) {
       const update = this.providerSubagents.apply(agent.id, event.provider, event.event);
@@ -4554,34 +4633,20 @@ export class AgentManager {
       }
     }
     for (const event of historyEvents) {
-      const row = this.recordTimeline(agent.id, event.item, {
+      this.recordTimeline(agent.id, event.item, {
         timestamp: event.timestamp,
         turnId: event.turnId,
+        position: event.position,
       });
-      if (deferredBroadcast) {
-        timelineEvents.push({ event, row });
-      } else if (broadcast) {
-        this.dispatchStream(agent.id, event, {
-          seq: row.seq,
-          epoch: this.timelineStore.getEpoch(agent.id),
-          timestamp: row.timestamp,
-        });
-      }
     }
     agent.historyPrimed = true;
 
     if (typeof broadcast !== "function" || !broadcast()) {
       return;
     }
+    this.replacedTimelines.add(agent.id);
     for (const event of providerSubagentEvents) {
       this.dispatch(event);
-    }
-    for (const { event, row } of timelineEvents) {
-      this.dispatchStream(agent.id, event, {
-        seq: row.seq,
-        epoch: this.timelineStore.getEpoch(agent.id),
-        timestamp: row.timestamp,
-      });
     }
   }
 
@@ -5294,6 +5359,7 @@ export class AgentManager {
       timestamp?: string;
       providerMessageId?: string;
       turnId?: string;
+      position?: AgentHistoryPosition;
     },
   ): AgentTimelineRow {
     item = limitAgentTimelineItemContent(item);

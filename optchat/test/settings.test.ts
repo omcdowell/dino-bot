@@ -118,7 +118,9 @@ test('a config.json from before settings existed loads with the defaults, and se
       assert.throws(() => loadConfig(dir), /Invalid profile config/, `${key}: ${value}`);
     }
     writeFileSync(join(dir, 'config.json'), JSON.stringify({ previousExchange: true }));
-    assert.throws(() => loadConfig(dir), /Invalid profile config/, 'a compactor model is required');
+    assert.deepEqual(loadConfig(dir).compactor, defaults.compactor, 'no compactor: the host default, here none is set');
+    writeFileSync(join(dir, 'config.json'), JSON.stringify({ compactor: { provider: 'anthropic' } }));
+    assert.throws(() => loadConfig(dir), /Invalid profile config/, 'a compactor needs a model');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -218,7 +220,7 @@ test('the settings page saves a valid number and explains an invalid one', () =>
     assert.match(page.render(100).join('\n'), /Previous exchange limit\s+16 KB  default\n/);
     assert.match(
       page.render(100).join('\n'),
-      /claude-haiku-4-5 · low  default claude-sonnet-5-6 · medium/,
+      /claude-haiku-4-5 · low  default claude-sonnet · medium/,
       'a changed model shows its default too',
     );
     assert.doesNotMatch(page.render(100).join('\n'), /Subagent/);

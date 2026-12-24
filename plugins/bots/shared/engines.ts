@@ -194,10 +194,12 @@ export interface EngineSummaries {
    */
   model?: { id: string; level: string };
   /**
-   * `engine` runner only: how a Claude compactor model runs on this engine, in a few words (CR1: never on pi). Antigravity
-   * lists Claude models of its own; Codex has none, so one Claude Code call (the Claude Code bots' SDK and sign-in).
+   * How a Claude compactor model runs on this engine while Claude Code is on the computer, in a few words: one Claude
+   * Code call (the Claude Code bots' SDK and sign-in). Absent: Claude Code's own runner already is one.
    */
   claude?: string;
+  /** What a Claude compactor runs on when Claude Code is not there or cannot run it: Antigravity's own Claude models, pi's sign-in. */
+  claudeThen?: string;
 }
 
 /**
@@ -209,6 +211,9 @@ export const AGY_SUMMARY_MODEL = { id: "gemini-4-hydrogen", level: "low" } as co
 /** Codex bots' summaries: a fast lightweight Codex model at low effort when listed, else the chat model's lowest effort. */
 export const CODEX_SUMMARY_MODEL = { id: "gpt-6-luna", level: "low" } as const;
 
+/** A Claude compactor's summaries on every engine but Claude Code's own (server/cc/claude-route.ts). */
+export const CLAUDE_SUMMARIES = "Claude Code, your Claude sign-in";
+
 export const ENGINES: readonly EngineEntry[] = [
   {
     id: "pi",
@@ -216,7 +221,7 @@ export const ENGINES: readonly EngineEntry[] = [
     provider: PI_PROVIDER,
     bareProvider: false,
     caps: PI_CAPS,
-    summaries: { runner: "self", how: "pi-optchat's own compactor, inside the chat" },
+    summaries: { runner: "self", how: "pi-optchat's own compactor, inside the chat", claude: CLAUDE_SUMMARIES, claudeThen: "pi's own Anthropic sign-in" },
     logins: [
       { kind: "plan", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/sign-in-with-chatgpt" },
       { kind: "api-key", inPublicProduct: "allowed", source: "the model provider's API terms" },
@@ -243,7 +248,7 @@ export const ENGINES: readonly EngineEntry[] = [
     // agy's own default model when the chat names none.
     bareProvider: true,
     caps: AGY_CAPS,
-    summaries: { runner: "engine", how: "agy -p, your Google plan", model: AGY_SUMMARY_MODEL, claude: "agy -p, your Google plan" },
+    summaries: { runner: "engine", how: "agy -p, your Google plan", model: AGY_SUMMARY_MODEL, claude: CLAUDE_SUMMARIES, claudeThen: "agy -p, your Google plan" },
     logins: [
       // The owner's Google AI plan through the unmodified agy harness (Google's Dec 2026 terms allow `agy -p` and ACP).
       { kind: "plan", inPublicProduct: "needs-approval", source: "https://antigravity.google/docs/cli/headless" },
@@ -255,7 +260,7 @@ export const ENGINES: readonly EngineEntry[] = [
     provider: CODEX_PROVIDER_ID,
     bareProvider: true,
     caps: CODEX_CAPS,
-    summaries: { runner: "engine", how: "codex exec, your ChatGPT plan", model: CODEX_SUMMARY_MODEL, claude: "Claude Code, your Claude sign-in" },
+    summaries: { runner: "engine", how: "codex exec, your ChatGPT plan", model: CODEX_SUMMARY_MODEL, claude: CLAUDE_SUMMARIES },
     logins: [
       { kind: "plan", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/sign-in-with-chatgpt" },
       { kind: "api-key", inPublicProduct: "allowed", source: "https://developers.openai.com/codex/cli" },

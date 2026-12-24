@@ -27,13 +27,15 @@ export type AgentLoaderManager = Pick<
   | "hydrateTimelineFromProvider"
   | "resumeAgentFromPersistence"
 > &
-  Partial<Pick<AgentManager, "waitForAgentClose">>;
+  Partial<Pick<AgentManager, "waitForAgentClose" | "needsHistory">>;
 
 export interface EnsureAgentLoadedDeps {
   agentManager: AgentLoaderManager;
   agentStorage: AgentStorage;
   validProviders?: Iterable<AgentProvider>;
   broadcastTimeline?: boolean;
+  /** Someone opens the chat to read it: a loaded chat whose replay failed tries it again. */
+  retryHistory?: boolean;
   logger: Logger;
 }
 
@@ -74,7 +76,19 @@ export async function ensureAgentLoaded(
 
   const existing = deps.agentManager.getAgent(agentId);
   if (existing) {
-    return existing;
+    if (!deps.retryHistory || !deps.agentManager.needsHistory?.(agentId)) return existing;
+    // Shared like a first load, so a message sent meanwhile waits for it. A failure here is not
+    // the sender's: the chat keeps working as it is, and its next opening tries again.
+    const retry = deps.agentManager
+      .hydrateTimelineFromProvider(agentId)
+      .catch((error: unknown) => {
+        deps.logger.warn({ err: error, agentId }, "The chat's history still does not load");
+      })
+      .then(() => deps.agentManager.getAgent(agentId) ?? existing);
+    return await trackInitialization(agentId, {
+      promise: retry,
+      options: { broadcastTimeline: false },
+    });
   }
 
   // A close may have started after the first barrier observed no in-flight
@@ -138,11 +152,16 @@ export async function ensureAgentLoaded(
     return deps.agentManager.getAgent(agentId) ?? snapshot;
   })();
 
-  const pending: PendingAgentInitialization = { promise: initPromise, options: pendingOptions };
-  pendingAgentInitializations.set(agentId, pending);
+  return await trackInitialization(agentId, { promise: initPromise, options: pendingOptions });
+}
 
+async function trackInitialization(
+  agentId: string,
+  pending: PendingAgentInitialization,
+): Promise<ManagedAgent> {
+  pendingAgentInitializations.set(agentId, pending);
   try {
-    return await initPromise;
+    return await pending.promise;
   } finally {
     const current = pendingAgentInitializations.get(agentId);
     if (current === pending) {

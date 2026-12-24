@@ -15,7 +15,8 @@ import {
   type ProviderRegistration,
 } from "@getpaseo/plugin/server/provider";
 import { EngineError, ledgerTokens, type EngineAccepted, type EngineEvent } from "../engine/contract";
-import { commandList, piImageText, promptImages, promptText, replayItems, resolveBot } from "../cc/provider";
+import { commandList, promptText, resolveBot } from "../cc/provider";
+import { openingHistory, readBotHistory } from "../cc/history-page";
 import { searchBotHistory } from "../cc/history-search";
 import { ccToolDetail } from "../cc/tool-detail";
 import { CcUsageLedger, summaryKey } from "../cc/usage";
@@ -40,6 +41,7 @@ const CAPABILITIES = [
   "session.list",
   "session.revert.conversation",
   "session.search",
+  "session.history",
   "permission",
 ] as const;
 
@@ -555,14 +557,14 @@ function connection(
     publishCommands(s);
     const known = ledger(bot).usage(s.id);
     if (known) emit({ type: "session.usage", sessionId: s.id, usage: known });
+    // Without a replay the chat keeps the rows it has; whether there are older ones shows when they are asked for.
+    let older = true;
     if (input.history === "replay") {
-      for (const r of replayItems(engine.recent().filter(shown(s.hidden)))) {
-        const sent = r.item.type === "user_message" ? promptImages(r.item.text, profileDir) : null;
-        const it = sent ? { ...r.item, text: piImageText(sent.text), ...(sent.images.length ? { images: sent.images } : {}) } : r.item;
-        emit({ type: "timeline.item", sessionId: s.id, timestamp: r.timestamp, item: it });
-      }
+      const page = await openingHistory({ persistence: ccPersistence(bot, s.hidden), botsRoot: deps.botsRoot, optchatHome: deps.optchatHome }, () => engine.memory.root.length);
+      older = page.older;
+      for (const row of page.rows) emit({ type: "timeline.item", sessionId: s.id, ...row });
     }
-    emit({ type: "session.ready", requestId: input.requestId, sessionId: s.id });
+    emit({ type: "session.ready", requestId: input.requestId, sessionId: s.id, older });
     engine.resume();
   }
 
@@ -658,6 +660,15 @@ function connection(
       }
       case "sessions":
         emit({ type: "sessions", requestId: input.requestId, sessions: listCcSessions(input, deps.botsRoot, deps.optchatHome, deps.host.engines.keys(), "codex") });
+        return;
+      case "session.history":
+        // Older rows as the person scrolls up: a page of the bot's log, read only (history-page.ts).
+        try {
+          const page = await readBotHistory({ ...input, botsRoot: deps.botsRoot, optchatHome: deps.optchatHome });
+          emit({ type: "session.history", requestId: input.requestId, page });
+        } catch (error) {
+          emit({ type: "request.failed", requestId: input.requestId, error: { message: (error as Error).message } });
+        }
         return;
       case "session.search":
         try {

@@ -141,7 +141,9 @@ export function summariesLine(engine: EngineMenuEntry): string {
 export function summariesInfo(
   engine: EngineMenuEntry,
   chat: ChatRun | null,
-): { engine: string; label: string; how: string; choices: Array<"auto" | CompactorRunner>; model: string | null; claude?: string } | null {
+  /** Whether the host has Claude Code (bots.compactor `claudeCode`); undefined: not known, taken as yes. */
+  claudeCode?: boolean,
+): { engine: string; label: string; how: string; choices: Array<"auto" | CompactorRunner>; model: string | null; claude?: string; claudeThen?: string; noClaude?: boolean } | null {
   if (!engine.runners) return null;
   const own = engine.summaries.runner === "engine";
   const fixed = own ? engine.summaries.model : undefined;
@@ -152,8 +154,14 @@ export function summariesInfo(
     how: engine.summaries.how,
     choices: engine.runners,
     model: fixed ? `${fixed.id} · ${fixed.level}` : model ? `${model}${chat?.thinkingOptionId ? ` · ${chat.thinkingOptionId}` : ""}` : null,
-    ...(own && engine.summaries.claude ? { claude: engine.summaries.claude } : {}),
+    ...(own ? claudeWays(engine, claudeCode !== false) : {}),
   };
+}
+
+/** How a Claude compactor runs on an engine with its own completion: Claude Code, then the engine's own Claude; `noClaude`: neither is here. */
+function claudeWays({ summaries: s }: EngineMenuEntry, claudeCode: boolean): { claude?: string; claudeThen?: string; noClaude?: boolean } {
+  if (claudeCode) return { ...(s.claude ? { claude: s.claude } : {}), ...(s.claudeThen ? { claudeThen: s.claudeThen } : {}) };
+  return s.claudeThen ? { claude: s.claudeThen } : { noClaude: true };
 }
 
 /**

@@ -15,11 +15,18 @@ import { DynamicBorder, type ExtensionContext, type Theme } from '@earendil-work
 import { defaults, THINKING, type ProfileConfig } from './profiles.ts';
 import { invalid, isNumberKey, SETTING_KEYS, SETTINGS, type NumberKey, type SettingKey } from './settings.ts';
 import type { ModelChoice } from './compactor.ts';
+import { hostClaudeCode } from './claude-code-host.ts';
 import type { ThinkingLevel } from '@earendil-works/pi-agent-core';
 
 type Role = 'compactor';
 const ROLES: Record<Role, { label: string; description: string; applies: string }> = {
-  compactor: { label: 'Compactor model', description: 'Writes memory summaries and imports.', applies: 'Applies to the next summary.' },
+  compactor: {
+    label: 'Compactor model',
+    description: hostClaudeCode()
+      ? 'Writes memory summaries (a Claude model: on Claude Code when it can run here) and imports (on pi’s sign-in).'
+      : 'Writes memory summaries and imports.',
+    applies: 'Applies to the next summary.',
+  },
 };
 const modelName = (choice: ModelChoice) => `${choice.provider}/${choice.model}`;
 const showModel = (choice: ModelChoice) => `${modelName(choice)} · ${choice.thinking}`;

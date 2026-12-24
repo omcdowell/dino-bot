@@ -3,6 +3,7 @@
 // kept so a reload replays it through get_messages.
 import { readFileSync } from "node:fs";
 import readline from "node:readline";
+import { answerEntryCapture } from "./fake-pi-capture.mjs";
 
 const messages = [];
 const write = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
@@ -39,6 +40,7 @@ function runPrompt(command) {
 const lines = readline.createInterface({ input: process.stdin });
 for await (const line of lines) {
   const command = JSON.parse(line);
+  if (answerEntryCapture(command, messages, write)) continue;
   switch (command.type) {
     case "get_available_models":
       respond(command, { models: [{ provider: "e2e", id: "pi-image-model", name: "Pi image" }] });

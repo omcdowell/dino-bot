@@ -5,13 +5,14 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { linuxBotSession, makeExec, run, type Deps } from "../bot-restart/cli";
+import { linuxBotSession, makeExec, run, withUserBus, type Deps } from "../bot-restart/cli";
 
 const FAKES: Record<string, string> = {
   paseo: `#!/bin/bash
 echo "paseo $*" >> "$FAKE/calls"
 case "$1 $2" in
   "ls -g") n=$(( $(cat "$FAKE/lscount" 2>/dev/null || echo 0) + 1 )); echo $n > "$FAKE/lscount"
+           for e in "$FAKE/ls-error.$n.json" "$FAKE/ls-error.json"; do if [ -f "$e" ]; then cat "$e" >&2; exit 1; fi; done
            if [ -f "$FAKE/ls.$n.json" ]; then cat "$FAKE/ls.$n.json"; else cat "$FAKE/ls.json"; fi ;;
   "plugin reload") exit $(cat "$FAKE/reload-exit" 2>/dev/null || echo 0) ;;
   "plugin ls") cat "$FAKE/plugins.json" ;;
@@ -233,11 +234,142 @@ test("timeout: bots stay busy, exits 5 and does nothing", async () => {
   assert.equal(h.log()[0].ok, false);
 });
 
-test("paseo ls failing counts as busy (never acts blind)", async () => {
+const lsError = (code: string, message = "x") => ({ error: { code, message } });
+const TIMEOUT = lsError("DAEMON_UNREACHABLE", "Connection timed out");
+const DOWN = lsError("DAEMON_NOT_RUNNING", "Daemon is not running");
+const BUSY = [bot("Flint", "running")];
+const lsCalls = (h: ReturnType<typeof harness>) => h.calls().filter((c) => c.startsWith("paseo ls")).length;
+
+test("sign-in refused: waiting does not change it, so it stops at the first check and does nothing", async () => {
+  for (const verb of ["wait-idle", "plugin", "daemon"]) {
+    for (const code of ["AUTH_REQUIRED", "AUTH_FAILED"]) {
+      const h = harness();
+      h.set("ls-error.json", lsError(code));
+      assert.equal(await run([verb], h.deps), 1, verb);
+      assert.deepEqual(h.acted(), []);
+      assert.deepEqual(h.sleeps, []);
+      assert.match(h.result().error, new RegExp(`cannot tell whether a bot is mid-turn.*${code}`, "s"));
+      assert.equal(h.log()[0].ok, false);
+    }
+  }
+});
+
+test("a check without an answer does not end the wait: asked again, neither idle nor busy", async () => {
+  for (const verb of ["wait-idle", "plugin", "daemon"]) {
+    const h = harness();
+    h.set("ls-error.2.json", TIMEOUT); // idle, no answer, idle, idle: the two idle checks start again
+    assert.equal(await run([verb], h.deps), 0, verb);
+    assert.deepEqual(h.sleeps.slice(0, 3), [15_000, 15_000, 15_000]);
+    assert.equal(h.result().daemon, undefined);
+    if (verb === "wait-idle") assert.deepEqual(h.err, ["bot-restart: no answer from the DinoBot daemon, so not known who is mid-turn; asking again"]);
+  }
+});
+
+test("5 checks in a row without an answer end the wait, about a minute, with the reason", async () => {
+  // Bad output counts too. The words alone mean nothing: only the CLI's own error code does.
+  for (const error of [TIMEOUT, lsError("DAEMON_NOT_READY", "DAEMON_NOT_RUNNING"), "garbage"]) {
+    for (const verb of ["wait-idle", "plugin", "daemon"]) {
+      const h = harness();
+      h.set("ls-error.json", error);
+      assert.equal(await run([verb], h.deps), 1, verb);
+      assert.deepEqual(h.acted(), []);
+      assert.equal(lsCalls(h), 5);
+      assert.equal(h.sleeps.reduce((a, b) => a + b, 0), 60_000);
+      assert.match(h.result().error, /cannot tell whether a bot is mid-turn.*5 checks in a row without an answer/);
+      assert.doesNotMatch(h.result().error + h.err.join(), /busy/);
+    }
+  }
+});
+
+test("an answer starts the count of missing answers again", async () => {
   const h = harness();
-  h.set("ls.json", "garbage");
-  assert.equal(await run(["plugin", "--timeout", "30"], h.deps), 5);
-  assert.deepEqual(h.acted(), []);
+  for (const n of [1, 2, 3, 4, 6, 7, 8, 9]) h.set(`ls-error.${n}.json`, TIMEOUT);
+  h.set("ls.5.json", BUSY);
+  assert.equal(await run(["wait-idle"], h.deps), 0);
+  assert.equal(lsCalls(h), 11);
+});
+
+test("the timeout while the daemon does not answer: not known (exit 1), not 'still busy'", async () => {
+  const h = harness();
+  h.set("ls.1.json", BUSY);
+  for (const n of [2, 3]) h.set(`ls-error.${n}.json`, TIMEOUT);
+  assert.equal(await run(["wait-idle", "--timeout", "20"], h.deps), 1);
+  assert.doesNotMatch(h.result().error, /busy/);
+});
+
+test("the daemon goes away during the wait: one such check is not idle; back with a turn, it waits on", async () => {
+  for (const first of ["ls.1.json", "ls-error.1.json"]) {
+    const h = harness();
+    h.set(first, first === "ls.1.json" ? IDLE : TIMEOUT); // up, or up but slow
+    h.set("ls-error.2.json", DOWN);
+    h.set("ls-error.3.json", DOWN);
+    h.set("ls.4.json", BUSY);
+    assert.equal(await run(["wait-idle"], h.deps), 0);
+    assert.equal(lsCalls(h), 6, "4 busy, 5 and 6 idle");
+    assert.equal(h.result().daemon, undefined);
+  }
+});
+
+test("the daemon stays away for 5 checks: stopped. wait-idle is done; a restart or reload says so", async () => {
+  for (const verb of ["wait-idle", "daemon", "plugin"]) {
+    const h = harness();
+    h.set("ls.1.json", BUSY);
+    for (const n of [2, 3, 4, 5, 6]) h.set(`ls-error.${n}.json`, DOWN);
+    assert.equal(await run([verb], h.deps), verb === "wait-idle" ? 0 : 1);
+    assert.equal(lsCalls(h), 6);
+    assert.deepEqual(h.acted(), []);
+    if (verb === "wait-idle") assert.equal(h.result().daemon, "not running");
+    else assert.match(h.result().error, /is not running, so nothing was done/);
+  }
+});
+
+test("--now goes ahead when the daemon does not say who is mid-turn, and the log says it was not known", async () => {
+  for (const error of [TIMEOUT, DOWN, lsError("AUTH_REQUIRED")]) {
+    const h = harness();
+    h.set("ls-error.2.json", error); // 1: the names; 2: who is mid-turn; 3: is it back
+    assert.equal(await run(["agents", "Flint", "--now"], h.deps), 0);
+    assert.deepEqual(h.acted(), ["paseo agent reload flint-0000-0000"]);
+    assert.deepEqual(h.sleeps, []);
+    assert.equal(h.result().forced, true);
+    assert.match(h.result().daemon, error === DOWN ? /^not running$/ : /^not known who is mid-turn: /);
+  }
+});
+
+test("dry run without an answer: says so, never an empty busy list alone", async () => {
+  const h = harness();
+  h.set("ls-error.json", TIMEOUT);
+  assert.equal(await run(["daemon", "--dry-run"], h.deps), 1);
+  assert.match(h.err[0]!, /cannot tell whether a bot is mid-turn/);
+  const n = harness();
+  n.set("ls-error.2.json", TIMEOUT);
+  assert.equal(await run(["agents", "Flint", "--now", "--dry-run"], n.deps), 0);
+  assert.match(n.result().daemon, /not known who is mid-turn/);
+});
+
+test("daemon not running: no turns, so wait-idle is done (a busy Claude Code terminal still counts)", async () => {
+  const h = harness();
+  h.set("ls-error.json", { error: { code: "DAEMON_NOT_RUNNING", message: "Cannot connect" } });
+  assert.equal(await run(["wait-idle"], h.deps), 0);
+  assert.equal(h.result().daemon, "not running");
+  h.set("herdr.json", { result: { agents: [{ name: "cc-yoda", agent_status: "working" }] } });
+  assert.equal(await run(["wait-idle", "--timeout", "30"], h.deps), 5);
+  assert.match(h.result().error, /still busy: cc-yoda\(working\);/);
+});
+
+test("daemon not running: a restart or reload says so and does nothing (the daemon paseo asks may be another one)", async () => {
+  for (const verb of ["daemon", "plugin"]) {
+    const h = harness();
+    h.set("ls-error.json", { error: { code: "DAEMON_NOT_RUNNING", message: "Cannot connect" } });
+    assert.equal(await run([verb], h.deps), 1);
+    assert.deepEqual(h.acted(), []);
+    assert.match(h.result().error, /is not running, so nothing was done/);
+  }
+});
+
+test("withUserBus: the user's systemd is found from an empty shell; what is set stays", () => {
+  assert.deepEqual(withUserBus({ HOME: "/h" }, 7, () => true), { HOME: "/h", XDG_RUNTIME_DIR: "/run/user/7", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/7/bus" });
+  assert.deepEqual(withUserBus({ XDG_RUNTIME_DIR: "/x", DBUS_SESSION_BUS_ADDRESS: "y" }, 7, () => true), { XDG_RUNTIME_DIR: "/x", DBUS_SESSION_BUS_ADDRESS: "y" });
+  assert.deepEqual(withUserBus({}, 7, () => false), {});
 });
 
 test("lock: a live holder refuses a second run; a stale lock is taken over", async () => {

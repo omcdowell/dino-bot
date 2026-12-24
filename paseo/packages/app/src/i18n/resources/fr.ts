@@ -2451,4 +2451,7 @@ export const fr: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (dernière version), actuellement {{version}}",
+  },
 };

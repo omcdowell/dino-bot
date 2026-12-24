@@ -9,6 +9,12 @@ export interface AgentTimelineRow {
   readonly providerMessageId?: string;
 }
 
+/** Seqs a replayed row takes, when its provider gives them (agent-history.ts). */
+export interface AgentTimelineRowPosition {
+  start: number;
+  end: number;
+}
+
 export interface AgentTimelineCursor {
   epoch: string;
   seq: number;

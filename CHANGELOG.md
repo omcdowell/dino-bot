@@ -1,5 +1,47 @@
 # Changelog
 
+## v0.1.30
+
+**Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:
+`PASEO_HOME="$HOME/.dinobot/paseo" dinobot update`. From v0.1.30 on, plain `dinobot update` works.
+
+### Security
+
+- With encryption required (the default), the server answers 426 to plain HTTP from another machine before it looks at
+  the password, on every route behind the password and on file downloads; the health check, app updates and web files
+  still answer. Phones paired by QR code are not affected. Scripts on other machines that send the password over HTTP
+  are refused (fix/http-needs-encryption).
+- The app opens no direct connection to another machine without the key from the pairing code, in every build; a server
+  added by typing its address may need pairing again by QR code. The public app already did this.
+- A secrets folder belongs to one server home: a server refuses to start on another home's folder, removes only its own
+  local credential, and writes it back when it is deleted (fix/local-credential-owner).
+
+### Commands
+
+- `dinobot update` and `rollback` no longer wait 20 minutes when no bot is busy. The installed commands (`dinobot`,
+  `paseo`, `bot-dm`, `bot-room`, `bot-worker`, `bot-restart`) set their own install's folders, whatever the shell has
+  set. `paseo` refuses (exit 2) when the shell's `PASEO_HOME` or `PASEO_HOST` is another server's and neither `--home`
+  nor `--host` is given. When it cannot be known who is busy, the wait stops with the reason (fix/update-empty-shell).
+- A worker's report that `bot-dm` could not deliver is kept and sent again (fix/local-credential-owner).
+
+### Bots
+
+- A bot's chat opens with its history on every provider and scrolls up to its first message, also after the bot moved
+  to another one; older pages are read from the bot's log as they are needed, and search in the chat reaches them
+  (fix/history-on-open, fix/history-older, fix/history-pi).
+- "Sonnet (latest)" as a summary model: the newest Sonnet of the host's account, never a preview. A bot without a
+  summary model of its own follows the host's setting, read at each summary. The name in the app's setup screen comes
+  with the next app update (fix/summaries-latest-sonnet).
+- Memory summaries by a Claude model run on Claude Code when it is installed on the host, on exactly the model the bot
+  names, whatever engine the bot is on (fix/claude-summaries-on-claude-code). Antigravity: Claude Code, then Antigravity's
+  own Claude, then Gemini 4 Hydrogen low; `compactorRunner: "engine"` still means Antigravity only. pi: Claude Code, then
+  pi's own Anthropic sign-in or API key, then the light model of the chat's own provider, with one notice. Codex is
+  unchanged. A host without Claude Code keeps the routes it had. On hosts that have it, these summaries count towards
+  the Claude Code sign-in's usage.
+- Repeated Claude summaries read their shared text from the prompt cache instead of writing it again (one call at a
+  time until the cache is filled).
+- The bot's Edit sheet and `/status` say where Claude summaries run, and what follows when that fails.
+
 ## v0.1.29
 
 v0.1.28 was never published (its release build stopped in CI on a release-notes test that did not know candidate

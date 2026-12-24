@@ -179,7 +179,8 @@ describe("the summaries section, from the descriptor", () => {
       how: "agy -p, your Google plan",
       choices: ["auto", "engine", "pi"],
       model: "gemini-4-hydrogen · low",
-      claude: "agy -p, your Google plan",
+      claude: "Claude Code, your Claude sign-in",
+      claudeThen: "agy -p, your Google plan",
     });
     assert.deepEqual(summariesInfo(menuEngine("claude-code")!, { provider: "optchat-cc/opus" }), {
       engine: "claude-code",

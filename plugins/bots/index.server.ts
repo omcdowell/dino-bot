@@ -4,8 +4,7 @@ import { DataHost } from "./server/data-host";
 import { join } from "node:path";
 import { botsRoot } from "./server/data-root.mjs";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { BotsService, DaemonLists, LIST_CHANGE_EVENTS, setCcChatCreated, setClaudeCodeReady, setDefaultChatModel, type BotsPaseo } from "./server/bots";
-import { reloadIfHistory } from "./server/cc/history-reload";
+import { BotsService, DaemonLists, LIST_CHANGE_EVENTS, setClaudeCodeReady, setDefaultChatModel, type BotsPaseo } from "./server/bots";
 import { DmsService, type DmsPaseo } from "./server/dms";
 import { WorkersService, defaultRegistryPath, defaultWorkersRoot, herdrCli } from "./server/workers";
 import { herdrErrorReader } from "./server/worker-errors";
@@ -25,6 +24,9 @@ import { Extensions } from "./server/extensions";
 import { HerdrInstance } from "./server/herdr-instance";
 import { CcHost } from "./server/cc/engine";
 import { CcModels } from "./server/cc/models";
+import { CLAUDE_CODE_ENV, HOST_SETTINGS_ENV } from "pi-optchat/api";
+import { LatestSonnet, useLatestSonnet } from "./server/cc/latest-sonnet";
+import { ClaudeHelper } from "./server/cc/claude-helper";
 import { ViewCacheShim } from "./server/cc/view-cache";
 import { CcLauncher, ccModsDir, claudeLogin, claudePlanReady, claudeSignedIn, resetClaudeAuthCache } from "./server/cc/launch";
 import { setWorkerDefault, workerDefault } from "./server/worker-default";
@@ -44,7 +46,7 @@ import { createCodexUsageSource } from "./server/codex/usage-source";
 import { findCodex } from "./server/codex/cli";
 import { BotPrompts, onPath } from "./server/bot-prompt";
 import { stripProfiles } from "./server/bot-dm-block";
-import { botEnv, loadSettings, readSettingsAt, writeRoomFullTools } from "./server/settings";
+import { botEnv, loadSettings, readSettingsAt, settingsPath, writeRoomFullTools } from "./server/settings";
 import { isUserParty, setUserName } from "./shared/party";
 import { PushSlotNotifier, SLOT_SENDER, TICK_MS } from "./server/push-slot-notify";
 import { httpPush } from "./server/apns-push";
@@ -165,14 +167,6 @@ export default function contribute(server: PluginServerContext) {
   // Bots on Claude Code (provider optchat-cc): OptChat memory here, the TUI in herdr (server/cc/). A host with no pi
   // model chosen and a Claude plan login starts new bot chats there.
   setClaudeCodeReady(() => claudePlanReady(process.env));
-  // A new Claude Code or Antigravity chat for a bot with a history shows it (server/cc/history-reload.ts).
-  setCcChatCreated((bot, agentId) => {
-    void reloadIfHistory(bot.cwd, agentId, {
-      botsRoot: root,
-      optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
-      warn: (line) => console.warn(line),
-    });
-  });
   // A bot's profile has one holder: an engine switch (Claude Code <-> Antigravity <-> Codex) lets the other hosts' idle engines go.
   let agyHost: AgyHost | null = null;
   let codexHost: CodexHost | null = null;
@@ -202,6 +196,18 @@ export default function contribute(server: PluginServerContext) {
   // Cache marks in the view for bots that ask (cc.viewCache / DINOBOT_CC_VIEW_CACHE=1): started on the first one; off by default.
   const viewCache = new ViewCacheShim({ stateDir: join(root, ".cc"), warn: (line) => console.warn(line) });
   const ccMods = ccModsDir(process.env);
+  // "The newest Sonnet" as an exact id (server/cc/latest-sonnet.ts), asked for when a summary or a settings screen needs it.
+  const latest = new LatestSonnet({ file: join(root, ".claude-models.json"), warn: (line) => console.warn(`[bots] ${line}`) });
+  useLatestSonnet(latest);
+  // Where pi chats read the host's compaction model, for a profile that names none.
+  const hostSettings = settingsPath({ ...process.env, PASEO_BOTS_ROOT: root });
+  // pi bots' Claude summaries run on Claude Code too: pi-optchat asks for them on this socket (server/cc/claude-helper.ts).
+  const claudeHelper = new ClaudeHelper({
+    botsRoot: root,
+    optchatHome: process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"),
+    env: () => process.env,
+    warn: (line) => console.warn(line),
+  });
   // Each bot's Claude Code runs on the Claude Agent SDK in this daemon (the default) or as the TUI in herdr: cc.runtime
   // in its .bot.json, else DINOBOT_CC_RUNTIME (server/cc/runtime.ts). Rollback: DINOBOT_CC_RUNTIME=tui and a restart.
   const ccRuntimes = new CcRuntimes(
@@ -577,7 +583,7 @@ export default function contribute(server: PluginServerContext) {
           await agyHost.releaseIdle(bot);
           await codexHost.releaseIdle(bot);
         },
-        held: ({ profileDir }) => importHeld(limitsHost?.limits.snapshot(), importProvider(profileDir)),
+        held: ({ profileDir }) => importHeld(limitsHost?.limits.snapshot(), importProvider(profileDir, hostSettings)),
         announce: async (bot, text, id) => {
           const chat = lastApi && (await service.botChats(lastApi)).find((row) => row.bot.id === bot)?.chat;
           const timeline = chat && chat.status !== "running" ? lastApi!.agents.ref(chat.id).timeline : undefined;
@@ -606,6 +612,7 @@ export default function contribute(server: PluginServerContext) {
       readError: herdrErrorReader(herdr.env),
       readPane: herdrPaneReader(herdr.env),
       send: botDmSender(process.env, { from: NOTIFY_SENDER, kind: "info" }),
+      deliver: (worker, dm) => botDmSender(process.env, { from: `worker:${worker}`, kind: "report" })(dm),
       ownerOf: async (agentId) => (lastApi ? (await service.listWithOwners(lastApi)).ownerOf(agentId) : null),
       rateLimited: limitsHost ? (launch, error) => limitsHost.workerStalled(launch, error) : undefined,
     });
@@ -855,7 +862,9 @@ export default function contribute(server: PluginServerContext) {
     const base = roomed ?? request;
     // A bot's main chat (not a room session) also gets its "DinoBot bot" prompt section.
     const prompt = roomed ? null : botPrompts.envFor(request.cwd);
-    return { ...base, env: { ...base.env, ...botEnv(settings), ...(await herdr.agentEnv()), ...(prompt ?? {}) } };
+    await claudeHelper.ready;
+    const claude = !roomed && request.provider === PI_PROVIDER && claudeHelper.path ? { [CLAUDE_CODE_ENV]: claudeHelper.path } : null;
+    return { ...base, env: { ...base.env, ...botEnv(settings), ...(await herdr.agentEnv()), ...(prompt ?? {}), ...(claude ?? {}), [HOST_SETTINGS_ENV]: hostSettings } };
   });
   on("agent.turn_started", (event) => {
     rooms.turnStarted(event.agent.id);
@@ -874,6 +883,8 @@ export default function contribute(server: PluginServerContext) {
   // engines' processes are gone: an installed plugin runs in the daemon's own process, so nothing else ends them, and
   // one left over would hold its bot's chat beside the next instance's.
   return async () => {
+    // First: closing removes the socket file, which the next instance makes again.
+    claudeHelper.close();
     idle.close();
     clearInterval(roomsTimer);
     clearInterval(slotTimer);
@@ -884,7 +895,7 @@ export default function contribute(server: PluginServerContext) {
     busyFeed.stop();
     extensions.stop();
     limitsHost?.limits.stop();
-    const closes = { "Claude Code": ccRuntimes.close(), "Claude Code engines": ccHost.stop(), Antigravity: agyHost!.stop(), Codex: codexHost!.stop() };
+    const closes = { "Claude Code": ccRuntimes.close(), "Claude Code engines": ccHost.stop(), Antigravity: agyHost!.stop(), Codex: codexHost!.stop(), "the newest Sonnet": latest.close() };
     await Promise.all(Object.entries(closes).map(([what, p]) => p.catch((error: Error) => console.warn(`[bots] closing ${what}: ${error.message}`))));
     viewCache.close();
   };

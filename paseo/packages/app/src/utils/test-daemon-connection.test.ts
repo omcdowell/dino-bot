@@ -80,9 +80,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const first = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       undefined,
       probe.deps,
@@ -91,9 +91,9 @@ describe("test-daemon-connection connectToDaemon", () => {
 
     const second = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       undefined,
       probe.deps,
@@ -117,9 +117,9 @@ describe("test-daemon-connection connectToDaemon", () => {
 
     const result = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       undefined,
       deps,
@@ -174,9 +174,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     const { connectToDaemon } = await import("./test-daemon-connection");
     const result = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       { password: "shared-secret" },
       probe.deps,
@@ -217,7 +217,12 @@ describe("test-daemon-connection connectToDaemon", () => {
       "[::1]:6767",
     ]) {
       const result = await connectToDaemon(
-        { id: `direct:${endpoint}`, type: "directTcp", endpoint },
+        {
+          id: `direct:${endpoint}`,
+          type: "directTcp",
+          endpoint,
+          daemonPublicKeyB64: "ZGFlbW9uLXB1YmxpYy1rZXktZm9yLXRlc3RzLTAxMjM0NTY=",
+        },
         { password: "shared-secret", policy },
         probe.deps,
       );
@@ -237,9 +242,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     };
     const result = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       { trace },
       probe.deps,
@@ -254,9 +259,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     const resumeCursors = () => ({ heads: { e: "epoch", s: 4 } });
     const result = await connectToDaemon(
       {
-        id: "direct:lan:6767",
+        id: "direct:localhost:6767",
         type: "directTcp",
-        endpoint: "lan:6767",
+        endpoint: "localhost:6767",
       },
       { resumeCursors },
       probe.deps,
@@ -308,9 +313,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     await expect(
       connectToDaemon(
         {
-          id: "direct:lan:6767",
+          id: "direct:localhost:6767",
           type: "directTcp",
-          endpoint: "lan:6767",
+          endpoint: "localhost:6767",
         },
         { password: "wrong-secret" },
         probe.deps,
@@ -328,7 +333,11 @@ describe("test-daemon-connection connectToDaemon", () => {
       new DaemonAuthenticationError("pairing_ticket_invalid"),
       "Transport closed (code 4001)",
     );
-    const connection = { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767" } as const;
+    const connection = {
+      id: "direct:localhost:6767",
+      type: "directTcp",
+      endpoint: "localhost:6767",
+    } as const;
     const error = await connectToDaemon(
       connection,
       { pairingTicket: "ppt1.a.b.c" },
@@ -351,9 +360,9 @@ describe("test-daemon-connection connectToDaemon", () => {
     await expect(
       connectToDaemon(
         {
-          id: "direct:lan:6767",
+          id: "direct:localhost:6767",
           type: "directTcp",
-          endpoint: "lan:6767",
+          endpoint: "localhost:6767",
         },
         { password: "shared-secret" },
         probe.deps,
@@ -361,5 +370,19 @@ describe("test-daemon-connection connectToDaemon", () => {
     ).rejects.toMatchObject({
       message: "Transport error",
     });
+  });
+
+  it("creates no client for another machine's address without a daemon key", async () => {
+    const { connectToDaemon } = await import("./test-daemon-connection");
+    for (const useTls of [false, true]) {
+      await expect(
+        connectToDaemon(
+          { id: "direct:lan:6767", type: "directTcp", endpoint: "lan:6767", useTls },
+          { password: "shared-secret" },
+          probe.deps,
+        ),
+      ).rejects.toThrow(/scan the pairing code/i);
+    }
+    expect(probe.createdClients).toEqual([]);
   });
 });

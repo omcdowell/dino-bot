@@ -2419,4 +2419,7 @@ export const ja: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet（最新）、現在は {{version}}",
+  },
 } as const;

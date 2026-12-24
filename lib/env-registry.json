@@ -364,9 +364,17 @@
       "kind": "internal",
       "note": "optchat session wiring."
     },
+    "OPTCHAT_CLAUDE_CODE": {
+      "kind": "internal",
+      "note": "Set by the bots plugin for pi chats: the socket where Claude summaries run on Claude Code."
+    },
     "OPTCHAT_ENGINE_FILE": {
       "kind": "internal",
       "note": "optchat session wiring."
+    },
+    "OPTCHAT_HOST_SETTINGS": {
+      "kind": "internal",
+      "note": "Set by the bots plugin for pi chats, and for imports: the bots settings file, whose compaction model a bot without its own follows."
     },
     "OPTCHAT_HOME": {
       "kind": "override",
@@ -931,7 +939,7 @@
     },
     "PASEO_SECRETS_DIR": {
       "kind": "internal",
-      "note": "Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Unset: PASEO_HOME."
+      "note": "Where the daemon keeps its keys, password hash and tokens (DINOBOT_HOME/secrets); set in daemon.env. Belongs to one PASEO_HOME: a daemon with another home refuses to start on it. Unset: PASEO_HOME."
     },
     "PASEO_SERVER_ID": {
       "kind": "internal",

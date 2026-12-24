@@ -451,6 +451,41 @@ test("rewind routes replacement completion by source capability and subscription
   expect(unrelated.hasTimeline(agent.id)).toBe(false);
 }, 30_000);
 
+test("a reload tells every client showing the chat once, and its newest page starts them over", async () => {
+  await daemon.close();
+  daemon = await createTestPaseoDaemon({
+    isDev: true,
+    agentClients: { mock: new MockLoadTestAgentClient() },
+  });
+  const open = (clientId: string) =>
+    connect({ clientId, selective: true, timelineReplacementInvalidation: true });
+  const [reloading, passive] = [await open("reload-initiating"), await open("reload-passive")];
+  const agent = await reloading.client.createAgent({
+    provider: "mock",
+    cwd: "/tmp",
+    title: "Reload routing",
+    model: "ten-second-stream",
+  });
+  for (const connected of [reloading, passive])
+    await connected.setLegacyTimelineMembership([agent.id]);
+  const newest = () =>
+    passive.client.fetchAgentTimeline(agent.id, { direction: "tail", limit: 40 });
+  const { epoch } = await newest();
+  for (const connected of [reloading, passive]) connected.clear();
+
+  await reloading.client.refreshAgent(agent.id);
+  await Promise.all([reloading.barrier("reloading"), passive.barrier("passive")]);
+
+  for (const { messages } of [reloading, passive])
+    expect(messages.filter(({ type }) => type === "agent.timeline.replacement")).toHaveLength(1);
+  expect(passive.hasTimeline(agent.id)).toBe(false);
+  const page = await newest();
+  expect(page.epoch).not.toBe(epoch);
+  // An app that showed the chat empty takes "older" from this page only when it is a reset.
+  expect(page.reset).toBe(true);
+  expect((await newest()).reset).toBe(false);
+}, 30_000);
+
 test("subscription acknowledgements stay on the requesting socket of a retained session", async () => {
   const legacy = await connect({ clientId: "shared-client", selective: false });
   const capable = await connect({ clientId: "shared-client", selective: true });

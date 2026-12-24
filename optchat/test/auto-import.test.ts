@@ -102,8 +102,8 @@ test('defaults table: every row complete, import model never pricier than compac
     for (const k of ['main', 'worker', 'importCompaction'] as const) assert.equal(r[k].provider, r.provider, `${s}.${k}`);
     if ('compaction' in r) assert.equal(r.compaction.provider, r.provider, `${s}.compaction`);
   }
-  // Ongoing compactor (owner, 15 Nov): Sonnet medium on Claude (today 5.6), GPT-6.1 Sol low on ChatGPT, no default elsewhere.
-  const sonnet = { provider: 'anthropic', model: 'claude-sonnet-5-6', thinking: 'medium' };
+  // Ongoing compactor (owner, 15 Nov): the newest Sonnet, medium, on Claude, GPT-6.1 Sol low on ChatGPT, no default elsewhere.
+  const sonnet = { provider: 'anthropic', model: 'claude-sonnet', thinking: 'medium' };
   for (const s of ['claude-pro', 'claude-max', 'anthropic-api'] as const) assert.deepEqual(resolveModels(s).compaction, sonnet, s);
   assert.deepEqual(resolveModels('chatgpt').compaction, { provider: 'openai-codex', model: 'gpt-6.1-sol', thinking: 'low' });
   for (const s of SUBSCRIPTIONS.filter(s => !['claude-pro', 'claude-max', 'anthropic-api', 'chatgpt'].includes(s)))

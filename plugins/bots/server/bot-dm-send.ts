@@ -33,7 +33,7 @@ export function botDmBin(env: NodeJS.ProcessEnv = process.env): string {
  * Real sender: `bot-dm <bot> --from <system sender> --kind <kind> --id <id> --text …`, outside any
  * Paseo agent. `as`: the system sender and kind (push-slot-notify: worker:push-slot, resume).
  */
-export function botDmSender(env: NodeJS.ProcessEnv = process.env, as: { from: string; kind: "info" | "resume" }): DmSend {
+export function botDmSender(env: NodeJS.ProcessEnv = process.env, as: { from: string; kind: "info" | "resume" | "report" }): DmSend {
   return ({ to, id, text }) =>
     new Promise((resolve) => {
       const childEnv = { ...env };

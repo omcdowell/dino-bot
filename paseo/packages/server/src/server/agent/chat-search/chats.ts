@@ -40,9 +40,20 @@ export interface ChatSearchCandidate {
  * belongs to one chat, not one per engine.
  */
 export function chatHistoryKey(
-  persistence: { provider: string; sessionId: string; nativeHandle?: unknown } | null | undefined,
+  persistence:
+    | {
+        provider: string;
+        sessionId: string;
+        nativeHandle?: unknown;
+        metadata?: Record<string, unknown>;
+      }
+    | null
+    | undefined,
 ): string | null {
   if (!persistence) return null;
+  // A bot's pi chat has a session file too, but shows the bot's log, like the bot's chats on other engines.
+  const log = persistence.metadata?.pluginProviderPersistence;
+  if (log !== undefined) return `plugin:${JSON.stringify(log)}`;
   if (typeof persistence.nativeHandle === "string" && persistence.nativeHandle)
     return `file:${persistence.nativeHandle}`;
   return persistence.sessionId || null;

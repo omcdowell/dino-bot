@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
 
+# A shell under an installed daemon exports that daemon's secrets folder; a dev daemon has its own.
+unset PASEO_SECRETS_DIR
+
 default_dev_paseo_root() {
   git rev-parse --show-toplevel 2>/dev/null || pwd
 }

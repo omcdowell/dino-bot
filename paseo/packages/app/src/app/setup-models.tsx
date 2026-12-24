@@ -8,6 +8,7 @@ import {
   View,
   type PressableStateCallbackType,
 } from "react-native";
+import { useTranslation } from "react-i18next";
 import { useLocalSearchParams, useRouter, type Href } from "expo-router";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
@@ -24,6 +25,7 @@ import {
   filterModels,
   findModel,
   initialPicks,
+  modelsForRole,
   modelsLead,
   pickModel,
   previousStep,
@@ -106,7 +108,8 @@ export default function SetupModelsScreen() {
     if (fromSettings) return void next();
     const prev = previousStep(RELEASE_POLICY.onboardingSteps, "models");
     // pick=1: the sign-in list itself, even when the computer is signed in (it skips itself on first run).
-    if (prev && serverId) router.replace(`${stepRoute(prev, serverId)}${prev === "signin" ? "&pick=1" : ""}` as Href);
+    if (prev && serverId)
+      router.replace(`${stepRoute(prev, serverId)}${prev === "signin" ? "&pick=1" : ""}` as Href);
     else void next();
   }, [router, serverId, next, fromSettings]);
 
@@ -159,7 +162,10 @@ export default function SetupModelsScreen() {
   const handleSave = useCallback(() => void save(), [save]);
   const closePicker = useCallback(() => setPicking(null), []);
 
-  const listed = useMemo(() => (answer ? filterModels(answer.models, query) : []), [answer, query]);
+  const listed = useMemo(
+    () => (answer ? filterModels(modelsForRole(answer.models, picking), query) : []),
+    [answer, picking, query],
+  );
   const choose = useCallback(
     (model: PiModel) => {
       if (!picking) return;
@@ -336,6 +342,13 @@ function itemStyle({ pressed }: PressableStateCallbackType) {
   return [styles.item, pressed && styles.pressed];
 }
 
+/** The model's name; "Sonnet (latest), now 5.6" in the app's language. */
+function useModelName(model: PiModel | null | undefined): string | null {
+  const { t } = useTranslation();
+  if (!model) return null;
+  return model.latest ? t("setupModels.latestSonnet", { version: model.latest }) : model.name;
+}
+
 /** One role (bots, compaction, herdr subagents): its model and, if the model has any, effort. */
 function RoleCard({
   role,
@@ -351,13 +364,14 @@ function RoleCard({
   onEffort: (role: ModelRole, level: string) => void;
 }) {
   const handlePick = useCallback(() => onPick(role), [onPick, role]);
+  const name = useModelName(model);
   return (
     <View style={styles.card} testID={`setup-models-${role}`}>
       <Text style={styles.title}>{ROLE_COPY[role].title}</Text>
       <Text style={styles.body}>{ROLE_COPY[role].hint}</Text>
       <Pressable onPress={handlePick} style={pickerStyle} testID={`setup-models-${role}-model`}>
         <View style={styles.pickerText}>
-          <Text style={styles.value}>{model ? model.name : "Pick a model"}</Text>
+          <Text style={styles.value}>{name ?? "Pick a model"}</Text>
           {pick ? <Text style={styles.body}>{`${pick.provider}/${pick.model}`}</Text> : null}
         </View>
         <Text style={styles.change}>Change</Text>
@@ -410,14 +424,13 @@ function ModelRow({
   onChoose: (model: PiModel) => void;
 }) {
   const handlePress = useCallback(() => onChoose(model), [onChoose, model]);
+  const name = useModelName(model);
   const efforts = model.levels.length
     ? ` · effort ${model.levels.join(", ")}`
     : " · no effort setting";
   return (
     <Pressable onPress={handlePress} style={itemStyle}>
-      <Text
-        style={on ? styles.valueSelected : styles.value}
-      >{`${on ? "✓ " : ""}${model.name}`}</Text>
+      <Text style={on ? styles.valueSelected : styles.value}>{`${on ? "✓ " : ""}${name}`}</Text>
       <Text style={styles.body}>{`${model.provider}/${model.id}${efforts}`}</Text>
     </Pressable>
   );

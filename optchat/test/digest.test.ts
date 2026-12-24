@@ -129,3 +129,12 @@ test('by default every tool call and its full result are logged, the result capp
     assert.ok(result.length <= CAP && result.startsWith('bash: head') && result.endsWith('x tail'));
     assert.match(result, /characters omitted; head and tail retained/);
   }));
+
+test('a failed call keeps its error mark, so a reopened chat shows it as failed', () =>
+  withMemory(memory => {
+    const log = new RunLog(memory, false);
+    log.write(assistant([call('1', 'read', { path: 'gone' })]));
+    log.write(output('1', 'read', 'no such file', true));
+    log.end();
+    assert.equal(memory.root[1].text, 'read: [error] no such file');
+  }));

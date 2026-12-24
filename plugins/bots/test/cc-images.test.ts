@@ -15,7 +15,6 @@ import { userText } from "pi-optchat/api";
 import { register as registerView } from "../claude-code/view/hooks/register.js";
 
 const TMP = mkdtempSync(join(tmpdir(), "cc-images-"));
-const tick = (ms = 20) => new Promise((r) => setTimeout(r, ms));
 const cleanup: Array<() => Promise<void>> = [];
 after(async () => {
   for (const c of cleanup) await c().catch(() => {});
@@ -101,15 +100,22 @@ async function botProvider(name: string) {
     await host.close();
   });
   const events: ProviderEvent[] = [];
-  conn.onEvent((e) => events.push(e));
-  return { root, host, conn, events, profileDir: join(optchatHome, "profiles", "kit") };
+  // A chat is open once the provider says so; its history rows come before that.
+  const opened = new Promise<void>((resolve, reject) => {
+    conn.onEvent((e) => {
+      events.push(e);
+      if (e.type === "session.ready") resolve();
+      else if (e.type === "request.failed") reject(new Error(e.error.message));
+    });
+  });
+  return { root, host, conn, events, opened, profileDir: join(optchatHome, "profiles", "kit") };
 }
 
 describe("cc provider: images on the timeline", () => {
   it("a tool's images go on its tool row, once it is done; the result text is not cut again", async () => {
-    const { root, host, conn, events } = await botProvider("p1");
+    const { root, host, conn, events, opened } = await botProvider("p1");
     await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "skip", config: { cwd: join(root, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } });
-    await tick(50);
+    await opened;
     const engine = host.engines.get("kit")!;
     const post = (path: string, body: unknown) => engine.handle("POST", path, new URLSearchParams(), body);
     await post("/turn", { running: true, typed: true, text: "look", origin: "composer" });
@@ -130,7 +136,7 @@ describe("cc provider: images on the timeline", () => {
   });
 
   it("a reopened chat's user messages carry the images the person sent, by the file kept in the profile", async () => {
-    const { root, host, conn, events, profileDir } = await botProvider("p2");
+    const { root, host, conn, events, opened, profileDir } = await botProvider("p2");
     const text = promptText(
       [
         { type: "text", text: "this layout" },
@@ -142,7 +148,7 @@ describe("cc provider: images on the timeline", () => {
     const engine = await host.engine("kit", profileDir, { env: {}, botDir: join(root, "kit") });
     await engine.handle("POST", "/append", new URLSearchParams(), { messages: [{ kind: "user", text }, { kind: "talk", text: "Done." }, { kind: "user", text: "[image: /gone.png (read the file to see it)]" }] });
     await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "replay", config: { cwd: join(root, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } });
-    await tick(50);
+    await opened;
     const items = events.flatMap((e) => (e.type === "timeline.item" ? [e.item as any] : []));
     assert.deepEqual(
       items.map((i) => [i.type, i.text, i.images]),
@@ -156,7 +162,7 @@ describe("cc provider: images on the timeline", () => {
   });
 
   it("a reopened chat shows an image sent while the bot ran on pi, and a note for one pi did not keep", async () => {
-    const { root, host, conn, events, profileDir } = await botProvider("p4");
+    const { root, host, conn, events, opened, profileDir } = await botProvider("p4");
     // What pi-optchat now logs for a pi user message with an image (and Pi's resize note).
     const kept = userText(
       [
@@ -175,7 +181,7 @@ describe("cc provider: images on the timeline", () => {
       ],
     });
     await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "replay", config: { cwd: join(root, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } });
-    await tick(50);
+    await opened;
     const items = events.flatMap((e) => (e.type === "timeline.item" ? [e.item as any] : []));
     assert.deepEqual(
       items.map((i) => [i.type, i.text, i.images]),
@@ -189,14 +195,14 @@ describe("cc provider: images on the timeline", () => {
   });
 
   it("a reopened chat shows the sent images and the tool rows together", async () => {
-    const { root, host, conn, events, profileDir } = await botProvider("p3");
+    const { root, host, conn, events, opened, profileDir } = await botProvider("p3");
     const text = promptText([{ type: "text", text: "look" }, { type: "image", data: PNG, mimeType: "image/png" }], profileDir);
     const engine = await host.engine("kit", profileDir, { env: {}, botDir: join(root, "kit") });
     await engine.handle("POST", "/append", new URLSearchParams(), {
       messages: [{ kind: "user", text }, { kind: "tool", text: 'Bash {"command":"ls"}' }, { kind: "echo", text: "Bash: a.txt" }, { kind: "talk", text: "Seen." }],
     });
     await conn.send({ type: "session.open", requestId: "r1", sessionId: "s1", history: "replay", config: { cwd: join(root, "kit"), env: {}, mcpServers: {}, settings: {}, persist: true } });
-    await tick(50);
+    await opened;
     const items = events.flatMap((e) => (e.type === "timeline.item" ? [e.item as any] : []));
     assert.deepEqual(
       items.map((i) => [i.type, i.type === "tool_call" ? i.status : i.text, i.images]),

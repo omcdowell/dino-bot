@@ -33,6 +33,7 @@ import type {
   ProviderRuntimeSettings,
 } from "./provider-launch-config.js";
 import { PiRpcAgentClient } from "./providers/pi/agent.js";
+import { readBotHistoryPage, searchBotHistory } from "./agent-history.js";
 import { ToolPolicyUnsupportedError, mergeProviderOptions } from "./provider-options.js";
 import {
   AGENT_PROVIDER_DEFINITIONS,
@@ -145,11 +146,18 @@ const UNSUPPORTED_PROVIDER_CONTRACT: ProviderContract = {
   supportsExactMcpPreapproval: false,
 };
 
+/** The configured provider a bot on pi runs (plugins/bots/shared/engines.ts PI_PROVIDER). */
+const PI_BOT_PROVIDER = "optchat";
+
 const PROVIDER_CLIENT_FACTORIES: Record<string, ProviderClientFactory> = {
-  pi: (logger, runtimeSettings) =>
+  pi: (logger, runtimeSettings, options) =>
     new PiRpcAgentClient({
       logger,
       runtimeSettings,
+      // Only pi as DinoBot's bots run it replays a bot's log; plain pi agents replay their own session.
+      ...(options?.customProvider?.id === PI_BOT_PROVIDER
+        ? { botLog: { readPage: readBotHistoryPage, search: searchBotHistory } }
+        : {}),
     }),
 };
 
@@ -376,6 +384,8 @@ export function wrapSessionProvider(provider: AgentProvider, inner: AgentSession
         yield mapStreamEvent(provider, event);
       }
     },
+    hasOlderHistory: inner.hasOlderHistory?.bind(inner),
+    readHistoryPage: inner.readHistoryPage?.bind(inner),
     getRuntimeInfo: async () => mapRuntimeInfo(provider, await inner.getRuntimeInfo()),
     getAvailableModes: () => inner.getAvailableModes(),
     getCurrentMode: () => inner.getCurrentMode(),

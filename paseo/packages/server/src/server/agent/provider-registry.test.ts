@@ -11,6 +11,7 @@ import type {
 const mockState = vi.hoisted(() => {
   interface ConstructorEntry {
     runtimeSettings?: unknown;
+    botLog?: unknown;
 
     commandsRpcType?: unknown;
   }
@@ -49,6 +50,7 @@ vi.mock("./providers/pi/agent.js", () => ({
 
     constructor(options: {
       runtimeSettings?: unknown;
+      botLog?: unknown;
 
       commandsRpcType?: unknown;
     }) {
@@ -59,6 +61,7 @@ vi.mock("./providers/pi/agent.js", () => ({
       if (options.commandsRpcType !== undefined) {
         entry.commandsRpcType = options.commandsRpcType;
       }
+      if (options.botLog) entry.botLog = options.botLog;
       mockState.constructorArgs.pi.push(entry);
     }
 
@@ -965,4 +968,22 @@ describe("fetchCatalog", () => {
     expect(catalog.models.map((model) => model.id)).toEqual(["catalog-model"]);
     expect(catalog.modes.map((mode) => mode.id)).toEqual(["ask"]);
   });
+});
+
+test("only the provider bots run on pi reads bot logs", () => {
+  const registry = buildProviderRegistry(logger, {
+    providerOverrides: {
+      optchat: { extends: "pi", label: "OptChat" },
+      zai: { extends: "pi", label: "ZAI" },
+    },
+  });
+  mockState.constructorArgs.pi = [];
+
+  for (const id of ["pi", "zai", "optchat"]) registry[id]?.createClient(logger);
+
+  expect(mockState.constructorArgs.pi.map((entry) => entry.botLog !== undefined)).toEqual([
+    false,
+    false,
+    true,
+  ]);
 });

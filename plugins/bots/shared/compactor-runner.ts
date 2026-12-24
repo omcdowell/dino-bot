@@ -9,7 +9,7 @@
  *   turn. Only valid for such engines: a Claude Code bot's `"engine"` is ignored (and refused when set from the app).
  * - `pi`: the host's pi CLI answers it (server/cc/pi-runner.ts) with the profile's compactor model verbatim, on the host's
  *   pi sign-in, so any model pi has (a cheap ChatGPT or local one) can write the summaries. Never a Claude model (pi is
- *   no longer used for Anthropic, 22 Dec): those run the bot's own way (resolveRunner).
+ *   no longer used for Anthropic, 22 Dec): those run on Claude Code (resolveRunner; server/cc/claude-route.ts).
  *
  * Per bot: OptChat profile `config.json` `compactorRunner`. Global default: bots settings `compactorRunner` (Claude
  * Code bots only). Absent: automatic; for an engine with its own completion that is pi when the profile names a
@@ -74,7 +74,7 @@ export function compactorChosen(raw: unknown): boolean {
   return !!r && r.setup !== true && typeof r.compactor?.provider === "string" && typeof r.compactor?.model === "string";
 }
 
-/** `anthropic`: a Claude compactor that would have gone to pi, kept on the bot's own Claude route instead (CR1). */
+/** `anthropic`: a Claude compactor that would have gone to pi, run on Claude Code instead (CR1, CS1). */
 export type RunnerWhy = "bot" | "model" | "host" | "default" | "anthropic";
 
 /**
@@ -86,7 +86,7 @@ export type RunnerWhy = "bot" | "model" | "host" | "default" | "anthropic";
  * - Otherwise (Claude Code): the bot's own setting; else pi when the model is not one Claude Code can run (it used to
  *   fall back to Haiku silently); else the host default; else in-session.
  * - Then (CR1): pi is never the runner of a Claude compactor (isClaudeCompactor): in-session on Claude Code, the
- *   engine's Claude route on an engine with its own completion (why "anthropic").
+ *   engine's Claude routes on an engine with its own completion (why "anthropic"; Claude Code first, CS1).
  */
 export function resolveRunner(input: {
   bot: CompactorRunner | null;
@@ -98,8 +98,8 @@ export function resolveRunner(input: {
 }): { runner: CompactorRunner; why: RunnerWhy } {
   const r = resolvePlain(input);
   // The owner, 21-22 Dec: "pi is no longer used for Anthropic". A Claude compactor runs the way Anthropic already runs
-  // for the bot: Claude Code in its own session; an engine with its own completion on its Claude route (agy's own Claude
-  // models; for Codex, one Claude Code call on the SDK the Claude Code bots run on: server/cc/claude-complete.ts).
+  // for the bot: Claude Code in its own session; an engine with its own completion on its Claude routes (one Claude
+  // Code call on the SDK the Claude Code bots run on, server/cc/claude-route.ts; for Antigravity then agy's own Claude).
   if (r.runner === "pi" && isClaudeCompactor(input.compactor)) return { runner: input.ownEngine === true ? "engine" : "in-session", why: "anthropic" };
   return r;
 }

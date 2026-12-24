@@ -5,6 +5,7 @@
  * selected home points at a dead supervisor owner.
  */
 
+import "../../../scripts/drop-live-daemon-env.mjs";
 import assert from "node:assert";
 import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync } from "node:fs";

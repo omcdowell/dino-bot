@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import "../../../scripts/drop-live-daemon-env.mjs";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import { createServer } from "node:http";

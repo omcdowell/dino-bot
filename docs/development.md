@@ -31,6 +31,13 @@ the worker is SIGKILLed or its pane closed. Setting `DINOBOT_HOME` matters too: 
 lab daemon runs the install's bots and fires its schedules (two `setsid` lab daemons did, for
 two weeks, in December).
 
+The commands in an install's `bin/` (`paseo`, `bot-dm`, `bot-restart`, ...) always reach that install,
+so they work from an empty shell. In a shell whose `PASEO_HOME` or `PASEO_HOST` is another daemon's, `paseo`
+refuses every command (exit 2) until you say which daemon you mean: `paseo ... --home <lab>/paseo` or
+`--host 127.0.0.1:<port>` for a lab daemon (or run the checkout's CLI). `localhost` and the tailnet
+name or address, with the install's own port, are not another daemon's. The other commands still
+reach their own install. The lab's own agents get `<lab>/bin` first on PATH, for `bot-dm`, `bot-room` and `bot-worker`.
+
 Test daemons follow the same rule. The Playwright and Vitest helpers set `PASEO_OWNER_PID` and
 listen on 127.0.0.1. `test/e2e-*.sh` source `test/e2e-owner.sh`: it stops what the script
 started by recorded process group, from the `EXIT`/`INT`/`TERM`/`HUP` traps and from a detached

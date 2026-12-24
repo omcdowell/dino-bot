@@ -16,8 +16,8 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { sendWith, Turns } from "pi-optchat/api";
-import { isUnknownModel, ModelFallback } from "../cc/claude-model";
-import { sdkClaudeComplete, type ClaudeComplete } from "../cc/claude-complete";
+import type { ClaudeComplete } from "../cc/claude-complete";
+import { claudeCodeRoute } from "../cc/claude-route";
 import { MemoryHost, compactionUsage, ownCompactorOf, type CcEngineOptions, type InboxItem } from "../cc/memory-host";
 import { marked } from "../cc/turn-text";
 import { EngineError, type EngineAccepted, type EngineEvent, type EngineMessage, type EngineSession, type EngineUsage } from "../engine/contract";
@@ -46,6 +46,8 @@ export interface CodexEngineOptions extends CcEngineOptions {
   complete?: typeof codexComplete;
   /** A Claude compactor's summaries (CR1): one Claude Code call (default: the Claude Agent SDK, cc/claude-complete.ts). */
   claudeComplete?: ClaudeComplete;
+  /** Test seam: whether this computer has Claude Code (default: findClaude). */
+  claudeInstalled?: () => boolean;
 }
 
 type Entry = {
@@ -103,8 +105,6 @@ export class CodexEngine extends MemoryHost {
 
   private constructor(bot: string, dir: string, turns: Turns, readonly codexOpts: CodexEngineOptions) {
     const runComplete = codexOpts.complete ?? codexComplete;
-    const claudeComplete = codexOpts.claudeComplete ?? sdkClaudeComplete();
-    const claudeModel = new ModelFallback();
     const late: { engine?: CodexEngine } = {};
     const read = codexOpts.models;
     const listed = modelListWait(() => codexOpts.catalogue?.() ?? null, read && (() => read(late.engine!.opts.env ?? process.env)));
@@ -137,33 +137,10 @@ export class CodexEngine extends MemoryHost {
     super(bot, dir, turns, {
       ...codexOpts,
       // A Claude compactor (CR1: never pi; Codex has no Claude of its own): one Claude Code call on the SDK and route
-      // the Claude Code bots already use. Failing, Codex's own summary model runs it (MemoryHost.runClaude).
-      ownCompactor: ownCompactorOf("Codex", () => late.engine?.summaryModelLabel(), complete, {
-        label: (c) => `${claudeModel.shown(c.model)} (Claude Code)`,
-        run: async (c, system, prompt, signal) => {
-          const ask = (model: string) =>
-            claudeComplete({
-              system,
-              prompt,
-              model,
-              effort: c.thinking,
-              cwd: join(dir, "claude-summaries"),
-              ...(codexOpts.botDir ? { botDir: codexOpts.botDir } : {}),
-              env: { ...(late.engine!.opts.env ?? process.env) },
-              signal,
-            });
-          const r = await ask(claudeModel.model(c.model)).catch((error) => {
-            const alias = isUnknownModel(String((error as Error)?.message ?? error)) ? claudeModel.refused(c.model) : null;
-            if (!alias) throw error;
-            return ask(alias);
-          });
-          if (r.model) claudeModel.ran(c.model, r.model);
-          const u = r.usage ?? {};
-          const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x > 0 ? x : 0);
-          const tokens = { input_tokens: n(u.input_tokens), output_tokens: n(u.output_tokens), cache_read_input_tokens: n(u.cache_read_input_tokens), cache_creation_input_tokens: n(u.cache_creation_input_tokens) };
-          return { text: r.text, tokens, model: r.model ?? c.model, costUsd: r.costUsd ?? null, engine: "Claude Code" };
-        },
-      }),
+      // the Claude Code bots already use (cc/claude-route.ts). Failing, Codex's own summary model runs it (MemoryHost.runClaude).
+      ownCompactor: ownCompactorOf("Codex", () => late.engine?.summaryModelLabel(), complete, [
+        claudeCodeRoute({ dir, botDir: codexOpts.botDir, env: () => late.engine?.opts.env ?? codexOpts.env ?? process.env, complete: codexOpts.claudeComplete, installed: codexOpts.claudeInstalled }),
+      ]),
     });
     late.engine = this;
 

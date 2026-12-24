@@ -756,6 +756,12 @@ test("inputs with images are claimed too, including /skill: commands and Pi's im
       log.map(entry => entry.kind),
       ['user', 'talk', 'user', 'talk'],
     );
+    // The Pi session's user messages carry the ids of their log entries, so a host can match the two without comparing text.
+    assert.deepEqual(
+      manager.getEntries().flatMap(e => (e.type === 'message' && e.message.role === 'user' ? [(e.message as { receipt?: string }).receipt] : [])),
+      log.filter(entry => entry.kind === 'user').map(entry => entry.receipt),
+    );
+    assert.ok(log[0].receipt && log[0].receipt !== log[2].receipt);
     // The image is kept in the profile and named by path (as a Claude Code bot logs it), so it survives an engine switch.
     const kept = readdirSync(join(dir, 'profiles', 'fixture', 'images'));
     assert.equal(kept.length, 1);

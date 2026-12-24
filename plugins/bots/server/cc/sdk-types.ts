@@ -39,6 +39,20 @@ export interface SdkOptions {
   abortController?: AbortController;
 }
 
+export interface SdkTextBlock {
+  type: "text";
+  text: string;
+  /** Anthropic's prompt cache mark: the request up to here is cached. */
+  cache_control?: { type: "ephemeral" };
+}
+
+/** A user message given as text blocks (claude-complete.ts). */
+export interface SdkBlocksMessage {
+  type: "user";
+  message: { role: "user"; content: SdkTextBlock[] };
+  parent_tool_use_id: null;
+}
+
 export interface SdkUserMessage {
   type: "user";
   message: { role: "user"; content: string };
@@ -60,9 +74,11 @@ export interface SdkMessage {
 export interface SdkQuery extends AsyncIterable<unknown> {
   interrupt(): Promise<unknown>;
   close(): void;
+  /** The models Claude Code offers, without a model call; `resolvedModel` is an alias's exact id (absent in older ones). */
+  supportedModels?(): Promise<Array<{ value: string; resolvedModel?: string }>>;
 }
 
 export interface ClaudeSdk {
   /** A streaming-input session (sdk-runtime.ts), or one prompt (claude-complete.ts). */
-  query(params: { prompt: string | AsyncIterable<SdkUserMessage>; options: SdkOptions }): SdkQuery;
+  query(params: { prompt: string | AsyncIterable<SdkUserMessage> | AsyncIterable<SdkBlocksMessage>; options: SdkOptions }): SdkQuery;
 }

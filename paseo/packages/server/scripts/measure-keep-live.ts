@@ -18,6 +18,7 @@
  * turn finished on the client, when every chat was current, the cost of opening a background chat
  * afterwards, and the same after the link drops for 10, 30 and 60 s while the chats work.
  */
+import "../../../scripts/drop-live-daemon-env.mjs";
 import { writeFileSync } from "node:fs";
 import { MockLoadTestAgentClient } from "../src/server/agent/providers/mock-load-test-agent.js";
 import { DaemonClient } from "../src/server/test-utils/daemon-client.js";

@@ -31,12 +31,15 @@ import {
   type SummariesInfo,
 } from "../shared/manage-rpc";
 import {
-  compactorFromModelId,
+  compactorAfterPick,
   compactorLabel,
-  compactorModelId,
+  compactorName,
+  pickerCompactor,
   ownEngine,
   runnerLabel,
   runnerNote,
+  selfClaudeNote,
+  type ShownCompactor,
   runnerPreview,
 } from "../shared/compactor";
 import { roomsSetMembersRpc } from "../shared/rooms/rpc";
@@ -163,10 +166,10 @@ function CompactorField({
 }: {
   c: Colors;
   serverId: string;
-  value: Compactor | null;
+  value: ShownCompactor | null;
   dirty: boolean;
   extras: HostExtras;
-  onChange(next: Compactor): void;
+  onChange(next: ShownCompactor): void;
 }) {
   const Picker = extras.ModelPickerField;
   return (
@@ -184,12 +187,14 @@ function CompactorField({
           <Picker
             serverId={serverId}
             provider="optchat"
-            modelId={compactorModelId(value)}
+            // The newest Sonnet: its name and version now; the picker itself shows the exact model.
+            label={compactorName(value) === value.model ? undefined : compactorName(value)}
+            modelId={pickerCompactor(value)}
             thinkingId={value.thinking}
             thinkingLabel="Thinking"
             testID="bots-sheet-compactor-picker"
             onChange={({ modelId, thinkingId }) => {
-              const next = compactorFromModelId(modelId, thinkingId);
+              const next = compactorAfterPick(value, modelId, thinkingId);
               if (next) onChange(next);
             }}
           />
@@ -226,7 +231,7 @@ function CompactorRunnerField({
 }: {
   c: Colors;
   value: CompactorRunnerSetting;
-  compactor: Compactor;
+  compactor: ShownCompactor;
   hostRunner: CompactorRunner | null;
   engine: SummariesInfo;
   /** The bot's profile names its own compactor (bots.compactor `compactorChosen`). */
@@ -284,18 +289,24 @@ function SummariesFields({
   loadedRunner,
   onRunner,
   pickedEngine,
+  claudeCode,
+  chosen,
 }: {
   c: Colors;
   serverId: string;
   extras: HostExtras;
-  compactor: Compactor | null;
+  compactor: ShownCompactor | null;
   compactorDirty: boolean;
-  onCompactor(next: Compactor): void;
+  onCompactor(next: ShownCompactor): void;
   runner: CompactorRunnerSetting | null;
   loadedRunner: { runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo; chosen?: boolean } | null;
   onRunner(next: CompactorRunnerSetting): void;
   /** The engine picked in the sheet (null: not known yet). */
   pickedEngine: EngineMenuEntry | null;
+  /** The host has Claude Code: a Claude compaction model runs on it (undefined: an older host). */
+  claudeCode: boolean | undefined;
+  /** The profile names its own compaction model (bots.compactor `compactorChosen`). */
+  chosen: boolean;
 }) {
   const saved = loadedRunner?.engine ?? null;
   const field = <CompactorField c={c} serverId={serverId} value={compactor} dirty={compactorDirty} extras={extras} onChange={onCompactor} />;
@@ -304,12 +315,18 @@ function SummariesFields({
       {text}
     </Text>
   );
+  // An engine with its own completion, picked but not saved: what Automatic will do with the bot's compaction model.
+  const ownLine = (picked: EngineMenuEntry) => {
+    const info = summariesInfo(picked, null, claudeCode);
+    if (!chosen || !compactor || !info) return summariesLine(picked);
+    return runnerNote("auto", compactor, runnerPreview("auto", compactor, null, info, true), info, true);
+  };
   // Another engine picked, not saved yet: who writes its summaries (from the engine menu); the choice comes after Save.
   if (pickedEngine && saved && pickedEngine.id !== saved.engine) {
-    if (pickedEngine.summaries.runner === "engine") return line(`${summariesLine(pickedEngine)} You can change this after saving.`);
+    if (pickedEngine.summaries.runner === "engine") return line(`${ownLine(pickedEngine)} You can change this after saving.`);
     if (pickedEngine.summaries.runner === "self") return (
       <>
-        {line(summariesLine(pickedEngine))}
+        {line(selfClaudeNote(pickedEngine.summaries, compactor, claudeCode === true) ?? summariesLine(pickedEngine))}
         {field}
       </>
     );
@@ -318,12 +335,12 @@ function SummariesFields({
   // pi bots: pi-optchat writes the summaries, on the compaction model.
   if (pickedEngine?.summaries.runner === "self") return (
     <>
-      {line(summariesLine(pickedEngine))}
+      {line(selfClaudeNote(pickedEngine.summaries, compactor, claudeCode === true) ?? summariesLine(pickedEngine))}
       {field}
     </>
   );
   // A host from before AS1 (no `summaries`) with a bot on an engine that summarises itself: what it does, no choice.
-  if (!saved && pickedEngine?.summaries.runner === "engine") return line(summariesLine(pickedEngine));
+  if (!saved && pickedEngine?.summaries.runner === "engine") return line(ownLine(pickedEngine));
   if (!saved || !runner || !compactor) return field;
   const chips = <CompactorRunnerField c={c} value={runner} compactor={compactor} hostRunner={loadedRunner!.hostRunner} engine={saved} chosen={loadedRunner!.chosen === true} onChange={onRunner} />;
   if (!ownEngine(saved)) return (
@@ -456,13 +473,16 @@ export function BotSheet({
   const loadAgents = useRpc(botsAgentsMdRpc);
   const loadCompactor = useRpc(botsCompactorRpc);
   const saveCompactor = useRpc(botsSetCompactorRpc);
-  const [compactor, setCompactor] = useState<Compactor | null>(null);
-  const [loadedCompactor, setLoadedCompactor] = useState<Compactor | null>(null);
+  const [compactor, setCompactor] = useState<ShownCompactor | null>(null);
+  const [loadedCompactor, setLoadedCompactor] = useState<ShownCompactor | null>(null);
   // Where summaries run (FF1, AS1): bots whose engine offers a choice (Claude Code, Antigravity); null on pi bots.
   const [runner, setRunner] = useState<CompactorRunnerSetting | null>(null);
   const [loadedRunner, setLoadedRunner] = useState<{ runner: CompactorRunnerSetting; hostRunner: CompactorRunner | null; engine: SummariesInfo; chosen?: boolean } | null>(
     null,
   );
+  // The host runs a Claude compaction model on Claude Code (bots.compactor `claudeCode`).
+  const [claudeCode, setClaudeCode] = useState<boolean | undefined>(undefined);
+  const [chosen, setChosen] = useState(false);
   const create = useRpc(botsCreateRpc);
   const update = useRpc(botsUpdateRpc);
   const loadChat = useRpc(botsChatRpc);
@@ -511,6 +531,8 @@ export function BotSheet({
     setLoadedCompactor(null);
     setRunner(null);
     setLoadedRunner(null);
+    setClaudeCode(undefined);
+    setChosen(false);
     setSavedChat(undefined);
     if (!bot) return;
     let live = true;
@@ -532,10 +554,12 @@ export function BotSheet({
       })
       .catch(() => {});
     loadCompactor({ botId: bot.id })
-      .then(({ isDefault: _isDefault, runner: savedRunner, effectiveRunner: _effective, ccBot, hostRunner, compactorChosen, summaries, ...result }) => {
+      .then(({ isDefault: _isDefault, runner: savedRunner, effectiveRunner: _effective, ccBot, hostRunner, compactorChosen, summaries, claudeCode: hasClaudeCode, ...result }) => {
         if (!live) return;
         setLoadedCompactor(result);
         setCompactor(result);
+        setClaudeCode(hasClaudeCode);
+        setChosen(compactorChosen === true);
         // A host from before AS1 sends no `summaries`; Claude Code bots had the choice there (FF1): from the engine menu.
         const claude = ccBot ? menuEngine("claude-code") : null;
         const engine = summaries ?? (claude ? summariesInfo(claude, null) : null);
@@ -587,7 +611,7 @@ export function BotSheet({
           ...(agentsDirty && loaded ? { agentsMd: { text: agents, baseMtimeMs: loaded.mtimeMs } } : {}),
           ...(avatar ? { avatar } : {}),
         });
-        if (compactorDirty && compactor) await saveCompactor({ botId: bot.id, compactor, ...(runnerDirty && runner ? { runner } : {}) });
+        if (compactorDirty && compactor) await saveCompactor({ botId: bot.id, compactor: { provider: compactor.provider, model: compactor.model, thinking: compactor.thinking }, ...(runnerDirty && runner ? { runner } : {}) });
         const chat = chatDirty ? chatOfPick(chatPick) : undefined;
         if (chat) await setChat({ botId: bot.id, chat });
         const newChat = !!chat && engineChanges(savedChat, chat);
@@ -809,6 +833,8 @@ export function BotSheet({
             onCompactor={setCompactor}
             runner={runner}
             loadedRunner={loadedRunner}
+            claudeCode={claudeCode}
+            chosen={chosen}
             onRunner={setRunner}
             pickedEngine={savedChat === undefined ? null : menuEngine(chatPick.provider)}
           />

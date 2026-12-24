@@ -61,7 +61,7 @@ test("setup loop: a Claude-Code-only computer gets Claude Code's models (and sug
     assert.ok(a.providers.includes(CC_SETUP_PROVIDER));
     assert.deepEqual(
       a.models.map((m) => `${m.provider}/${m.id}`),
-      CC_LIST.map((m) => `claude-code/${m.id}`),
+      [...CC_LIST.map((m) => `claude-code/${m.id}`), "anthropic/claude-sonnet"],
     );
     assert.deepEqual(a.models[0]!.levels, ["low", "medium", "high", "xhigh", "max"]);
     // Every role has a suggestion that is in the list, so Continue works without picking by hand.
@@ -71,7 +71,7 @@ test("setup loop: a Claude-Code-only computer gets Claude Code's models (and sug
       assert.ok(a.models.some((m) => m.provider === s.provider && m.id === s.model), role);
     }
     assert.equal(a.suggested.bots!.model, "opus"); // Max plan: Opus for chats (pi-optchat's claude-max row)
-    assert.deepEqual(a.suggested.compaction, { provider: "claude-code", model: "sonnet", thinking: "medium" });
+    assert.deepEqual(a.suggested.compaction, { provider: "anthropic", model: "claude-sonnet", thinking: "medium" }, "the newest Sonnet");
 
     // Claude Code not signed in: nothing from it (the empty list stays honest).
     const out = await new Onboarding(parseSettings({}), join(home, "bots"), env, { claudeCode: async () => null }).models(false);
@@ -88,7 +88,7 @@ test("setup.models: pi's models and Claude Code's together; pi's suggestions win
     const lib = ccOnlyHost(home, pi);
     const cc = { claudeCode: async () => ({ models: CC_LIST, plan: "pro" }) };
     const both = await new Onboarding(parseSettings({}), join(home, "bots"), { HOME: home, DINOBOT_HOME: lib }, cc).models(false);
-    assert.equal(both.models.length, 1 + CC_LIST.length);
+    assert.equal(both.models.length, 1 + CC_LIST.length + 1, "and the newest Sonnet");
     assert.deepEqual(both.providers, ["openai-codex", "claude-code"]);
     assert.equal(both.suggested.bots!.model, "sonnet"); // pi suggested none here; Pro plan: Sonnet
 
@@ -101,7 +101,7 @@ test("setup.models: pi's models and Claude Code's together; pi's suggestions win
     mkdirSync(brokenLib, { recursive: true });
     writeFileSync(join(brokenLib, "phone-signin.mjs"), `export function createOnboarding() { return { models: async () => { throw new Error("pi did not list its models"); }, recordModels() {} }; }\n`);
     const piFails = await new Onboarding(parseSettings({}), join(home, "bots"), { HOME: home, DINOBOT_HOME: join(home, "broken") }, cc).models(false);
-    assert.equal(piFails.models.length, CC_LIST.length);
+    assert.equal(piFails.models.length, CC_LIST.length + 1);
     assert.equal(piFails.error, null);
   } finally {
     rmSync(home, { recursive: true, force: true });
@@ -130,7 +130,7 @@ test("setup.apply with Claude Code picks: bots chat on optchat-cc, compaction ru
     assert.deepEqual(read(join(root, ".settings.json")).models, models);
     assert.deepEqual(read(join(root, "juniper", ".bot.json")).chat, { engine: "claude-code", model: "opus", provider: "optchat-cc/opus", thinkingOptionId: "high", setup: true });
     const cfg = read(join(optchat, "profiles", "juniper", "config.json"));
-    assert.deepEqual(cfg.compactor, { provider: "anthropic", model: "claude-sonnet", thinking: "medium" });
+    assert.equal(cfg.compactor, undefined, "it follows the host's Claude setting");
     assert.deepEqual(cfg.subagent, { provider: "anthropic", model: "claude-sonnet-5-5", thinking: "medium" });
     assert.ok(!r.applied.includes("pi defaults (workers)"), "pi cannot run a Claude Code model: its defaults stay");
     assert.deepEqual(await chatConfig({ config: { get: async () => ({}) } } as never), { provider: "optchat-cc/opus", thinkingOptionId: "high" });
@@ -168,7 +168,7 @@ test("no onboarding module: Bot models still offers Claude Code's models, and ap
     const a = await ob.models(false);
     assert.equal(a.available, true);
     assert.equal(a.error, null);
-    assert.deepEqual(a.models.map((m) => `${m.provider}/${m.id}`), CC_LIST.map((m) => `claude-code/${m.id}`));
+    assert.deepEqual(a.models.map((m) => `${m.provider}/${m.id}`), [...CC_LIST.map((m) => `claude-code/${m.id}`), "anthropic/claude-sonnet"]);
     await assert.rejects(
       ob.apply({ models: { bots: { provider: "claude-code", model: "claude-nope-1", thinking: null }, compaction: null, workers: null } }),
       /Claude Code does not offer claude-code\/claude-nope-1/,

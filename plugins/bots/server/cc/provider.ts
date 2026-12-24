@@ -5,6 +5,7 @@
  * for pi bots. A prompt goes into the bot's engine inbox (engine.ts); the bot's Claude Code TUI in herdr takes it
  * (the inbox mod) and reports its steps and tool calls back, which become the agent's timeline here.
  */
+import { openingHistory, readBotHistory } from "./history-page";
 import { searchBotHistory } from "./history-search";
 import { readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
@@ -42,6 +43,7 @@ export const CC_PROVIDER = CC_PROVIDER_ID;
  * permission: a prompt held in the bot's terminal is a card in the app (and a push); it is answered there.
  * prompt.command: the app's slash commands, as a pi bot's (commandList); /optchat is the profile tools (profile-tools.ts).
  * session.list, session.revert.conversation: sessions.ts. session.search: the whole log, for the app's chat search (history-search.ts).
+ * session.history: older pages of the log (history-page.ts); a chat opens with the newest.
  */
 const CAPABILITIES = [
   "prompt.message",
@@ -53,6 +55,7 @@ const CAPABILITIES = [
   "session.list",
   "session.revert.conversation",
   "session.search",
+  "session.history",
   "permission",
 ] as const;
 
@@ -208,15 +211,34 @@ function endError(e: Extract<EngineEvent, { type: "turn.end" }>): string {
   return turnError("error", e.detail);
 }
 
+/** A log entry as a chat's history reads it. */
+export interface LogEntry {
+  i: number;
+  kind: string;
+  text: string;
+  date: string;
+  receipt?: string;
+}
+
 /**
- * A reopened chat's history from the bot's OptChat log (engine.recent): its messages, and each `tool` entry
- * (`<name> <input JSON>`) as a finished tool row with the result its `echo` (`<name>: [error] <text>`) logged, paired
- * by name in order. Thinking is not logged, so it does not come back.
+ * Whether no call from before `e` can still get its result: a message sent when nothing ran (after an answer or another
+ * message; one steered into a turn follows a call's result). A call cut off earlier stays without one.
  */
-export function replayItems(entries: ReturnType<CcEngine["recent"]>): Array<{ timestamp: string; item: TimelineItem }> {
+export const startsReplay = (e: LogEntry, before: LogEntry | undefined): boolean => e.kind === "user" && (!before || before.kind === "talk" || before.kind === "user");
+
+/**
+ * A chat's history from the bot's OptChat log (history-page.ts): its messages, and each `tool` entry
+ * (`<name> <input JSON>`) as a finished tool row with the result its `echo` (`<name>: [error] <text>`) logged, paired
+ * by name in order, up to the next `startsReplay`. Thinking is not logged, so it does not come back.
+ */
+export function replayItems(entries: readonly LogEntry[]): Array<{ timestamp: string; item: TimelineItem }> {
   const out: Array<{ timestamp: string; item: TimelineItem }> = [];
-  const open: Array<{ name: string; input: unknown; at: number }> = [];
+  let open: Array<{ name: string; input: unknown; at: number }> = [];
+  let before: LogEntry | undefined;
   for (const e of entries) {
+    if (e.kind === "note") continue;
+    if (startsReplay(e, before)) open = [];
+    before = e;
     const id = `m-${e.i}`;
     // The receipt is the id the message was sent with (the prompt's clientMessageId): the app finds its sent message by it.
     if (e.kind === "user") out.push({ timestamp: e.date, item: { type: "user_message", id, text: skillCommandText(e.text) || e.text, ...(e.receipt ? { clientMessageId: e.receipt } : {}), revertToken: { i: e.i } } });
@@ -817,14 +839,14 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
     // What this chat counted before (a reopened chat, a restarted daemon): the meter shows it until the next turn.
     const known = ledger(bot).usage(s.id);
     if (known) emit({ type: "session.usage", sessionId: s.id, usage: known });
-    if (input.history === "replay")
-      for (const r of replayItems(engine.recent().filter(shown(s.hidden)))) {
-        // The images the person sent show again, as on a pi bot's reopened chat (the app stores them by content).
-        const sent = r.item.type === "user_message" ? promptImages(r.item.text, profileDir) : null;
-        const item = sent ? { ...r.item, text: piImageText(sent.text), ...(sent.images.length ? { images: sent.images } : {}) } : r.item;
-        emit({ type: "timeline.item", sessionId: s.id, timestamp: r.timestamp, item });
-      }
-    emit({ type: "session.ready", requestId: input.requestId, sessionId: s.id });
+    // Without a replay the chat keeps the rows it has; whether there are older ones shows when they are asked for.
+    let older = true;
+    if (input.history === "replay") {
+      const page = await openingHistory({ persistence: ccPersistence(bot, s.hidden), botsRoot: deps.botsRoot, optchatHome: deps.optchatHome }, () => engine.memory.root.length);
+      older = page.older;
+      for (const row of page.rows) emit({ type: "timeline.item", sessionId: s.id, ...row });
+    }
+    emit({ type: "session.ready", requestId: input.requestId, sessionId: s.id, older });
     // With idle-stop on, Claude Code starts with the first message (or now, for one left in the inbox), not when a
     // chat is opened: a phone opening its chats starts no engines.
     if (!deps.idle?.enabled || engine.queued > 0 || !engine.quiet()) void startTui(s);
@@ -920,6 +942,15 @@ function connection(deps: CcProviderDeps, capabilities: readonly string[]): Prov
       }
       case "sessions":
         emit({ type: "sessions", requestId: input.requestId, sessions: listCcSessions(input, deps.botsRoot, deps.optchatHome, deps.host.engines.keys()) });
+        return;
+      case "session.history":
+        // Older rows as the person scrolls up: a page of the bot's log, read only (history-page.ts).
+        try {
+          const page = await readBotHistory({ ...input, botsRoot: deps.botsRoot, optchatHome: deps.optchatHome });
+          emit({ type: "session.history", requestId: input.requestId, page });
+        } catch (error) {
+          emit({ type: "request.failed", requestId: input.requestId, error: { message: (error as Error).message } });
+        }
         return;
       case "session.search":
         // The app's chat search: the bot's whole log, read only (history-search.ts).

@@ -49,6 +49,8 @@ interface FakePiUserEntry {
   id: string;
   parentId: string | null;
   text: string;
+  /** The id pi-optchat gives a bot's message in its session and in the bot's log. */
+  receipt?: string;
 }
 
 export class FakePi implements PiRuntime {

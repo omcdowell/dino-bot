@@ -4,6 +4,7 @@ import {
   mkdtempSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   statSync,
@@ -15,9 +16,9 @@ import path from "node:path";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { stableDaemonPasswordHash } from "./auth.js";
 import { loadOrCreateDaemonKeyPair } from "./daemon-keypair.js";
-import { readLocalCredential, writeLocalCredential } from "./local-credential.js";
+import { publishLocalCredential, readLocalCredential } from "./local-credential.js";
 import { mintPairingTicket, rotatePairingTicketKey } from "./pairing-tickets.js";
-import { SECRET_FILE_NAMES, secretFilePath } from "./secret-files.js";
+import { claimSecretsDirectory, SECRET_FILE_NAMES, secretFilePath } from "./secret-files.js";
 import { listPairedDevices, revokePairedDevices, SessionTokenStore } from "./session-tokens.js";
 
 const dirs: string[] = [];
@@ -49,6 +50,14 @@ function migrate(paseoHome: string, secrets: string): void {
   }
 }
 
+/** Publishes a credential and leaves its file behind, as a killed daemon does. -> the token */
+function publishAndDie(paseoHome: string): string {
+  const credential = publishLocalCredential(paseoHome);
+  credential.withdraw();
+  writeFileSync(secretFilePath(paseoHome, "local-credential"), credential.token, { mode: 0o600 });
+  return credential.token;
+}
+
 describe("secret files", () => {
   test("with PASEO_SECRETS_DIR, a fresh daemon writes every secret there (0700 folder, 0600 files), none in PASEO_HOME", async () => {
     const { paseoHome, secrets } = root();
@@ -56,7 +65,7 @@ describe("secret files", () => {
     await loadOrCreateDaemonKeyPair(paseoHome);
     stableDaemonPasswordHash("pw", secretFilePath(paseoHome, "daemon-password-hash"));
     mintPairingTicket(paseoHome);
-    await writeLocalCredential(paseoHome);
+    const credential = publishLocalCredential(paseoHome);
     revokePairedDevices(paseoHome, ["phone"]);
     const store = new SessionTokenStore({
       getPasswordHash: () => "h",
@@ -75,12 +84,13 @@ describe("secret files", () => {
       expect(mode(path.join(secrets, name)), name).toBe("600");
       expect(() => lstatSync(path.join(paseoHome, name)), name).toThrow();
     }
+    credential.withdraw();
   });
 
   test("after the migration, the same key and tokens load from secrets/; writes keep the old paths as symlinks", async () => {
     const { paseoHome, secrets } = root();
     const key = await loadOrCreateDaemonKeyPair(paseoHome);
-    let credential = await writeLocalCredential(paseoHome);
+    let credential = publishAndDie(paseoHome);
     const store = new SessionTokenStore({
       getPasswordHash: () => "h",
       persistPath: secretFilePath(paseoHome, "session-tokens.json"),
@@ -103,7 +113,7 @@ describe("secret files", () => {
       rotatePairingTicketKey(paseoHome);
       mintPairingTicket(paseoHome);
       revokePairedDevices(paseoHome, "all");
-      credential = await writeLocalCredential(paseoHome);
+      credential = publishAndDie(paseoHome);
       expect(listPairedDevices(paseoHome)).toEqual([]);
       for (const name of [
         "pairing-ticket-key",
@@ -135,5 +145,57 @@ describe("secret files", () => {
     expect(secretFilePath(paseoHome, "push-tokens.json")).toBe(
       path.join(paseoHome, "push-tokens.json"),
     );
+  });
+});
+
+describe("secrets folder owner", () => {
+  function twoHomes() {
+    const { paseoHome, secrets } = root();
+    const other = path.join(path.dirname(paseoHome), "other");
+    mkdirSync(other);
+    return { a: paseoHome, b: other, secrets, env: { PASEO_SECRETS_DIR: secrets } };
+  }
+
+  test("the first home to start owns the folder; another home is refused and writes nothing", () => {
+    const { a, b, secrets, env } = twoHomes();
+    claimSecretsDirectory(a, env);
+    expect(mode(path.join(secrets, "owner-home"))).toBe("600");
+    expect(() => claimSecretsDirectory(b, env)).toThrow(/belongs to the daemon of .*paseo/);
+    claimSecretsDirectory(a, env);
+    expect(readFileSync(path.join(secrets, "owner-home"), "utf8").trim()).toBe(realpathSync(a));
+  });
+
+  test("secrets from before the owner was recorded go to a home that has run, not to a new one", () => {
+    const { a, b, secrets, env } = twoHomes();
+    mkdirSync(secrets);
+    writeFileSync(path.join(secrets, "daemon-keypair.json"), "{}");
+    writeFileSync(path.join(a, "server-id"), "srv_a");
+    expect(() => claimSecretsDirectory(b, env)).toThrow(/already holds another daemon's secrets/);
+    claimSecretsDirectory(a, env);
+    expect(() => claimSecretsDirectory(b, env)).toThrow(/belongs to/);
+  });
+
+  test("a moved home keeps its folder; the folder of a deleted home is free", () => {
+    const { a, b, secrets, env } = twoHomes();
+    claimSecretsDirectory(a, env);
+    const moved = `${a}-moved`;
+    renameSync(a, moved);
+    symlinkSync(moved, a);
+    claimSecretsDirectory(moved, env);
+    expect(() => claimSecretsDirectory(b, env)).toThrow(/belongs to/);
+    rmSync(a);
+    claimSecretsDirectory(b, env);
+    expect(readFileSync(path.join(secrets, "owner-home"), "utf8").trim()).toBe(realpathSync(b));
+  });
+
+  test("a folder reached only by the links of a migrated home is owned too; plain homes are left alone", async () => {
+    const { a, b, secrets, env } = twoHomes();
+    writeFileSync(path.join(a, "server-id"), "srv_a");
+    await loadOrCreateDaemonKeyPair(a);
+    migrate(a, secrets);
+    claimSecretsDirectory(a, {});
+    expect(() => claimSecretsDirectory(b, env)).toThrow(/belongs to/);
+    claimSecretsDirectory(b, {});
+    expect(() => lstatSync(path.join(b, "owner-home"))).toThrow();
   });
 });

@@ -9,6 +9,7 @@
  * and PASEO_DESKTOP_TEST_RESUME_SIGNAL=1 so `resume` can stand in for a wake.
  * Commands are read line by line from stdin; results are printed as JSON lines.
  */
+import "../../../../scripts/drop-live-daemon-env.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

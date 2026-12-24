@@ -83,7 +83,9 @@ export const setupModelsRpc = defineRpc({
     providers: z.array(z.string()),
     subscription: z.string().nullable(),
     /** pi's get_available_models for the signed-in providers; levels from thinkingLevelMap ([] = no effort). */
-    models: z.array(z.object({ provider: z.string(), id: z.string(), name: z.string(), levels: z.array(z.string()) })),
+    models: z.array(z.object({ provider: z.string(), id: z.string(), name: z.string(), levels: z.array(z.string()),
+      /** "The newest Sonnet" (summaries only): its version now, "5.6"; the app says so in its own language. */
+      latest: z.string().optional() })),
     suggested: z.object({ bots: ModelPickSchema.nullable(), compaction: ModelPickSchema.nullable(), workers: ModelPickSchema.nullable() }),
     current: z.object({ bots: ModelPickSchema.nullable(), compaction: ModelPickSchema.nullable(), workers: ModelPickSchema.nullable() }),
     error: z.string().nullable(),

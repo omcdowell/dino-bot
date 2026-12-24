@@ -8,6 +8,7 @@
  * initial sync, one tracked send (received / accepted / canonical row), one streamed turn, and a
  * dead-path outage (detection, reconnect, catch-up).
  */
+import "../../../scripts/drop-live-daemon-env.mjs";
 import { writeFileSync } from "node:fs";
 import { MockLoadTestAgentClient } from "../src/server/agent/providers/mock-load-test-agent.js";
 import { DaemonClient } from "../src/server/test-utils/daemon-client.js";

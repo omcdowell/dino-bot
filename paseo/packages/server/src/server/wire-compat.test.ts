@@ -115,6 +115,14 @@ class InMemoryAgentManager {
     return this.timeline.fetch("agent-1", options);
   }
 
+  async fetchTimelinePage(agentId: string, options?: AgentTimelineFetchOptions) {
+    return this.fetchTimeline(agentId, options);
+  }
+
+  needsHistory() {
+    return false;
+  }
+
   listAgents() {
     return [];
   }

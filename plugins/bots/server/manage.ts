@@ -28,8 +28,10 @@ import { agentsMdFor } from "../shared/templates";
 import { engineById, engineOfProvider, readChatSetting, runnableProvider, writeChatSetting, type ChatRun, type EngineEntry } from "../shared/engines";
 import { menuEngine, summariesInfo } from "../shared/engine-menu";
 import { readSettingsAt, type HostModels, type ModelPick } from "./settings";
-import { botRunner, compactorChosen, parseRunner, resolveRunner, summaryRunners, type CompactorRunner } from "./cc/compactor-runner";
+import { findClaude } from "./cc/launch";
+import { botRunner, compactorChosen, isClaudeCompactor, parseRunner, resolveRunner, summaryRunners, type CompactorRunner } from "./cc/compactor-runner";
 import { ccCompactorPick } from "./cc/setup-models";
+import { latestSonnet } from "./cc/latest-sonnet";
 import { AVATAR_PACK, AvatarJsonSchema, parseAvatar, randomDefaultAvatar, type AvatarJson } from "../shared/avatar";
 import {
   AVATAR_JSON_FILE,
@@ -193,6 +195,8 @@ export interface BotFilesOptions {
   random?: () => number;
   /** pi's folder (sign-ins in auth.json) for the compactor a bot gets before setup chose one (signInCompactor). */
   piAgentDir?: string;
+  /** Test seam: whether this computer has Claude Code (default: findClaude). */
+  claudeCode?: () => boolean;
 }
 
 /**
@@ -205,7 +209,7 @@ export const DEFAULT_COMPACTOR = SONNET_COMPACTOR;
  * The compactor a new bot gets when the host has none chosen yet (setup's "Choose models" not done), from what is
  * signed in (the owner, 15 Nov: "default compactor model should be sonnet 5.5 medium if claude, sol 6.1 low if
  * chatgpt. anything else is not common enough to need defaults we can just let the user choose"):
- *   a bot on Claude Code (optchat-cc), or pi signed in to Anthropic   Sonnet 5.6, medium
+ *   a bot on Claude Code (optchat-cc), or pi signed in to Anthropic   the newest Sonnet, medium
  *   pi signed in to ChatGPT (openai-codex)                            GPT-6.1 Sol, low
  *   anything else                                                     none: the user picks (no config.json yet)
  * Claude first when both are signed in (as pi-optchat's model-defaults.ts PREFERENCE).
@@ -248,6 +252,10 @@ export function hostProfileConfig(models: HostModels): { compactor: CompactorCho
   if (!compactor) return null;
   return { compactor, subagent: choiceOf(models.workers) ?? compactor };
 }
+/** How long the Edit sheet waits for the list of models to say what "the newest Sonnet" is now. */
+const RESOLVE_MS = 2_000;
+
+const sameChoice = (a: CompactorChoice, b: CompactorChoice | null) => !!b && a.provider === b.provider && a.model === b.model && a.thinking === b.thinking;
 const THINKING = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
 export interface CompactorChoice {
@@ -264,13 +272,17 @@ export interface CompactorChoice {
  */
 export type RunnerSetting = "auto" | CompactorRunner;
 export interface CompactorRunnerInfo {
+  /** For "the newest Sonnet": the exact id it means now. */
+  resolvedModel?: string;
   runner: RunnerSetting;
   effectiveRunner: CompactorRunner;
   ccBot: boolean;
   hostRunner: Exclude<CompactorRunner, "engine"> | null;
-  /** Own-engine bots only: the profile names a compactor of the bot's own, so "auto" runs it on pi. */
-  compactorChosen?: boolean;
-  summaries?: { engine: string; label: string; how: string | null; choices: RunnerSetting[]; model: string | null; claude?: string };
+  /** The profile names a compactor of the bot's own, so "auto" on an engine with its own completion runs that one. */
+  compactorChosen: boolean;
+  summaries?: { engine: string; label: string; how: string | null; choices: RunnerSetting[]; model: string | null; claude?: string; claudeThen?: string; noClaude?: boolean };
+  /** The host has Claude Code (a Claude compactor runs on it, whatever the engine). */
+  claudeCode: boolean;
 }
 
 function compactorOf(value: unknown): CompactorChoice | null {
@@ -287,6 +299,7 @@ export class BotFiles {
   private readonly renderer: () => Promise<AvatarRenderer>;
   private readonly random: () => number;
   private readonly piAgentDir: string;
+  private readonly claudeCode: () => boolean;
   /** avatar.json saves run one at a time per bot, so the revision check and the writes cannot interleave. */
   private readonly avatarTails = new Map<string, Promise<unknown>>();
   constructor(options: BotFilesOptions) {
@@ -295,6 +308,7 @@ export class BotFiles {
     this.random = options.random ?? Math.random;
     this.optchatHome = resolve(options.optchatHome ?? process.env.OPTCHAT_HOME ?? join(homedir(), ".optchat"));
     this.piAgentDir = options.piAgentDir ?? defaultPiAgentDir();
+    this.claudeCode = options.claudeCode ?? (() => findClaude(process.env) !== null);
   }
 
   private botDir(botId: string): string {
@@ -340,19 +354,33 @@ export class BotFiles {
     await atomicWrite(path, text, await modeOf(path, 0o600));
   }
 
-  /** The profile's compactor (config.json), or pi-optchat's default when there is none; and where it runs. */
+  /** The profile's compactor (config.json), or the host's when it names none; and where it runs. */
   async compactor(botId: string): Promise<CompactorChoice & { isDefault: boolean } & CompactorRunnerInfo> {
     const path = join(await this.profileDir(botId), "config.json");
     let raw: unknown;
     try {
       raw = JSON.parse(await readFile(path, "utf8"));
     } catch {
-      return this.withRunner(botId, { ...(await this.hostCompactor(botId)), isDefault: true }, null, false);
+      return this.withRunner(botId, { ...(await this.hostCompactor(botId)), isDefault: true }, null, this.followsClaude());
     }
     const record = raw as Record<string, unknown> | null;
     const choice = compactorOf(record?.compactor);
     const bot = parseRunner(record?.compactorRunner);
-    return this.withRunner(botId, choice ? { ...choice, isDefault: false } : { ...(await this.hostCompactor(botId)), isDefault: true }, bot, !!choice && compactorChosen(record));
+    return this.withRunner(botId, choice ? { ...choice, isDefault: false } : { ...(await this.hostCompactor(botId)), isDefault: true }, bot, choice ? compactorChosen(record) : this.followsClaude());
+  }
+
+  /** A profile that names no compactor runs the host's Claude one on Claude Code, on every engine (memory-host.ts). */
+  private followsClaude(): boolean {
+    return isClaudeCompactor(choiceOf(readSettingsAt(this.root).models.compaction));
+  }
+
+  private async resolved(botId: string, choice: CompactorChoice): Promise<{ resolvedModel?: string }> {
+    if (choice.provider !== SONNET_COMPACTOR.provider || choice.model !== SONNET_COMPACTOR.model) return {};
+    const dir = this.botDir(botId);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<string>((done) => (timer = setTimeout(() => done(latestSonnet.shown(dir, process.env)), RESOLVE_MS)));
+    const ids = latestSonnet.candidates(dir, process.env).then((list) => list[0]!, () => latestSonnet.shown(dir, process.env));
+    return { resolvedModel: await Promise.race([ids, late]).finally(() => clearTimeout(timer)) };
   }
 
   private async withRunner<T extends CompactorChoice>(botId: string, choice: T, bot: CompactorRunner | null, chosen: boolean): Promise<T & CompactorRunnerInfo> {
@@ -362,8 +390,9 @@ export class BotFiles {
     const own = entry?.summaries.runner === "engine";
     const { runner } = resolveRunner({ bot, compactor: choice, host, ownEngine: own, compactorChosen: chosen });
     const setting = botRunner(bot, own);
-    const summaries = entry ? summariesInfo(entry, chat) : null;
-    return { ...choice, runner: setting ?? "auto", effectiveRunner: runner, ccBot: engine?.id === "claude-code", hostRunner: host, ...(own ? { compactorChosen: chosen } : {}), ...(summaries ? { summaries } : {}) };
+    const claudeCode = this.claudeCode();
+    const summaries = entry ? summariesInfo(entry, chat, claudeCode) : null;
+    return { ...choice, ...(await this.resolved(botId, choice)), runner: setting ?? "auto", effectiveRunner: runner, ccBot: engine?.id === "claude-code", hostRunner: host, claudeCode, compactorChosen: chosen, ...(summaries ? { summaries } : {}) };
   }
 
   /**
@@ -405,6 +434,10 @@ export class BotFiles {
         throw new ManageError(`${engine?.label ?? "This"} bots cannot run summaries on "${runner}" (choices: ${offered.join(", ") || "none"}).`);
     }
     const path = join(dir, "config.json");
+    const models = readSettingsAt(this.root).models;
+    // The host's own setting saved again (the sheet saves the model with the runner): the bot goes on following it.
+    const asHost = sameChoice(next, choiceOf(models.compaction));
+    let follows = false;
     let config: Record<string, unknown>;
     let text: string | null = null;
     try {
@@ -413,7 +446,8 @@ export class BotFiles {
       text = null;
     }
     if (text === null) {
-      config = { compactor: next, subagent: choiceOf(readSettingsAt(this.root).models.workers) ?? next };
+      follows = asHost;
+      config = { ...(follows ? {} : { compactor: next }), subagent: choiceOf(models.workers) ?? next };
     } else {
       let parsed: unknown;
       try {
@@ -425,17 +459,18 @@ export class BotFiles {
         throw new ManageError("The profile's config.json is not an object. Fix it on the host first.");
       }
       config = parsed as Record<string, unknown>;
-      config.compactor = next;
+      follows = asHost && config.compactor === undefined;
+      if (!follows) config.compactor = next;
       // The owner's pick: no longer setup's copy of the host default (`setup: true`), so it counts as the bot's own
       // compactor (compactorChosen) and a later "Choose models" (onboarding.applyToBots) leaves it.
-      delete config.setup;
+      if (!follows) delete config.setup;
       await copyFile(path, `${path}.bak`);
     }
     // The runner (FF1, AS1): "auto" removes the key, a runner this bot's engine offers sets it, none given leaves it.
     if (runner === "auto") delete config.compactorRunner;
     else if (runner !== undefined) config.compactorRunner = runner;
     await atomicWrite(path, `${JSON.stringify(config, null, 2)}\n`, await modeOf(path, 0o600));
-    return this.withRunner(botId, { ...next, isDefault: false }, parseRunner(config.compactorRunner), compactorChosen(config));
+    return this.withRunner(botId, { ...next, isDefault: follows }, parseRunner(config.compactorRunner), follows ? this.followsClaude() : compactorChosen(config));
   }
 
   private async readMeta(botId: string): Promise<Record<string, unknown>> {
@@ -603,12 +638,14 @@ export class BotFiles {
     const agentsMd = body.endsWith("\n") ? body : `${body}\n`;
     await mkdir(profile, { recursive: true, mode: 0o700 });
     await atomicWrite(join(profile, "AGENTS.md"), agentsMd);
-    // The host's compaction and worker models (setup), so a new bot never falls back to a fixed model; before setup
-    // chose them, the sign-in default (Claude: Sonnet 5.6 medium, ChatGPT: GPT-6.1 Sol low; else none, the user picks).
-    // `setup: true`: copied from the host, so a later "Choose models" updates it (onboarding.applyToBots).
+    // Under a Claude default a new bot follows the host's setting: its config.json names no compactor. Another model is
+    // copied, as pi in a plain terminal does not see the host's setting and would take an unset one for Sonnet. Before setup
+    // chose one, it gets the sign-in default (Claude: the newest Sonnet, medium, ChatGPT: GPT-6.1 Sol low; else none, the user picks).
+    // `setup: true`: the host's models, not the bot's own, so a later "Choose models" updates it (onboarding.applyToBots).
     const hostModels = readSettingsAt(this.root).models;
     const signedIn = signInCompactor({ chatProvider: input.chat?.provider ?? null, piSignIns: piSignIns(this.piAgentDir) });
-    const hostConfig = hostProfileConfig(hostModels) ?? (signedIn ? { compactor: signedIn, subagent: choiceOf(hostModels.workers) ?? signedIn } : null);
+    const fromHost = hostProfileConfig(hostModels);
+    const hostConfig = fromHost ? (isClaudeCompactor(fromHost.compactor) ? { subagent: fromHost.subagent } : fromHost) : signedIn ? { compactor: signedIn, subagent: choiceOf(hostModels.workers) ?? signedIn } : null;
     if (hostConfig) await atomicWrite(join(profile, "config.json"), `${JSON.stringify({ ...hostConfig, setup: true }, null, 2)}\n`, 0o600);
     await mkdir(join(dir, "dm"), { recursive: true, mode: 0o700 });
     if (avatar && !designed) await atomicWrite(join(dir, "avatar.png"), avatar, 0o644);

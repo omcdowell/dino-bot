@@ -4,11 +4,12 @@
  * Direct sockets always accept the encrypted channel (DIRECT_E2EE_SUBPROTOCOL). The policy only
  * decides what happens to a plaintext WebSocket from another machine:
  * - "optional" (default, upstream behaviour): admitted as before (bearer header or hello).
- * - "required": closed with 4426 "Encrypted connection required: update the app" before any
- *   hello is read. Same-machine clients (loopback, local socket/pipe: CLI, desktop) are exempt.
+ * - "required": closed with 4426 and DIRECT_E2EE_REQUIRED_MESSAGE before any hello is read.
+ *   Same-machine clients (loopback, local socket/pipe: CLI, desktop) are exempt.
  *
- * The same rule covers plain-HTTP file downloads (/api/files/download): with "required" the app
- * reads files over the encrypted socket instead, and a download from another machine gets 426.
+ * The same rule covers plain HTTP (createRequireEncryptedConnectionMiddleware in auth.ts): with
+ * "required" every route behind the password, and file downloads, answer another machine with 426
+ * before the password is looked at. The app reads files over the encrypted socket instead.
  *
  * An old app that still sends the password in clear has already sent it by the time the daemon
  * refuses it; "required" makes that app fail visibly instead of working insecurely.
@@ -20,11 +21,16 @@
  * (PASEO_HOME/local-credential, mode 600, rewritten at every start; the CLI, bot-dm and bot-room
  * send it). Anything else gets 4426 like a client from another machine: a bearer header at once,
  * a hello with a password or session token when it arrives. A local socket/pipe stays exempt.
+ * Plain HTTP follows the same rule with 426, and also takes the token this run gave its own agents.
  */
 export type DirectE2eePolicy = "optional" | "required";
 
-/** What a refused plaintext client is told (WebSocket close 4426, HTTP 426). */
-export const DIRECT_E2EE_REQUIRED_MESSAGE = "Encrypted connection required: update the app";
+/**
+ * What a refused plaintext client is told (WebSocket close 4426, HTTP 426). A close reason holds
+ * at most 123 bytes.
+ */
+export const DIRECT_E2EE_REQUIRED_MESSAGE =
+  "Encrypted connection required: pair again with the QR code, or update the app if it is old";
 
 interface RequestSocketLike {
   socket?: { remoteAddress?: string; localAddress?: string } | null;

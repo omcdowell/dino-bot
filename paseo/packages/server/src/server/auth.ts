@@ -2,6 +2,12 @@ import { compare, compareSync, hashSync } from "bcryptjs";
 import { timingSafeEqual } from "node:crypto";
 import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import type { RequestHandler } from "express";
+import {
+  DIRECT_E2EE_REQUIRED_MESSAGE,
+  directE2eePolicyFromEnv,
+  isSameMachineRequest,
+  trustLoopbackFromEnv,
+} from "./direct-e2ee.js";
 import { matchesLocalCredential } from "./local-credential.js";
 
 export const DAEMON_PASSWORD_BCRYPT_COST = 12;
@@ -102,6 +108,40 @@ export function extractWsBearerToken(protocol: string | null): string | null {
     return null;
   }
   return segments.slice(2).join(".");
+}
+
+/**
+ * PASEO_DIRECT_E2EE=required: plain HTTP from another machine gets 426 before the password is
+ * looked at. Mounted ahead of the password check and every route behind it, so a route added
+ * later is covered without naming it here. Only liveness and CORS preflight are let through.
+ *
+ * With PASEO_TRUST_LOOPBACK=false a loopback peer may be another machine, so it must present one
+ * of `localProofs`: secrets that only this user's processes on this machine can hold.
+ */
+export function createRequireEncryptedConnectionMiddleware(input: {
+  localProofs: () => ReadonlyArray<string | null>;
+}): RequestHandler {
+  return (req, res, next) => {
+    if (
+      req.method === "OPTIONS" ||
+      req.path === "/api/health" ||
+      directE2eePolicyFromEnv() !== "required" ||
+      isSameMachineRequest(req, { trustLoopback: trustLoopbackFromEnv() })
+    ) {
+      next();
+      return;
+    }
+    const token = extractHttpBearerToken(req.header("authorization"));
+    const isLocalProcess =
+      token !== null &&
+      isSameMachineRequest(req) &&
+      input.localProofs().some((proof) => proof !== null && matchesLocalCredential(proof, token));
+    if (isLocalProcess) {
+      next();
+      return;
+    }
+    res.status(426).json({ error: DIRECT_E2EE_REQUIRED_MESSAGE });
+  };
 }
 
 export function createRequireBearerMiddleware(

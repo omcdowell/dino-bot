@@ -36,6 +36,31 @@ export function ccToolDetail(call: CcToolCall): ProviderToolCallDetail {
   const output = str(call.output);
   const filePath = str(input.file_path) ?? str(input.filePath) ?? str(input.path);
   switch (name) {
+    // Pi's own tools (lowercase names), as Paseo's Pi provider maps them live (providers/pi/tool-call-mapper.ts).
+    case "bash": {
+      const command = str(input.command);
+      if (!command) break;
+      return { type: "shell", command, ...opt("output", output), exitCode: null };
+    }
+    case "read":
+      if (!filePath) break;
+      return { type: "read", filePath, ...opt("content", output), ...opt("offset", num(input.offset)), ...opt("limit", num(input.limit)) };
+    case "write":
+      if (!filePath) break;
+      return { type: "write", filePath, ...opt("content", str(input.content)) };
+    case "edit": {
+      if (!filePath) break;
+      const first = Array.isArray(input.edits) ? rec(input.edits[0]) : input;
+      return { type: "edit", filePath, ...opt("oldString", str(first.oldText)), ...opt("newString", str(first.newText)) };
+    }
+    case "find":
+    case "grep": {
+      const query = str(input.pattern);
+      if (!query) break;
+      return { type: "search", query, toolName: name === "grep" ? "grep" : "search", ...opt("content", output) };
+    }
+    case "ls":
+      return { type: "search", query: str(input.path) ?? "ls", ...opt("content", output) };
     case "Bash": {
       const command = str(input.command);
       if (!command) break;

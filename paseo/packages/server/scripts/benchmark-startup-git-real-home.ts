@@ -1,3 +1,4 @@
+import "../../../scripts/drop-live-daemon-env.mjs";
 import {
   copyFileSync,
   existsSync,

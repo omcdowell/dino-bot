@@ -26,6 +26,8 @@ import { readLocalCredential } from "../local-credential.js";
 import { generateKeyPair, exportPublicKey } from "@getpaseo/relay/e2ee";
 
 const PASSWORD = "dinobot-e2ee-test-password-0123456789";
+const REFUSED =
+  "Encrypted connection required: pair again with the QR code, or update the app if it is old";
 
 interface Recorder {
   port: number;
@@ -102,19 +104,39 @@ function closeServer(server: WebSocketServer): Promise<void> {
   return new Promise<void>((resolve) => server.close(() => resolve()));
 }
 
-/** GET /api/files/download from a chosen local address (another "machine" or this one). */
-function httpDownload(
-  target: { host: string; port: number; token: string },
+interface HttpTarget {
+  host: string;
+  port: number;
+  path: string;
+  /** null sends no Authorization header. Default: the right password. */
+  bearer?: string | null;
+  method?: string;
+  json?: unknown;
+}
+
+/** An HTTP request from a chosen local address (another "machine" or this one). */
+function httpFrom(
   localAddress: string,
+  target: HttpTarget,
 ): Promise<{ status: number; body: string }> {
+  const bearer = target.bearer === undefined ? PASSWORD : target.bearer;
   return new Promise((resolve, reject) => {
     const req = httpRequest(
       {
         host: target.host,
         port: target.port,
-        path: `/api/files/download?token=${encodeURIComponent(target.token)}`,
+        path: target.path,
+        method: target.method ?? (target.json === undefined ? "GET" : "POST"),
         localAddress,
-        headers: { Authorization: `Bearer ${PASSWORD}` },
+        headers: {
+          ...(bearer === null ? {} : { Authorization: `Bearer ${bearer}` }),
+          ...(target.json === undefined
+            ? {}
+            : {
+                "Content-Type": "application/json",
+                Accept: "application/json, text/event-stream",
+              }),
+        },
       },
       (res) => {
         let body = "";
@@ -124,8 +146,24 @@ function httpDownload(
       },
     );
     req.on("error", reject);
-    req.end();
+    req.end(target.json === undefined ? undefined : JSON.stringify(target.json));
   });
+}
+
+/** GET /api/files/download from a chosen local address. */
+function httpDownload(
+  target: { host: string; port: number; token: string },
+  localAddress: string,
+): Promise<{ status: number; body: string }> {
+  return httpFrom(localAddress, {
+    host: target.host,
+    port: target.port,
+    path: `/api/files/download?token=${encodeURIComponent(target.token)}`,
+  });
+}
+
+function mcpToolCall(name: string, args: Record<string, unknown>) {
+  return { jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } };
 }
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -291,7 +329,7 @@ describe("direct E2EE", () => {
       }),
     );
     await expect(plain.connect()).rejects.toThrow();
-    expect(plain.lastError).toBe("Encrypted connection required: update the app");
+    expect(plain.lastError).toBe(REFUSED);
 
     const encrypted = track(
       new SharedDaemonClient({
@@ -386,11 +424,11 @@ describe("direct E2EE", () => {
       }),
     );
     await expect(plain.connect()).rejects.toThrow();
-    expect(plain.lastError).toBe("Encrypted connection required: update the app");
+    expect(plain.lastError).toBe(REFUSED);
     // Password or session token only in the hello (no bearer header): refused at the hello.
     expect(await rawHelloClose(daemon.port, { kind: "password", password: PASSWORD })).toEqual({
       code: 4426,
-      reason: "Encrypted connection required: update the app",
+      reason: REFUSED,
     });
     expect((await rawHelloClose(daemon.port, { kind: "sessionToken", token: "x" })).code).toBe(
       4426,
@@ -515,5 +553,109 @@ describe("direct E2EE", () => {
       }),
     );
     expect(await closed).toBe(1011);
+  });
+});
+
+describe("plain HTTP from another machine", () => {
+  /** A daemon on one of this machine's addresses, and requests from there and from a second one. */
+  async function startReachableDaemon() {
+    const [daemonIp, otherIp] = nonLoopbackIpv4s();
+    if (!daemonIp || !otherIp) return null;
+    const { daemon } = await startDaemon({ listen: daemonIp });
+    const target = { host: daemonIp, port: daemon.port };
+    const workspace = await mkdtemp(path.join(tmpdir(), "paseo-http-mcp-"));
+    cleanups.push(() => rm(workspace, { recursive: true, force: true }));
+    const createWorkspace = {
+      path: "/mcp/agents",
+      json: mcpToolCall("create_workspace", { isolation: "local", path: workspace }),
+    };
+    const listWorkspaces = { path: "/mcp/agents", json: mcpToolCall("list_workspaces", {}) };
+    const from = (ip: string) => (request: Omit<HttpTarget, "host" | "port">) =>
+      httpFrom(ip, { ...target, ...request });
+    return {
+      workspace,
+      createWorkspace,
+      listWorkspaces,
+      fromThisMachine: from(daemonIp),
+      fromAnotherMachine: from(otherIp),
+    };
+  }
+
+  test("PASEO_DIRECT_E2EE=required: the right password on /mcp/agents gets 426 and runs no tool", async () => {
+    process.env.PASEO_DIRECT_E2EE = "required";
+    const setup = await startReachableDaemon();
+    if (!setup) return;
+    const refused = await setup.fromAnotherMachine(setup.createWorkspace);
+    const listed = await setup.fromThisMachine(setup.listWorkspaces);
+    expect(listed.status).toBe(200);
+    expect(listed.body).not.toContain(setup.workspace);
+    expect(refused).toEqual({ status: 426, body: JSON.stringify({ error: REFUSED }) });
+  });
+
+  test("PASEO_DIRECT_E2EE=required: the same tool call from this machine works", async () => {
+    process.env.PASEO_DIRECT_E2EE = "required";
+    const setup = await startReachableDaemon();
+    if (!setup) return;
+    expect((await setup.fromThisMachine(setup.createWorkspace)).status).toBe(200);
+    const listed = await setup.fromThisMachine(setup.listWorkspaces);
+    expect(listed.body).toContain(setup.workspace);
+  });
+
+  test("PASEO_DIRECT_E2EE=required: a password route answers 426 whatever the password", async () => {
+    process.env.PASEO_DIRECT_E2EE = "required";
+    const setup = await startReachableDaemon();
+    if (!setup) return;
+    for (const bearer of [PASSWORD, "not-the-password", null]) {
+      const refused = await setup.fromAnotherMachine({ path: "/api/status", bearer });
+      expect(refused).toEqual({ status: 426, body: JSON.stringify({ error: REFUSED }) });
+    }
+    // Other spellings Express accepts for the same routes, and a route nobody has defined.
+    for (const route of ["/API/Status", "/api/status/", "/MCP/agents", "/api/not-defined"]) {
+      const { status } = await setup.fromAnotherMachine({ path: route, method: "POST" });
+      expect([route, status]).toEqual([route, 426]);
+    }
+    expect((await setup.fromThisMachine({ path: "/api/status" })).status).toBe(200);
+    expect(
+      (await setup.fromThisMachine({ path: "/api/status", bearer: "not-the-password" })).status,
+    ).toBe(401);
+  });
+
+  test("PASEO_DIRECT_E2EE=required: routes without a password still answer", async () => {
+    process.env.PASEO_DIRECT_E2EE = "required";
+    const setup = await startReachableDaemon();
+    if (!setup) return;
+    // The web UI files (none in this daemon, so its own 404) and the phone app's update manifest.
+    expect((await setup.fromAnotherMachine({ path: "/", bearer: null })).status).toBe(404);
+    const health = await setup.fromAnotherMachine({ path: "/api/health", bearer: null });
+    expect(health.status).toBe(200);
+    const preflight = await setup.fromAnotherMachine({
+      path: "/mcp/agents",
+      method: "OPTIONS",
+      bearer: null,
+    });
+    expect(preflight.status).toBe(204);
+  });
+
+  test("optional: another machine still uses the password over HTTP", async () => {
+    const setup = await startReachableDaemon();
+    if (!setup) return;
+    expect((await setup.fromAnotherMachine({ path: "/api/status" })).status).toBe(200);
+    expect((await setup.fromAnotherMachine({ path: "/api/status", bearer: null })).status).toBe(
+      401,
+    );
+    expect((await setup.fromAnotherMachine(setup.createWorkspace)).status).toBe(200);
+    expect((await setup.fromAnotherMachine(setup.listWorkspaces)).body).toContain(setup.workspace);
+  });
+
+  test("PASEO_TRUST_LOOPBACK=false: loopback needs the local credential, not the password", async () => {
+    process.env.PASEO_DIRECT_E2EE = "required";
+    process.env.PASEO_TRUST_LOOPBACK = "false";
+    const { daemon } = await startDaemon();
+    const status = { host: "127.0.0.1", port: daemon.port, path: "/api/status" };
+    expect((await httpFrom("127.0.0.1", status)).status).toBe(426);
+    const bearer = readLocalCredential(daemon.paseoHome);
+    expect((await httpFrom("127.0.0.1", { ...status, bearer })).status).toBe(200);
+    const health = { ...status, path: "/api/health", bearer: null };
+    expect((await httpFrom("127.0.0.1", health)).status).toBe(200);
   });
 });

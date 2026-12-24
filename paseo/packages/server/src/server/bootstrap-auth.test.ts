@@ -1,6 +1,7 @@
 import { WebSocket } from "ws";
 import { hash } from "bcryptjs";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { beforeEach, describe, expect, test, vi } from "vitest";
 
@@ -425,6 +426,30 @@ describe("daemon bearer auth", () => {
       expect(frames).toEqual([]);
     } finally {
       await daemonHandle.close();
+    }
+  });
+
+  // 22 Dec: a test daemon that inherited PASEO_SECRETS_DIR deleted the live daemon's local-credential.
+  test("a daemon with another home on the same secrets folder does not start, and the first still admits local programs", async () => {
+    const secrets = await mkdtemp(join(tmpdir(), "paseo-shared-secrets-"));
+    process.env.PASEO_SECRETS_DIR = secrets;
+    const a = await createTestPaseoDaemon({ auth: { password: CORRECT_PASSWORD_HASH } });
+    const status = async () => {
+      const token = (await readFile(join(secrets, "local-credential"), "utf8")).trim();
+      const headers = { Authorization: `Bearer ${token}` };
+      return (await fetch(`http://127.0.0.1:${a.port}/api/status`, { headers })).status;
+    };
+    try {
+      expect(await status()).toBe(200);
+      const b = await createTestPaseoDaemon().then(
+        (daemon) => daemon.close(),
+        (error: unknown) => error,
+      );
+      expect(await status()).toBe(200);
+      expect(String(b)).toMatch(/belongs to the daemon of/);
+    } finally {
+      await a.close();
+      await rm(secrets, { recursive: true, force: true });
     }
   });
 });

@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { hostname } from 'node:os';
 import type { AgentMessage } from '@earendil-works/pi-agent-core';
+import type { AssistantMessage } from '@earendil-works/pi-ai';
 import {
   getAgentDir,
   parseSkillBlock,
@@ -12,6 +13,9 @@ import {
 import type { Memory } from './memory.ts';
 import { withoutGlobalContext } from './context-files.ts';
 import { createCompressor, type ModelChoice } from './compactor.ts';
+import { claudeFirst, isClaude, lightModel } from './claude-code.ts';
+import { hostClaudeCode } from './claude-code-host.ts';
+import { compactorPrompt } from './prompts.ts';
 import { liveCompactor, loadConfig, profilePath, rememberProfile, type ProfileConfig } from './profiles.ts';
 import { allowedSkills, skillPolicy } from './skills.ts';
 import { TurnPrefix } from './cache.ts';
@@ -143,16 +147,24 @@ export class SessionController {
       usage = new UsageLedger(dir, sharedLedger(ctx.cwd));
       usage.backfill(ctx.sessionManager.getEntries(), sessionId);
       liveChoice = liveCompactor(dir, config);
-      const compress = createCompressor(
-        ctx.modelRegistry,
-        liveChoice,
-        message => {
-          usage.compression(message, 'compactor', sessionId);
-          this.status(ctx);
-        },
-        () => config.summaryAcceptBytes,
-        this.turnPrefix,
-      );
+      const onUsage = (message: AssistantMessage) => {
+        usage.compression(message, 'compactor', sessionId);
+        this.status(ctx);
+      };
+      const accepted = () => config.summaryAcceptBytes;
+      const piOn = (choice: () => ModelChoice) => createCompressor(ctx.modelRegistry, choice, onUsage, accepted, this.turnPrefix);
+      const compress = claudeFirst({
+        ask: hostClaudeCode(),
+        cwd: ctx.cwd,
+        choice: liveChoice,
+        system: () => compactorPrompt(),
+        accepted,
+        pi: piOn(liveChoice),
+        light: () => lightModel(ctx.model, (provider, model) => !!ctx.modelRegistry.find(provider, model)),
+        piOn,
+        onUsage,
+        notice: text => ctx.ui.notify(text, 'warning'),
+      });
       return { compress, warn: warning => ctx.ui.notify(warning, 'error') };
     });
     const memory = turns.memory;
@@ -168,7 +180,7 @@ export class SessionController {
       this.status(ctx);
       const { compactor } = config!;
       ctx.ui.notify(
-        `OptChat · ${name} · ${memory.root.length} messages\nCompactor: ${compactor.provider}/${compactor.model} (${compactor.thinking})`,
+        `OptChat · ${name} · ${memory.root.length} messages\nCompactor: ${compactor.provider}/${compactor.model} (${compactor.thinking})${isClaude(compactor) && hostClaudeCode() ? ', on Claude Code when it can run here' : ''}`,
         'info',
       );
     } catch (error) {
@@ -284,6 +296,7 @@ export class SessionController {
         this.fail(error, ctx);
       }
     }
+    const receipt = this.receipts.get(message);
     this.run.push(message);
     if (this.view !== undefined) {
       try {
@@ -292,6 +305,9 @@ export class SessionController {
         this.fail(error, ctx);
       }
     }
+    // The Pi session keeps the message under the id its log entry has (`receipt`), so a host can tell that the two are
+    // one message (the DinoBot daemon: a rewind of a row shown from the log). Models never get it: only content is sent.
+    if (receipt && message === original) return { ...original, receipt } as AgentMessage;
     return bounded !== original ? bounded : undefined;
   }
 

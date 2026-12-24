@@ -7,6 +7,7 @@ import { buildDaemonWebSocketUrl } from "@/utils/daemon-endpoints";
 import { openExternalUrl } from "@/utils/open-external-url";
 import { isWeb } from "@/constants/platform";
 import { i18n } from "@/i18n/i18next";
+import { isLoopbackEndpoint } from "@/utils/direct-e2ee";
 
 interface DownloadProgress {
   percent: number;
@@ -63,12 +64,18 @@ export type SocketFileReader = (
  * How a file download travels:
  * - "socket": over the host's WebSocket (file_explorer binary frames), which runs the encrypted
  *   channel for relay hosts and for direct hosts paired with a daemon key. Never plain HTTP.
- * - "http": the upstream /api/files/download URL, only for a direct host without a daemon key
- *   (its socket is plaintext anyway, e.g. a host typed in by hand in the own build).
+ * - "http": the upstream /api/files/download URL, only for a direct host on this device without
+ *   a daemon key. Such a host on another machine has no direct socket (utils/direct-e2ee.ts).
  */
 export function downloadRoute(daemon: HostProfile | undefined): "socket" | "http" {
   const direct = daemon?.connections.find((conn) => conn.type === "directTcp");
-  if (direct && direct.type === "directTcp" && !direct.daemonPublicKeyB64?.trim()) return "http";
+  if (
+    direct?.type === "directTcp" &&
+    !direct.daemonPublicKeyB64?.trim() &&
+    isLoopbackEndpoint(direct.endpoint)
+  ) {
+    return "http";
+  }
   return "socket";
 }
 

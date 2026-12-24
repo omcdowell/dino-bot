@@ -2432,4 +2432,7 @@ export const ptBR: TranslationResources = {
       },
     },
   },
+  setupModels: {
+    latestSonnet: "Sonnet (mais recente), agora {{version}}",
+  },
 };

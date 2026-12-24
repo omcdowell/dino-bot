@@ -1,4 +1,4 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -52,6 +52,18 @@ test('each failed compaction is appended to compactor-errors.jsonl with its time
   }
 });
 
+/** Waits for `work` on a clock of its own, 1 ms at a time, so how fast the machine is does not change when calls are made. */
+async function onTestClock(t: TestContext, work: Promise<unknown>) {
+  let done = false;
+  const ended = work.finally(() => (done = true));
+  ended.catch(() => {}); // awaited below
+  while (!done) {
+    t.mock.timers.tick(1);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await ended;
+}
+
 /** A provider that answers 429 until `until`, with or without a Retry-After for the time left. */
 function busyProvider(ms: number, status: number, withHeader: boolean) {
   const until = Date.now() + ms,
@@ -69,14 +81,15 @@ function busyProvider(ms: number, status: number, withHeader: boolean) {
   return { until, calls, compress };
 }
 
-test('a 429 with Retry-After holds the whole compactor until then, then one call goes first', async () => {
+test('a 429 with Retry-After holds the whole compactor until then, then one call goes first', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 11, 1) });
   const dir = mkdtempSync(join(tmpdir(), 'optchat-busy-'));
   const { until, calls, compress } = busyProvider(400, 429, true);
   const log = join(dir, 'compactor-errors.jsonl');
   const memory = new Memory(join(dir, 'memory'), compress, () => {}, 128_000, 8, 20, log);
   try {
     for (let i = 0; i < 6; i++) memory.append('user', long(i));
-    await memory.settle(AbortSignal.timeout(5000), true);
+    await onTestClock(t, memory.settle(AbortSignal.timeout(30_000), true));
     const failures = calls.filter(c => !c.ok);
     // With a fixed 20 ms retry, six pending messages would have failed about 120 times in 400 ms.
     assert.ok(failures.length <= 6, `${failures.length} failed calls`);
@@ -97,20 +110,18 @@ test('a 429 with Retry-After holds the whole compactor until then, then one call
   }
 });
 
-test('a busy answer without Retry-After backs off exponentially, for the whole compactor', async () => {
+test('a busy answer without Retry-After backs off exponentially, for the whole compactor', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.UTC(2026, 11, 1) });
   const dir = mkdtempSync(join(tmpdir(), 'optchat-busy-'));
   const { calls, compress } = busyProvider(600, 503, false);
   const memory = new Memory(join(dir, 'memory'), compress, () => {}, 128_000, 8, 20);
   try {
     for (let i = 0; i < 6; i++) memory.append('user', long(i));
-    await memory.settle(AbortSignal.timeout(5000), true);
+    await onTestClock(t, memory.settle(AbortSignal.timeout(30_000), true));
     const probes = calls.filter(c => !c.ok).slice(6); // after the first burst, one call per back-off
     const gaps = probes.slice(1).map((c, k) => c.at - probes[k].at);
-    assert.ok(probes.length >= 2 && probes.length <= 5, `${probes.length} probes`);
-    // Each gap is longer than the one before and the last is at least twice the first. A ratio
-    // between neighbouring gaps flaked under load (58,83,163): scheduling overhead adds to every gap.
-    for (let k = 1; k < gaps.length; k++) assert.ok(gaps[k] > gaps[k - 1], `gaps grow: ${gaps}`);
-    if (gaps.length >= 2) assert.ok(gaps.at(-1)! >= gaps[0] * 2, `gaps double: ${gaps}`);
+    // Waits of 20, 40, 80 and 160 ms after each failure, and 2 ms for each call to fail.
+    assert.deepEqual(gaps, [42, 82, 162]);
     assert.equal(memory.pending, 0);
   } finally {
     await memory.close();

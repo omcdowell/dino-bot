@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { piModels } from "../build/pi-models.mjs";
 import { MODEL_DEFAULTS } from "../optchat/src/model-defaults.ts";
+import { BUILTIN_SONNET, NEWEST_SONNET } from "../optchat/src/newest-sonnet.ts";
 import { MAIN_MODEL_BY_SIGN_IN } from "../paseo/packages/app/src/onboarding/setup-model.ts";
 
 const ROOT = join(import.meta.dirname, "..");
@@ -17,6 +18,8 @@ const PIN = JSON.parse(read("build/sources.json")).pi;
 /** "provider/model" names (the model may hold slashes itself) the shipped pi does not list. */
 const unknown = (named) =>
   Object.entries(named)
+    // "The newest Sonnet" is run as an exact version; with no list to read, as this one.
+    .map(([where, name]) => [where, name === `anthropic/${NEWEST_SONNET}` ? `anthropic/${BUILTIN_SONNET}` : name])
     .filter(([, name]) => !list.models[name.slice(0, name.indexOf("/"))]?.includes(name.slice(name.indexOf("/") + 1)))
     .map(([where, name]) => `${where}: ${name}`);
 
@@ -45,7 +48,7 @@ describe("default models exist in the pi we ship", () => {
   it("a new optchat profile's compactor and subagent", () => {
     // Read as text: profiles.ts loads pi's packages, which the root suite does not have.
     const block = read("optchat/src/profiles.ts").match(/export const defaults: ProfileConfig = \{([\s\S]*?)\n\};/)[1];
-    const named = Object.fromEntries([...block.matchAll(/(\w+): \{ provider: '([^']+)', model: '([^']+)'/g)].map(([, key, provider, model]) => [key, `${provider}/${model}`]));
+    const named = Object.fromEntries([...block.matchAll(/(\w+): \{ provider: '([^']+)', model: (?:'([^']+)'|NEWEST_SONNET)/g)].map(([, key, provider, model]) => [key, `${provider}/${model ?? NEWEST_SONNET}`]));
     assert.deepEqual(Object.keys(named), ["compactor", "subagent"]);
     assert.deepEqual(unknown(named), []);
   });

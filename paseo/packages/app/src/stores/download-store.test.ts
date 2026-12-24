@@ -50,6 +50,9 @@ const keyed = host([
 const keyless = host([
   { id: "d", type: "directTcp", endpoint: "100.64.0.2:6767" },
 ] as HostProfile["connections"]);
+const keylessLoopback = host([
+  { id: "d", type: "directTcp", endpoint: "127.0.0.1:6767" },
+] as HostProfile["connections"]);
 const relayOnly = host([
   { id: "r", type: "relay", relayEndpoint: "relay.example:443", daemonPublicKeyB64: "KEY" },
 ] as HostProfile["connections"]);
@@ -62,10 +65,11 @@ describe("file downloads", () => {
     useDownloadStore.setState({ downloads: new Map(), activeDownloadId: null });
   });
 
-  it("route: the encrypted socket for keyed direct and relay hosts; HTTP only for a keyless direct host", () => {
+  it("route: the encrypted socket for keyed direct and relay hosts; HTTP only for a keyless host on this device", () => {
     expect(downloadRoute(keyed)).toBe("socket");
     expect(downloadRoute(relayOnly)).toBe("socket");
-    expect(downloadRoute(keyless)).toBe("http");
+    expect(downloadRoute(keyless)).toBe("socket");
+    expect(downloadRoute(keylessLoopback)).toBe("http");
   });
 
   it("a keyed host reads the file over the socket: no token, no HTTP URL, bytes written and shared", async () => {
@@ -115,13 +119,13 @@ describe("file downloads", () => {
     expect(written.files).toEqual([]);
   });
 
-  it("a keyless direct host keeps the upstream HTTP download", async () => {
+  it("a keyless host on this device keeps the upstream HTTP download", async () => {
     await useDownloadStore.getState().startDownload({
       serverId: "srv",
       scopeId: "ws",
       fileName: "a.txt",
       path: "a.txt",
-      daemonProfile: keyless,
+      daemonProfile: keylessLoopback,
       requestFileDownloadToken: async () => ({
         token: "tok",
         fileName: "a.txt",
@@ -132,7 +136,7 @@ describe("file downloads", () => {
         throw new Error("must not be used");
       },
     });
-    expect(resumable.created).toEqual(["http://100.64.0.2:6767/api/files/download?token=tok"]);
+    expect(resumable.created).toEqual(["http://127.0.0.1:6767/api/files/download?token=tok"]);
     expect(written.files).toEqual([]);
   });
 });

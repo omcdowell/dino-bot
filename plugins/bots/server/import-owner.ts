@@ -14,6 +14,7 @@
  */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { hostCompactorAt } from "pi-optchat/api";
 import { pathToFileURL } from "node:url";
 import { backgroundRunner, backgroundState, failBackground, finishBackground } from "pi-optchat/api";
 import { resolveBot } from "./cc/provider";
@@ -59,11 +60,11 @@ const ENGINE_OF: Record<string, string> = { anthropic: "claude-code", "openai-co
 export function importHeld(limits: { limits: Record<string, unknown> } | undefined, provider: string): boolean {
   return Object.keys(limits?.limits ?? {}).some((key) => ["pi", "proxy", ENGINE_OF[provider]].includes(key.split(":")[0]));
 }
-/** The provider of the profile's import model: its own, else the compactor's (setup picks both from one sign-in). */
-export function importProvider(profileDir: string): string {
+/** The provider of the profile's import model: its own, else the compactor's (setup picks both from one sign-in), else the host's compactor. */
+export function importProvider(profileDir: string, hostSettings: string): string {
   try {
     const config = JSON.parse(readFileSync(join(profileDir, "config.json"), "utf8"));
-    return (config.importCompactor ?? config.compactor).provider;
+    return (config.importCompactor ?? config.compactor ?? hostCompactorAt(hostSettings))?.provider ?? "";
   } catch {
     return "";
   }

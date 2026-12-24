@@ -8,6 +8,7 @@
  * its own daemon (ephemeral port + tmp PASEO_HOME), so parallelism is safe.
  */
 
+import "../../../scripts/drop-live-daemon-env.mjs";
 import { spawn } from "child_process";
 import { $ } from "zx";
 import { mkdtemp, readdir, rm, writeFile } from "fs/promises";
