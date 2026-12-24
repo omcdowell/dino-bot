@@ -24,7 +24,7 @@ export async function restoreCachedPlugins(input: {
   client: DaemonClient;
   audio: Pick<AudioEngine, "play">;
   registry: PluginRegistry;
-  cache?: Pick<PluginCache, "load" | "forget">;
+  cache?: Pick<PluginCache, "load" | "forget" | "track">;
   isCancelled: () => boolean;
 }): Promise<boolean> {
   const cache = input.cache ?? pluginCache;
@@ -46,12 +46,13 @@ export async function restoreCachedPlugins(input: {
       ),
     },
   );
-  const installed = new Set(
-    input.registry
-      .getSnapshot()
-      .filter((plugin) => plugin.serverId === input.serverId)
-      .map((plugin) => plugin.id),
-  );
+  const plugins = input.registry
+    .getSnapshot()
+    .filter((plugin) => plugin.serverId === input.serverId);
+  // The plugin's screens ask the host as soon as it is connected, which is before its live catalog
+  // arrives: what they show has to be kept from here on (group-offline, 2026-12-24).
+  void cache.track(input.serverId, plugins, { stored: true });
+  const installed = new Set(plugins.map((plugin) => plugin.id));
   for (const plugin of cached.plugins) {
     if (plugin.entry.clientBundle && !installed.has(plugin.entry.id)) {
       void cache.forget(input.serverId, plugin.entry.id);
@@ -93,7 +94,7 @@ function markCatalog(answer: readonly CatalogPlugin[]): void {
 
 /**
  * One live catalog sync: asks the daemon with the bundle hashes the app has, fills unchanged
- * bundles from the cache, installs, then keeps the catalog and the plugins' persisted queries.
+ * bundles from the cache, installs, then keeps the plugins' persisted queries and the catalog.
  * An unchanged bundle that fails to evaluate is forgotten and fetched again in full, once.
  */
 export async function syncLiveCatalog(input: {
@@ -110,29 +111,34 @@ export async function syncLiveCatalog(input: {
   await cache.load(serverId);
   markPlugins("catalog-request");
   let { catalog, fromCache } = await fetchCatalog(serverId, client, cache);
+  const stored = await cache.storedQueries(serverId, catalog);
   if (input.isCancelled()) return;
-  const install = () =>
+  // Tracked in the same step as installed: storing the catalog takes a while, and a message shown
+  // meanwhile has to be kept.
+  const install = () => {
     registry.installCatalog(serverId, catalog, {
       replacePluginId: input.replacePluginId,
       client,
       audio: input.audio,
-      // A plugin back after missing from the catalog when the app started starts from its data.
-      queries: cache.parkedQueries(serverId),
+      // A plugin that the start-up read did not install starts from its data all the same.
+      queries: stored,
     });
-  install();
+    return cache.track(
+      serverId,
+      registry
+        .getSnapshot()
+        .filter((plugin) => plugin.serverId === serverId && plugin.source !== "cache"),
+    );
+  };
+  let tracked = install();
   const failed = fromCache.filter((id) => registry.getEvaluationError(serverId, id) !== undefined);
   if (failed.length > 0) {
     await Promise.all(failed.map((id) => cache.forget(serverId, id)));
     ({ catalog } = await fetchCatalog(serverId, client, cache));
     if (input.isCancelled()) return;
-    install();
+    tracked = Promise.all([tracked, install()]).then(() => undefined);
   }
   markPlugins("live-installed");
   await cache.saveCatalog(serverId, catalog);
-  await cache.track(
-    serverId,
-    registry
-      .getSnapshot()
-      .filter((plugin) => plugin.serverId === serverId && plugin.source !== "cache"),
-  );
+  await tracked;
 }

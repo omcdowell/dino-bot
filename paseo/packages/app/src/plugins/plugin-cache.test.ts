@@ -116,7 +116,10 @@ describe("plugin cache", () => {
   it("an absent plugin's bundle and queries survive a restart, and its return clears its absence", async () => {
     const { items, storage } = memoryStorage();
     await createPluginCache(storage).saveCatalog("host-a", [bots, apns]);
-    const stored = { queries: [{ queryKey: ["x"], state: { data: 1 } }], mutations: [] };
+    const stored = {
+      queries: [{ queryKey: ["x"], queryHash: '["x"]', state: { data: 1 } }],
+      mutations: [],
+    };
     items.set(`${pluginCacheKey("host-a")}:queries:apns`, JSON.stringify(stored));
     let clock = 1_000;
     const missing = createPluginCache(storage, { now: () => clock });
@@ -130,7 +133,7 @@ describe("plugin cache", () => {
       { id: "bots", hash: "h1" },
       { id: "apns", hash: "a1" },
     ]);
-    expect(restarted.parkedQueries("host-a").get("apns")).toEqual(stored);
+    expect((await restarted.storedQueries("host-a", [apns])).get("apns")).toEqual(stored);
 
     clock = 2_000;
     const back = restarted.resolve("host-a", [
@@ -139,7 +142,6 @@ describe("plugin cache", () => {
     ]);
     expect(back.missing).toEqual([]);
     await restarted.saveCatalog("host-a", back.catalog);
-    expect(restarted.parkedQueries("host-a").size).toBe(0);
     const index = JSON.parse(items.get(pluginCacheKey("host-a")) ?? "{}");
     expect(index.absent).toBeUndefined();
     expect(index.plugins.map((plugin: { id: string }) => plugin.id)).toEqual(["bots", "apns"]);

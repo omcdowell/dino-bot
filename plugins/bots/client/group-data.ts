@@ -14,13 +14,13 @@ import { ROOMS_EVENT, ROOMS_POLL_MS, roomsListRpc, roomsPostRpc, roomsSetMembers
 import type { RoomMemberState, RoomSummary } from "./group-types";
 import { usePushLive, type BotEvents } from "./push";
 import {
-  EMPTY_THREAD_CACHE,
   headWoken,
   normaliseList,
   normaliseThread,
-  ROOMS_THREAD_CACHE_KEY,
+  threadCacheQueryOptions,
   threadQueryOptions,
 } from "./group-cache";
+import { deviceQueryOptions } from "./device-query";
 import type { Bot } from "../shared/rpc";
 import type { AvatarSource } from "./bot-avatar";
 import type { Names } from "./group-format";
@@ -88,14 +88,7 @@ export function toGroup(summary: RoomSummary): Group {
  * it is never garbage-collected (which would also drop it from the device).
  */
 function useThreadCache(): unknown {
-  const queryClient = useQueryClient();
-  return useQuery({
-    queryKey: ROOMS_THREAD_CACHE_KEY,
-    queryFn: () => queryClient.getQueryData<unknown>(ROOMS_THREAD_CACHE_KEY) ?? EMPTY_THREAD_CACHE,
-    staleTime: Infinity,
-    gcTime: Infinity,
-    meta: { persist: true },
-  }).data;
+  return useQuery(threadCacheQueryOptions()).data;
 }
 
 export function useRoomsList() {
@@ -186,13 +179,7 @@ function normaliseSeen(raw: unknown): Seen {
 export function useRoomsSeen() {
   const queryClient = useQueryClient();
   const seen: Seen =
-    useQuery({
-      queryKey: ROOMS_SEEN_KEY,
-      queryFn: () => queryClient.getQueryData<Seen>(ROOMS_SEEN_KEY) ?? {},
-      select: normaliseSeen,
-      staleTime: Infinity,
-      meta: { persist: true },
-    }).data ?? {};
+    useQuery({ ...deviceQueryOptions<unknown>(ROOMS_SEEN_KEY, {}), select: normaliseSeen }).data ?? {};
   const markSeen = useCallback(
     (groupId: string, ts: string | null | undefined) => {
       if (!ts) return;

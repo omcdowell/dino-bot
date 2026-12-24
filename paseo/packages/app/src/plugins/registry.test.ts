@@ -321,6 +321,7 @@ describe("PluginRegistry: phone-home device cache", () => {
         plugins: [{ entry, queries: persisted(["flint"]) }],
       }),
       forget: async () => {},
+      track: async () => {},
     };
 
     let hostClient: DaemonClient | null = null;

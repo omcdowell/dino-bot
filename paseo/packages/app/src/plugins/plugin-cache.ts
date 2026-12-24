@@ -97,14 +97,27 @@ const BundleSchema = z.object({
   hash: z.string().nullable(),
   clientBundle: z.string().min(1),
 });
+/** What `hydrate` reads of a query: an entry without it would make the plugin's install fail. */
 const DehydratedSchema = z.object({
-  queries: z.array(z.unknown()),
+  queries: z.array(
+    z
+      .object({
+        queryKey: z.array(z.unknown()),
+        queryHash: z.string(),
+        state: z.object({}).passthrough(),
+      })
+      .passthrough(),
+  ),
   mutations: z.array(z.unknown()),
 });
 
-/** Plugin queries opt in with `meta: { persist: true }`; only successful data is kept. */
+/**
+ * Plugin queries opt in with `meta: { persist: true }`; whatever data one holds is kept. A refetch
+ * that failed (no connection) leaves the data in place, so it stays on the device too: without it
+ * the next write dropped the copy an offline start needs.
+ */
 export function shouldPersistQuery(query: Pick<Query, "meta" | "state">): boolean {
-  return query.meta?.persist === true && query.state.status === "success";
+  return query.meta?.persist === true && query.state.data !== undefined;
 }
 
 /**
@@ -148,10 +161,24 @@ export function createPluginQueryClient(): QueryClient {
 }
 
 export function dehydratePersisted(client: QueryClient): DehydratedState {
-  return dehydrate(client, {
+  const state = dehydrate(client, {
     shouldDehydrateQuery: shouldPersistQuery,
     shouldDehydrateMutation: () => false,
   });
+  return { ...state, queries: state.queries.map(withoutError) };
+}
+
+/** A failed refetch belongs to this session: the next one starts from the data. */
+function withoutError(query: DehydratedState["queries"][number]): typeof query {
+  if (query.state.status !== "error") return query;
+  const state: typeof query.state = {
+    ...query.state,
+    status: "success",
+    error: null,
+    fetchFailureCount: 0,
+    fetchFailureReason: null,
+  };
+  return { ...query, state };
 }
 
 /**
@@ -232,8 +259,6 @@ export function createPluginCache(
   const tracked = new Map<string, Map<string, TrackedPlugin>>();
   /** Per host: when each plugin missing from the live catalog went missing, by plugin id. */
   const absentSince = new Map<string, Map<string, number>>();
-  /** Per host: the stored queries of plugins that were absent at load, by plugin id. */
-  const parked = new Map<string, Map<string, DehydratedState>>();
   /** Queries left out of written device copies by the byte limit, since start (G10). */
   let trims = 0;
 
@@ -300,16 +325,12 @@ export function createPluginCache(
     return kept.length > 0 ? { serverId, savedAt: index.savedAt, plugins: kept } : null;
   }
 
-  /** An absent plugin: its bundle stays known (sent as a hash) and its queries wait for it. */
+  /** An absent plugin: its bundle stays known (sent as a hash). */
   async function readAbsent(
     serverId: string,
     plugin: { id: string; hash: string | null; since: number },
   ): Promise<void> {
-    const [rawBundle, rawQueries] = await Promise.all([
-      storage.getItem(bundleKey(serverId, plugin.id)),
-      storage.getItem(queriesKey(serverId, plugin.id)),
-    ]);
-    const bundle = parseJson(rawBundle, BundleSchema);
+    const bundle = parseJson(await storage.getItem(bundleKey(serverId, plugin.id)), BundleSchema);
     if (!bundle || bundle.hash !== plugin.hash) return;
     hostBundles(serverId).set(plugin.id, {
       hash: plugin.hash,
@@ -318,12 +339,6 @@ export function createPluginCache(
     let since = absentSince.get(serverId);
     if (!since) absentSince.set(serverId, (since = new Map()));
     since.set(plugin.id, plugin.since);
-    const queries = parseJson(rawQueries, DehydratedSchema) as DehydratedState | null;
-    if (!queries) return;
-    markSaved(queriesKey(serverId, plugin.id), queries);
-    let byId = parked.get(serverId);
-    if (!byId) parked.set(serverId, (byId = new Map()));
-    byId.set(plugin.id, queries);
   }
 
   function writeQueries(serverId: string, plugin: TrackedPlugin): Promise<void> {
@@ -392,11 +407,28 @@ export function createPluginCache(
     },
 
     /**
-     * The stored queries of plugins that were absent from the host's catalog when the cache was
-     * read (the live install of a returning plugin starts from them).
+     * What the device holds for the plugins of a live catalog that are not installed, so their
+     * install starts from it: `track` writes over the stored copy at once. Read by plugin id, not
+     * through the index or the bundle: the copy is good although the start-up restore was cancelled,
+     * the cached bundle failed to load, or the app was killed while a new bundle was being saved.
      */
-    parkedQueries(serverId: string): ReadonlyMap<string, DehydratedState> {
-      return parked.get(serverId) ?? new Map<string, DehydratedState>();
+    async storedQueries(
+      serverId: string,
+      catalog: readonly CatalogPlugin[],
+    ): Promise<ReadonlyMap<string, DehydratedState>> {
+      const found = new Map<string, DehydratedState>();
+      await Promise.all(
+        catalog.map(async ({ id }) => {
+          if (tracked.get(serverId)?.has(id)) return;
+          const key = queriesKey(serverId, id);
+          const raw = await storage.getItem(key).catch(() => null);
+          const queries = parseJson(raw, DehydratedSchema) as DehydratedState | null;
+          if (!queries) return;
+          markSaved(key, queries);
+          found.set(id, queries);
+        }),
+      );
+      return found;
     },
 
     /**
@@ -412,7 +444,6 @@ export function createPluginCache(
       for (const [id] of byId) {
         if (live.some((entry) => entry.id === id)) {
           since.delete(id);
-          parked.get(serverId)?.delete(id);
           continue;
         }
         const missingSince = since.get(id) ?? at;
@@ -420,7 +451,6 @@ export function createPluginCache(
         if (at - missingSince < absentGraceMs) continue;
         byId.delete(id);
         since.delete(id);
-        parked.get(serverId)?.delete(id);
         await quietly(storage.removeItem(bundleKey(serverId, id)));
         await quietly(storage.removeItem(queriesKey(serverId, id)));
         schedules.delete(queriesKey(serverId, id));
@@ -460,10 +490,16 @@ export function createPluginCache(
 
     /**
      * Keeps these installed plugins' persisted queries until each plugin's lifetime ends: written
-     * now, on the next tick when a query the device has no copy of succeeds (a screen opened just
-     * before the app closes), and debounced after any other change.
+     * now (unless `stored`: they were just installed from the device copy), on the next tick when a
+     * query the device has no copy of gets data (a screen opened just before the app closes), and
+     * debounced after any other change. Call it as soon as a plugin is installed: `flush` covers
+     * tracked plugins only. A plugin already tracked is left as it is.
      */
-    track(serverId: string, plugins: readonly TrackedPlugin[]): Promise<void> {
+    track(
+      serverId: string,
+      plugins: readonly TrackedPlugin[],
+      from: { stored?: boolean } = {},
+    ): Promise<void> {
       const byId = tracked.get(serverId) ?? new Map<string, TrackedPlugin>();
       tracked.set(serverId, byId);
       const writes: Promise<void>[] = [];
@@ -479,7 +515,7 @@ export function createPluginCache(
           if (event.type !== "updated" && event.type !== "added" && event.type !== "removed")
             return;
           if (event.query.meta?.persist !== true) return;
-          if (event.query.state.status === "success" && schedule.firstCopy(event.query.queryHash))
+          if (shouldPersistQuery(event.query) && schedule.firstCopy(event.query.queryHash))
             schedule.soon();
           else schedule.later();
         });
@@ -495,7 +531,7 @@ export function createPluginCache(
           },
           { once: true },
         );
-        writes.push(writeQueries(serverId, plugin));
+        if (!from.stored) writes.push(writeQueries(serverId, plugin));
       }
       return Promise.all(writes).then(() => undefined);
     },

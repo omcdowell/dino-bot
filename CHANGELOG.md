@@ -1,5 +1,25 @@
 # Changelog
 
+## v0.1.32
+
+**Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:
+`PASEO_HOME="$HOME/.dinobot/paseo" dinobot update`. From v0.1.30 on, plain `dinobot update` works.
+
+App-screen changes reach an iPhone or the desktop app only with the next app build or over-the-air update, not with the
+server update.
+
+### App
+
+- A group chat opened just after the app starts is kept on the device, also when it is shown before the server's plugin
+  list has arrived. Before, it could be missing after reopening the app without a connection (fix/group-offline).
+- A refresh that fails because there is no connection no longer drops the saved copy (fix/group-offline).
+- A plugin that is installed again starts from the data saved on the device instead of empty (fix/group-offline).
+
+### Bots
+
+- An older saved copy of a group chat no longer replaces a newer one when the server's plugin list arrives
+  (fix/group-offline).
+
 ## v0.1.31
 
 **Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:

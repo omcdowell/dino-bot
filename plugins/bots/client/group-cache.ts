@@ -21,6 +21,7 @@
  */
 import type { QueryClient, QueryObserverOptions } from "@tanstack/react-query";
 import type { RoomMessage } from "../shared/rooms/schema";
+import { deviceQueryOptions } from "./device-query";
 import type { MemberState, RoomMemberState, RoomSummary } from "./group-types";
 
 /** Device-only: the latest messages of recently opened groups, shown at once on open. */
@@ -226,6 +227,9 @@ export function putThread(cache: ThreadCache, groupId: string, thread: Thread, n
   }
   return { v: 1, groups: kept };
 }
+
+/** useQuery options for the shared thread cache. */
+export const threadCacheQueryOptions = () => deviceQueryOptions<unknown>(ROOMS_THREAD_CACHE_KEY, EMPTY_THREAD_CACHE);
 
 /** Writes a live thread into the device copy, only when it changed (polls do not rewrite the device). */
 export function rememberThread(queryClient: QueryClient, groupId: string, fresh: Thread, now = Date.now()): void {

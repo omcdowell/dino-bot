@@ -16,6 +16,7 @@ import {
   THREAD_CACHE_BYTES,
   THREAD_CACHE_GROUP_BYTES,
   THREAD_CACHE_MAX,
+  threadCacheQueryOptions,
   threadQueryOptions,
 } from "../client/group-cache";
 
@@ -229,4 +230,41 @@ test("cached thread keeps the cid, and a cid change rewrites the device copy", (
   const restored = cachedThreadOf(JSON.parse(JSON.stringify(fresh)), "g")!;
   assert.equal(restored.messages[0]!.cid, "m-1");
   assert.equal(putThread(fresh, "g", withCid, 3), fresh, "unchanged: no write");
+});
+
+test("a thread written while the shared cache is being refreshed stays in it (group-offline)", async () => {
+  // The app invalidates every query when the live plugin catalogue confirms the cached plugin. The
+  // host packs messages together under load, so a thread can arrive in that same task.
+  for (const held of [EMPTY_THREAD_CACHE, putThread(EMPTY_THREAD_CACHE, "g", { messages: [msg("a1")], members: [] }, 1)]) {
+    const client = new QueryClient();
+    client.setQueryData(ROOMS_THREAD_CACHE_KEY, held);
+    const observer = new QueryObserver(client, threadCacheQueryOptions());
+    const stop = observer.subscribe(() => undefined);
+    const refreshed = client.invalidateQueries();
+    rememberThread(client, "g", { messages: [msg("a1"), msg("a2")], members: [] }, 2);
+    await refreshed;
+    assert.deepEqual(
+      cachedThreadOf(client.getQueryData(ROOMS_THREAD_CACHE_KEY), "g")?.messages.map((m) => m.id),
+      ["a1", "a2"],
+    );
+    stop();
+    client.clear();
+  }
+});
+
+test("the shared cache starts empty, is kept on the device, and takes over a stored copy", () => {
+  const client = new QueryClient();
+  const observer = new QueryObserver(client, threadCacheQueryOptions());
+  const stop = observer.subscribe(() => undefined);
+  rememberThread(client, "g", { messages: [msg("a1")], members: [] }, 2);
+  const stored = JSON.parse(JSON.stringify(dehydrate(client, { shouldDehydrateQuery: (q) => q.meta?.persist === true })));
+  stop();
+  client.clear();
+  const next = new QueryClient();
+  hydrate(next, stored);
+  const again = new QueryObserver(next, threadCacheQueryOptions());
+  const stopAgain = again.subscribe(() => undefined);
+  assert.equal(cachedThreadOf(again.getCurrentResult().data, "g")?.messages[0]?.id, "a1");
+  stopAgain();
+  next.clear();
 });

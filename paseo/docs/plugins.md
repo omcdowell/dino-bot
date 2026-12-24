@@ -366,9 +366,14 @@ paused; the daemon accepts clients only after configured plugins have settled an
 catalog is complete.
 
 The app caches each host's client bundles on the device (`plugins/plugin-cache.ts`). At start-up it
-installs them before the host connects, with the plugin queries marked `meta: { persist: true }`;
-the live catalog then keeps that installation when the bundle is unchanged, or replaces it and starts
-the replacement from the same data. Installs stay through a disconnect. A catalog request sends the
+installs them before the host connects, with the plugin queries marked `meta: { persist: true }`,
+and saves changes to those queries from then on, whether or not the host ever answers. The live
+catalog then keeps that installation when the bundle is unchanged, or replaces it and starts the
+replacement from the same data. A live plugin with no cached installation still starts from its stored
+queries, so a newer bundle can be handed data an older one saved: read persisted data as untrusted
+shape. Installs stay through a disconnect. The live catalog also refetches
+every query, so a query that holds data only the device has must have `skipToken` as its `queryFn`:
+one that returns the value it already holds can put an older value back over a newer one. A catalog request sends the
 hashes of the bundles the app has (`knownBundles`); the daemon answers those still current with an
 empty bundle and `clientBundleUnchanged`, so a connect does not resend them. Older daemons ignore the
 field and send every bundle.

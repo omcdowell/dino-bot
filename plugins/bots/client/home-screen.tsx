@@ -16,6 +16,7 @@ import { ActivityIndicator, Animated, Easing, Pressable, RefreshControl, ScrollV
 import type { BotPreview } from "../shared/home-rpc";
 import { BotAvatar } from "./bot-avatar";
 import { useAvatarOutboxSender } from "./avatar-outbox-data";
+import { deviceQueryOptions } from "./device-query";
 import { useRoomsList } from "./group-data";
 import { GroupHomeRow, GroupPinnedTile } from "./group-rows";
 import type { RoomSummary } from "./group-types";
@@ -470,12 +471,7 @@ export function HomeScreen({ theme, navigation, host }: PluginScreenProps) {
   const openChat = useRpc(botsOpenRpc);
   const queryClient = useQueryClient();
   const lastKnown: LastKnown =
-    useQuery({
-      queryKey: BOTS_LAST_STATUS_KEY,
-      queryFn: () => queryClient.getQueryData<LastKnown>(BOTS_LAST_STATUS_KEY) ?? {},
-      staleTime: Infinity,
-      meta: { persist: true },
-    }).data ?? {};
+    useQuery(deviceQueryOptions<LastKnown>(BOTS_LAST_STATUS_KEY, {})).data ?? {};
   const [busyBot, setBusyBot] = useState<string | null>(null);
   const [openError, setOpenError] = useState<string | null>(null);
   // A first open that is slow (the host is creating the bot's chat): "Starting <bot>…".

@@ -312,3 +312,192 @@ describe("plugin cache at start-up and on connect", () => {
     ).toEqual({ dataUri: null, svg: "<svg/>" });
   });
 });
+
+const threadKey = ["rooms", "thread-cache"];
+const listKey = ["rooms", "list"];
+const queriesKey = `${pluginCacheKey("host-a")}:queries:bots`;
+
+/** One earlier session: the bots plugin and its (empty) shared thread cache are on the device. */
+async function earlierSession(storage: PluginCacheStorage, daemon: ReturnType<typeof fakeDaemon>) {
+  const { registry, cache } = await startApp({ storage, daemon });
+  const client = registry.getSnapshot()[0]!.queryClient;
+  for (const queryKey of [threadKey, listKey]) {
+    await client.fetchQuery({ queryKey, queryFn: () => ({ v: "old" }), meta: { persist: true } });
+  }
+  await cache.flush();
+}
+
+/** A step that stays pending until `open()`. */
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { open, opened };
+}
+
+describe("what a plugin shows is saved from the moment it is installed (group-offline)", () => {
+  it("saves a message that a cached plugin shows before the live catalog arrives", async () => {
+    const { items, storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+
+    // The host is connected and answers the group's thread; its catalog answer is still to come.
+    const { registry, cache } = await startApp({ storage, daemon, connect: false });
+    registry.getSnapshot()[0]?.queryClient.setQueryData(threadKey, { v: "the message on screen" });
+    void cache.flush();
+    expect(items.get(queriesKey)).toContain("the message on screen");
+  });
+
+  it("saves a message shown while the live catalog is being stored", async () => {
+    const { items, storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+    daemon.state.bundle = bundle("two-longer");
+
+    const held = gate();
+    const storing = gate();
+    const registry = createRegistry();
+    const cache = createPluginCache({
+      ...storage,
+      setItem: async (key, value) => {
+        if (key.includes(":bundle:")) {
+          storing.open();
+          await held.opened;
+        }
+        await storage.setItem(key, value);
+      },
+    });
+    const sync = syncLiveCatalog({
+      serverId: "host-a",
+      client: daemon.client,
+      audio,
+      registry,
+      cache,
+      isCancelled: () => false,
+    });
+    await storing.opened;
+    const client = registry.getSnapshot()[0]!.queryClient;
+    await client.fetchQuery({
+      queryKey: threadKey,
+      queryFn: () => ({ v: "the message on screen" }),
+      meta: { persist: true },
+    });
+    void cache.flush();
+    const saved = items.get(queriesKey);
+    held.open();
+    await sync;
+    expect(saved).toContain("the message on screen");
+  });
+
+  it("keeps the saved group list when a refetch fails with no connection", async () => {
+    const { items, storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+
+    const { registry, cache } = await startApp({ storage, daemon });
+    const client = registry.getSnapshot()[0]!.queryClient;
+    await client
+      .fetchQuery({
+        queryKey: listKey,
+        queryFn: () => Promise.reject(new Error("offline")),
+        meta: { persist: true },
+        retry: false,
+      })
+      .catch(() => undefined);
+    expect(client.getQueryState(listKey)?.status).toBe("error");
+    client.setQueryData(threadKey, { v: "new" });
+    await cache.flush();
+    expect(items.get(queriesKey)).toContain('["rooms","list"]');
+
+    // The next start shows it as data, not as the error of the session before.
+    const next = await startApp({ storage, daemon, connect: false });
+    expect(next.registry.getSnapshot()[0]?.queryClient.getQueryState(listKey)).toMatchObject({
+      status: "success",
+      data: { v: "old" },
+      error: null,
+      fetchStatus: "idle",
+    });
+  });
+});
+
+describe("the live install starts from the stored data when the cached one did not (group-offline)", () => {
+  const queriesOf = (registry: PluginRegistry) => registry.getSnapshot()[0]!.queryClient;
+  const bundleItem = `${pluginCacheKey("host-a")}:bundle:bots`;
+
+  /** The plugin and the device both still have what the earlier session saved. */
+  async function expectKept(
+    { registry, cache }: { registry: PluginRegistry; cache: ReturnType<typeof createPluginCache> },
+    storage: PluginCacheStorage,
+  ) {
+    expect(registry.getSnapshot().map((plugin) => plugin.source)).toEqual(["live"]);
+    expect(queriesOf(registry).getQueryData(threadKey)).toEqual({ v: "old" });
+    await cache.flush();
+    expect(await storage.getItem(queriesKey)).toContain('"v":"old"');
+  }
+
+  it("when the start-up restore was cancelled while it read the device", async () => {
+    const { storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+
+    const cache = createPluginCache(storage);
+    const registry = createRegistry();
+    const session = { serverId: "host-a", client: daemon.client, audio, registry, cache };
+    expect(await restoreCachedPlugins({ ...session, isCancelled: () => true })).toBe(false);
+    await syncLiveCatalog({ ...session, isCancelled: () => false });
+    await expectKept({ registry, cache }, storage);
+  });
+
+  it("when the cached bundle fails to evaluate", async () => {
+    const { items, storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+    const { hash } = JSON.parse(items.get(bundleItem)!) as { hash: string };
+    const broken = "(function() { throw 1; })";
+    items.set(bundleItem, JSON.stringify({ hash, clientBundle: broken }));
+
+    const app = await startApp({ storage, daemon });
+    expect(app.beforeConnect).toEqual([]);
+    await expectKept(app, storage);
+  });
+
+  it("when the app was killed between saving a new bundle and saving the index", async () => {
+    const { storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+    // This session is killed there: the new bundle is written and the index never is.
+    daemon.state.bundle = bundle("a newer one");
+    const killed = gate();
+    const reached = gate();
+    void startApp({
+      daemon,
+      storage: {
+        ...storage,
+        setItem: async (key, value) => {
+          if (key === pluginCacheKey("host-a")) {
+            reached.open();
+            await killed.opened;
+          }
+          await storage.setItem(key, value);
+        },
+      },
+    });
+    await reached.opened;
+
+    const app = await startApp({ storage, daemon });
+    expect(app.beforeConnect).toEqual([]);
+    await expectKept(app, storage);
+  });
+
+  it("installs without the stored data when it cannot be read", async () => {
+    const { items, storage } = memoryStorage();
+    const daemon = fakeDaemon({ hashes: true, bundle: bundle("one") });
+    await earlierSession(storage, daemon);
+    items.set(queriesKey, JSON.stringify({ queries: [{ queryKey: ["x"] }], mutations: [] }));
+
+    const { registry } = await startApp({ storage, daemon });
+    expect(registry.getSnapshot().map((plugin) => plugin.id)).toEqual(["bots"]);
+    expect(queriesOf(registry).getQueryData(threadKey)).toBeUndefined();
+  });
+});

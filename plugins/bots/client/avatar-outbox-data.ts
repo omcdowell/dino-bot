@@ -10,6 +10,7 @@ import { useQuery, useQueryClient, type QueryClient } from "@tanstack/react-quer
 import { useCallback, useEffect, useReducer, useRef } from "react";
 import type { AvatarJson } from "../shared/avatar";
 import { useAvatarApi } from "./avatar-api";
+import { deviceQueryOptions } from "./device-query";
 import {
   EMPTY_OUTBOX,
   drainOutbox,
@@ -31,16 +32,8 @@ export function writeOutbox(queryClient: QueryClient, update: (box: AvatarOutbox
 
 /** The outbox (observed, so it is never garbage-collected off the device). */
 export function useAvatarOutbox(): AvatarOutbox {
-  const queryClient = useQueryClient();
   return (
-    useQuery({
-      queryKey: AVATAR_OUTBOX_KEY,
-      queryFn: () => queryClient.getQueryData<unknown>(AVATAR_OUTBOX_KEY) ?? EMPTY_OUTBOX,
-      select: normaliseOutbox,
-      staleTime: Infinity,
-      gcTime: Infinity,
-      meta: { persist: true },
-    }).data ?? EMPTY_OUTBOX
+    useQuery({ ...deviceQueryOptions<unknown>(AVATAR_OUTBOX_KEY, EMPTY_OUTBOX), select: normaliseOutbox }).data ?? EMPTY_OUTBOX
   );
 }
 

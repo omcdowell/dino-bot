@@ -2,7 +2,7 @@
  * The app's own device-cached queries (DI1 G4: usage was blank offline and on a cold start).
  *
  * Same rule as plugin queries (plugins/plugin-cache.ts): a query opts in with
- * `meta: { persist: true }`, only successful data is kept, the largest entries are left out above
+ * `meta: { persist: true }`, the data it holds is kept, the largest entries are left out above
  * the byte limit (and that is logged), a query the device has no copy of yet is written on the
  * next tick and other changes are debounced (runtime/save-schedule.ts). All of it is one JSON value
  * under one key. At start the app hydrates it before the hosts answer; TanStack's `hydrate` never
@@ -10,7 +10,12 @@
  */
 import { hydrate, type QueryClient } from "@tanstack/react-query";
 import { z } from "zod";
-import { dehydratePersisted, logTrim, trimPersisted } from "@/plugins/plugin-cache";
+import {
+  dehydratePersisted,
+  logTrim,
+  shouldPersistQuery,
+  trimPersisted,
+} from "@/plugins/plugin-cache";
 import { createSaveSchedule } from "@/runtime/save-schedule";
 
 export const PERSISTED_QUERIES_KEY = "paseo:query-cache:v1";
@@ -89,8 +94,7 @@ export function createPersistedQueries(
       const unsubscribe = client.getQueryCache().subscribe((event) => {
         if (event.type !== "updated" && event.type !== "added" && event.type !== "removed") return;
         if (event.query.meta?.persist !== true) return;
-        if (event.query.state.status === "success" && saves.firstCopy(event.query.queryHash))
-          saves.soon();
+        if (shouldPersistQuery(event.query) && saves.firstCopy(event.query.queryHash)) saves.soon();
         else saves.later();
       });
       return () => {

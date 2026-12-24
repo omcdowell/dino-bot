@@ -65,6 +65,29 @@ describe("persisted queries (the app's own device cache)", () => {
     expect(query?.state.data).toEqual(REPORTS);
   });
 
+  it("keeps the data of a query whose refetch failed (no connection)", async () => {
+    const { storage } = memoryStorage();
+    const before = new PersistedQueryClient({ defaultOptions: { queries: { retry: false } } });
+    const persisted = createPersistedQueries(storage, { debounceMs: 10 });
+    persisted.track(before);
+    const queryKey = ["usage", "host-a", "reports"];
+    const meta = { persist: true };
+    await before.fetchQuery({ queryKey, queryFn: async () => REPORTS, meta });
+    const refetch = before.fetchQuery({
+      queryKey,
+      queryFn: async () => Promise.reject(new Error("offline")),
+      meta,
+    });
+    await expect(refetch).rejects.toThrow("offline");
+    await persisted.flush();
+
+    const after = new PersistedQueryClient();
+    await createPersistedQueries(storage).restore(after);
+    expect(after.getQueryData(queryKey)).toEqual(REPORTS);
+    // The failure was the last session's: this one starts from good data.
+    expect(after.getQueryState(queryKey)).toMatchObject({ status: "success", error: null });
+  });
+
   it("does not replace data fetched before the stored copy was read", async () => {
     const { storage } = memoryStorage();
     const before = new PersistedQueryClient();
