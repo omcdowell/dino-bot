@@ -49,3 +49,43 @@ describe("shell scripts: no $name right before a multibyte character (bash 3.2)"
     assert.deepEqual(hits, []);
   });
 });
+
+// Inside double quotes, `${x:+...}`, `${x:-...}` and the like: bash outside POSIX mode (so also macOS's /bin/sh, bash
+// 3.2) takes an apostrophe in the word as an opening quote and reads on to the next one, or to the end of the file;
+// dash does not. v0.1.33's skills/workers/launch.sh (`${RULES:+ ... this bot's workers.}`) stopped there on Macs.
+// Build such text with a plain `if` and an assignment.
+
+/** The `${name<op>word}` expansions (op: - + = ? with or without a colon) whose word has an unpaired apostrophe. */
+export function apostropheInExpansion(text) {
+  const hits = [];
+  for (const m of text.matchAll(/\$\{[A-Za-z0-9_@*#?!]+(?:\[[^\]]*\])?:?[-+=?]/g)) {
+    let quotes = 0;
+    let depth = 1;
+    let i = m.index + m[0].length;
+    for (; i < text.length && depth > 0; i++) {
+      if (text[i] === "\\") i++;
+      else if (text[i] === "'") quotes++;
+      else if (text[i] === "}") depth--;
+      else if (text.startsWith("${", i)) depth++;
+    }
+    if (quotes % 2) hits.push({ line: text.slice(0, m.index).split("\n").length, text: text.slice(m.index, i) });
+  }
+  return hits;
+}
+
+describe("shell scripts: no apostrophe inside ${x:+...} and the like (bash, macOS /bin/sh)", () => {
+  it("the pattern catches the v0.1.33 bug, also nested and over two lines, and passes paired quotes", () => {
+    const found = (text) => apostropheInExpansion(text).length;
+    assert.equal(found(`P="a.\${RULES:+ Follow $RULES: this bot's workers.} b"`), 1);
+    assert.equal(found(`P="\${A:-\${B}\nit's}"`), 1);
+    assert.equal(found(`P="\${A:+--only '$A'} it's"`), 0);
+    assert.equal(found(`P="\${A:-none} it's"`), 0);
+  });
+
+  it("install.sh, launch.sh and every other tracked shell script are clean", () => {
+    const scripts = shellScripts();
+    assert.ok(scripts.includes("install.sh") && scripts.includes("plugins/bots/skills/workers/launch.sh"));
+    const hits = scripts.flatMap((f) => apostropheInExpansion(readFileSync(join(HERE, f), "utf8")).map((h) => `${f}:${h.line}: ${h.text}`));
+    assert.deepEqual(hits, []);
+  });
+});

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.1.34
+
+**Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:
+`PASEO_HOME="$HOME/.dinobot/paseo" dinobot update`. From v0.1.30 on, plain `dinobot update` works.
+
+### Bots
+
+- On a Mac, v0.1.33 could not start workers: the launcher stopped after starting the agent and before sending it the
+  task, because macOS's `/bin/sh` read an apostrophe in the text as an opening quote (fix/launch-apostrophe).
+
 ## v0.1.33
 
 **Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:

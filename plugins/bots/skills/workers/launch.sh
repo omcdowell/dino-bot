@@ -191,8 +191,13 @@ OUT=$(herdr agent start "$NAME" --kind pi --pane "$PANE" --timeout 60000 -- "$@"
 SESSION_FILE=$(printf '%s' "$OUT" | get result.agent.agent_session.value)
 fi
 
+# A plain `if`: an apostrophe inside "${RULES:+...}" is an opening quote to bash (macOS's /bin/sh), not to dash.
+RULES_TEXT=
+if [ -n "$RULES" ]; then
+  RULES_TEXT=" Before you report, also follow $RULES: standing instructions for this bot's workers."
+fi
 # In the middle of the prompt: prompt_unsent (below) looks for its first and last 24 characters.
-PROMPT="Read and carry out $BRIEF (about $MINUTES min).${RULES:+ Before you report, also follow $RULES: standing instructions for this bot's workers.} When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
+PROMPT="Read and carry out $BRIEF (about $MINUTES min).$RULES_TEXT When done, report with: bot-dm $BOT --from worker:$NAME --kind report --text \"<one-line status; report path>\". If you are stuck (a decision, permission or sign-in you need, an error you cannot fix), send: bot-dm $BOT --from worker:$NAME --kind report --status blocked --text \"BLOCKED: <what you need>\", then wait. Never ask a question only in your own chat."
 arrived() {
   if [ "$ENGINE" = agy ] || [ "$ENGINE" = codex ]; then
     # No session file to read yet: the agent at work (herdr's status) means the prompt went in.
