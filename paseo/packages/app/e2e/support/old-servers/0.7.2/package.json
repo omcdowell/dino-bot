@@ -1,6 +1,6 @@
 {
   "private": true,
   "dependencies": {
-    "@getpaseo/server": "0.7.2"
+    "@getpaseo/server": "0.22.4"
   }
 }
