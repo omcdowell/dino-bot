@@ -383,6 +383,8 @@ test.describe("Composer autocomplete", () => {
       await expect(popover.getByText("/tdd", { exact: true }).first()).toBeVisible({
         timeout: 30_000,
       });
+      // "/tdd" is in the full list too: the list is filtered once the others are gone.
+      await expect(popover.getByText("/help", { exact: true })).toHaveCount(0);
       const oneCommand = await visiblePopoverBox(page);
 
       expect(Math.abs(oneCommand.bottom - allCommands.bottom)).toBeLessThanOrEqual(4);

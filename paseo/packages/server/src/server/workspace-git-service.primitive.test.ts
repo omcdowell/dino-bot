@@ -21,6 +21,7 @@ import {
   runGitCommand as runGitCommandReal,
   snapshotGitCommandRuntimeMetrics,
 } from "../utils/run-git-command.js";
+import { readUnchangedCheckoutHead } from "./test-utils/unchanged-checkout-head.js";
 import {
   getWorkspaceGitSelfHealPhaseMs,
   WorkspaceGitServiceImpl,
@@ -406,11 +407,15 @@ function buildServiceDeps(options?: CreateServiceOptions) {
 }
 
 function createService(options?: CreateServiceOptions) {
-  return new WorkspaceGitServiceImpl({
+  const service: WorkspaceGitServiceImpl = new WorkspaceGitServiceImpl({
     logger: createLogger() as never,
     paseoHome: "/tmp/paseo-test",
-    deps: buildServiceDeps(options),
+    deps: {
+      getCheckoutHeadState: (cwd: string) => readUnchangedCheckoutHead(service, cwd),
+      ...buildServiceDeps(options),
+    },
   });
+  return service;
 }
 
 describe("WorkspaceGitServiceImpl primitive refresh entrypoint", () => {

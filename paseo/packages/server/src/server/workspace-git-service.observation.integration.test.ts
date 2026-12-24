@@ -7,6 +7,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import { createFileObserver } from "./file-observer/index.js";
+import { readUnchangedCheckoutHead } from "./test-utils/unchanged-checkout-head.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 import type { FileChange, FileObserver, SubscribeToFileChanges } from "./file-observer/index.js";
 
@@ -170,7 +171,7 @@ test("recursive observation updates tracked state and prunes ignored storms", as
     }
     throw new Error(`Unexpected Git command: ${args.join(" ")}`);
   });
-  const service = new WorkspaceGitServiceImpl({
+  const service: WorkspaceGitServiceImpl = new WorkspaceGitServiceImpl({
     logger: createLogger(),
     paseoHome: path.join(tempDir, "paseo-home"),
     fileObserver,
@@ -180,6 +181,7 @@ test("recursive observation updates tracked state and prunes ignored storms", as
       getCheckoutShortstat,
       getCheckoutWorktreeState,
       getCheckoutDiff,
+      getCheckoutHeadState: (cwd: string) => readUnchangedCheckoutHead(service, cwd),
       runGitCommand,
     } as never,
   });
@@ -500,4 +502,180 @@ test("a late Git-ignored tree is pruned while tracked changes still notify consu
     await observer.close();
     rmSync(tempDir, { recursive: true, force: true });
   }
+}, 15_000);
+
+interface OpeningFixture {
+  repoDir: string;
+  worktreeDir: string;
+  git: (cwd: string, ...args: string[]) => string;
+  service: WorkspaceGitServiceImpl;
+  /** Runs once, after the first read of the workspace and before the watch on `directory` starts. */
+  beforeWatch: (directory: string, change: () => void | Promise<void>) => void;
+  /** Paths the service has been told about so far. */
+  reportedPaths: Set<string>;
+  open: (cwd: string) => void;
+}
+
+// Refs are packed: the Linux observer reports the loose ref files it finds while it starts, and that
+// report would trigger a refresh that hides a change missed by the watch.
+function createOpeningFixture(options: {
+  git: boolean;
+  reportsFilesFoundAtStart?: boolean;
+}): OpeningFixture {
+  const tempDir = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-git-opening-")));
+  const repoDir = path.join(tempDir, "repo");
+  const worktreeDir = path.join(tempDir, "worktree");
+  mkdirSync(repoDir);
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@localhost", ...args], {
+      cwd,
+      encoding: "utf8",
+      stdio: "pipe",
+    }).trim();
+  writeFileSync(path.join(repoDir, "tracked.txt"), "base\n");
+  if (options.git) {
+    git(repoDir, "init", "-q", "-b", "main");
+    git(repoDir, "add", ".");
+    git(repoDir, "commit", "-qm", "fixture");
+    git(repoDir, "branch", "other");
+    git(repoDir, "worktree", "add", "-q", "-b", "linked", worktreeDir);
+    git(repoDir, "pack-refs", "--all");
+  }
+
+  const observer = createFileObserver();
+  const reportedPaths = new Set<string>();
+  const changes = new Map<string, () => void | Promise<void>>();
+  const firstReads = new Map<string, Promise<unknown>>();
+  const fileObserver: FileObserver = {
+    subscribe: async (directory, callback, subscribeOptions) => {
+      const change = changes.get(directory);
+      if (change) {
+        changes.delete(directory);
+        await Promise.all(firstReads.values());
+        await change();
+      }
+      return observer.subscribe(
+        directory,
+        (error, events) => {
+          if (!error && options.reportsFilesFoundAtStart === false) return;
+          callback(error, events);
+          for (const event of events) reportedPaths.add(event.path);
+        },
+        subscribeOptions,
+      );
+    },
+    getDiagnostics: () => observer.getDiagnostics(),
+    close: () => observer.close(),
+  };
+  const service = new WorkspaceGitServiceImpl({
+    logger: pino({ enabled: false }),
+    paseoHome: path.join(tempDir, "home"),
+    fileObserver,
+  });
+  const subscriptions: Array<{ unsubscribe: () => void }> = [];
+  cleanup.push(async () => {
+    for (const subscription of subscriptions) subscription.unsubscribe();
+    await service.dispose();
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+  return {
+    repoDir,
+    worktreeDir,
+    git,
+    service,
+    beforeWatch: (directory, change) => void changes.set(directory, change),
+    reportedPaths,
+    open: (cwd) => {
+      firstReads.set(
+        cwd,
+        new Promise<void>((resolveFirstRead) => {
+          subscriptions.push(service.registerWorkspace({ cwd }, () => resolveFirstRead()));
+        }),
+      );
+    },
+  };
+}
+
+function expectBranch(service: WorkspaceGitServiceImpl, cwd: string, branch: string) {
+  return expect
+    .poll(() => service.peekSnapshot(cwd)?.git.currentBranch, { timeout: 5_000 })
+    .toBe(branch);
+}
+
+test("a branch switched after the first read and before the watch is live is noticed", async () => {
+  const { repoDir, git, service, beforeWatch, open } = createOpeningFixture({ git: true });
+  let branchBeforeWatch: string | null | undefined;
+  beforeWatch(path.join(repoDir, ".git"), () => {
+    branchBeforeWatch = service.peekSnapshot(repoDir)?.git.currentBranch;
+    git(repoDir, "switch", "-q", "other");
+  });
+
+  open(repoDir);
+
+  await expectBranch(service, repoDir, "other");
+  expect(branchBeforeWatch).toBe("main");
+}, 15_000);
+
+test("a commit made after the first read and before the watch is live is noticed", async () => {
+  const { repoDir, git, service, beforeWatch, open } = createOpeningFixture({ git: true });
+  git(repoDir, "switch", "-q", "other");
+  beforeWatch(path.join(repoDir, ".git"), () => {
+    git(repoDir, "commit", "-q", "--allow-empty", "-m", "by an agent");
+    git(repoDir, "pack-refs", "--all");
+  });
+
+  open(repoDir);
+
+  await expect
+    .poll(() => service.peekSnapshot(repoDir)?.git.aheadBehind, { timeout: 5_000 })
+    .toEqual({ ahead: 1, behind: 0 });
+}, 15_000);
+
+test("a branch switched while a worktree joins an already watched repository is noticed", async () => {
+  const { repoDir, worktreeDir, git, service, beforeWatch, reportedPaths, open } =
+    createOpeningFixture({ git: true });
+  const worktreeHead = path.join(repoDir, ".git", "worktrees", "worktree", "HEAD");
+  open(repoDir);
+  await expectBranch(service, repoDir, "main");
+  await expect.poll(() => service.getMetrics().repositoryTargetCount, { timeout: 5_000 }).toBe(1);
+  await expect
+    .poll(() => service.getMetrics().workspaceObservationSetupInFlightCount, { timeout: 5_000 })
+    .toBe(0);
+  // The repository watch is live but does not know this worktree yet, so it routes nothing to it.
+  beforeWatch(worktreeDir, async () => {
+    reportedPaths.clear();
+    git(worktreeDir, "switch", "-q", "other");
+    await expect.poll(() => reportedPaths.has(worktreeHead), { timeout: 5_000 }).toBe(true);
+  });
+
+  open(worktreeDir);
+
+  await expectBranch(service, worktreeDir, "other");
+}, 15_000);
+
+test("a folder that became a repository before its watch was live is noticed", async () => {
+  const { repoDir, git, service, beforeWatch, open } = createOpeningFixture({
+    git: false,
+    // As the Mac and Windows observers do; the Linux one lists the files of the new `.git`.
+    reportsFilesFoundAtStart: false,
+  });
+  beforeWatch(repoDir, () => void git(repoDir, "init", "-q", "-b", "main"));
+
+  open(repoDir);
+
+  await expect.poll(() => service.peekSnapshot(repoDir)?.git.isGit, { timeout: 5_000 }).toBe(true);
+}, 15_000);
+
+test("a branch switched right after the watch is live is noticed", async () => {
+  const { repoDir, git, service, open } = createOpeningFixture({ git: true });
+  open(repoDir);
+  await expectBranch(service, repoDir, "main");
+  await expect.poll(() => service.getMetrics().repositoryTargetCount, { timeout: 5_000 }).toBe(1);
+  await expect
+    .poll(() => service.getMetrics().workspaceObservationSetupInFlightCount, { timeout: 5_000 })
+    .toBe(0);
+
+  git(repoDir, "switch", "-q", "other");
+
+  await expectBranch(service, repoDir, "other");
 }, 15_000);

@@ -610,6 +610,8 @@ const WS_RUNTIME_METRICS_FLUSH_MS = 30_000;
 // The delay monitor wakes the loop once per interval: at 10 ms that was half the idle daemon's
 // CPU. Stalls that matter are tens of milliseconds or more and still show at 50 ms.
 const EVENT_LOOP_DELAY_RESOLUTION_MS = 50;
+const PONG_MESSAGE: WSOutboundMessage = { type: "pong" };
+const PONG_FRAME = JSON.stringify(PONG_MESSAGE);
 const OWNER_SESSION_ADMISSION: SessionAdmission = {
   principalId: "owner",
   permissions: OWNER_PERMISSIONS,
@@ -1673,6 +1675,19 @@ export class VoiceAssistantWebSocketServer {
     this.socketIdentities.clear();
     this.externalSessionsByKey.clear();
     this.wss.close();
+  }
+
+  /**
+   * A heartbeat is answered in the turn that reads it: plain JSON straight to the socket, which
+   * every client reads between compressed frames. The usual way out goes through the send queue and
+   * zstd on the libuv pool, so after a busy spell the answer to a brand-new connection, which the
+   * event loop writes itself, came first; the client then took its healthy socket for a dead one
+   * and dropped it ("Connection stalled").
+   */
+  private sendPong(ws: WebSocketLike): void {
+    this.sendFrameNow(ws, PONG_FRAME, outboundFrameByteLength(PONG_FRAME), () => {
+      this.runtimeMetrics.recordOutboundMessage(PONG_MESSAGE, ws.bufferedAmount);
+    });
   }
 
   private sendToClient(ws: WebSocketLike, message: WSOutboundMessage): void {
@@ -3271,7 +3286,7 @@ export class VoiceAssistantWebSocketServer {
         if (!this.pluginSocketIds.has(ws)) {
           this.applicationSocketLease.claim(ws);
         }
-        this.sendToClient(ws, { type: "pong" });
+        this.sendPong(ws);
         return;
       }
 

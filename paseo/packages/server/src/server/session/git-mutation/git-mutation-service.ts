@@ -81,7 +81,7 @@ export function createGitMutationService(deps: {
       workspaceGitService.invalidateForge(cwd);
     }
     try {
-      await workspaceGitService.getSnapshot(cwd, { force: true, reason });
+      await workspaceGitService.getSnapshot(cwd, { force: true, reason, afterChange: true });
     } catch (error) {
       logger.warn(
         { err: error, cwd, reason },

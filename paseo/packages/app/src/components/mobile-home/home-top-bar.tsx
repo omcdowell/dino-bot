@@ -6,7 +6,7 @@ import Server from "lucide-react-native/icons/server";
 import Settings from "lucide-react-native/icons/settings";
 import { useCallback, useMemo } from "react";
 import { useTranslation } from "react-i18next";
-import { View } from "react-native";
+import { Text, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
@@ -20,6 +20,7 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
+import { runningOtaPreview } from "@/ota/preview-entry";
 import { Icon as PluginIcon } from "@/plugins/icons";
 import { HEADER_INNER_HEIGHT_MOBILE, HEADER_TOP_PADDING_MOBILE } from "@/constants/layout";
 import { useKeyboardShortcutsStore } from "@/stores/keyboard-shortcuts-store";
@@ -101,7 +102,13 @@ export function MobileHomeTopBar({
   );
   return (
     <View style={barStyle} testID="mobile-home-top-bar">
-      <View style={styles.spacer} />
+      <View style={styles.spacer}>
+        {runningOtaPreview ? (
+          <Text style={styles.preview} numberOfLines={1} testID="mobile-home-preview">
+            Preview: {runningOtaPreview.name}
+          </Text>
+        ) : null}
+      </View>
       <MobileHomeMenu serverId={serverId} pluginMenu={pluginMenu} />
     </View>
   );
@@ -221,6 +228,17 @@ const styles = StyleSheet.create((theme) => ({
   },
   spacer: {
     flex: 1,
+  },
+  preview: {
+    alignSelf: "flex-start",
+    marginRight: theme.spacing[2],
+    paddingHorizontal: theme.spacing[2],
+    paddingVertical: theme.spacing[1],
+    borderRadius: theme.borderRadius.md,
+    overflow: "hidden",
+    backgroundColor: theme.colors.surface2,
+    color: theme.colors.foreground,
+    fontSize: theme.fontSize.sm,
   },
   trigger: {
     width: HOME_MENU_TRIGGER_SIZE,

@@ -1330,6 +1330,44 @@ async function isWorkingTreeDirty(cwd: string, context?: CheckoutContext): Promi
   return stdout.trim().length > 0;
 }
 
+/** What one `git status` tells about a checkout: enough to know that an earlier read is outdated. */
+export interface CheckoutHeadState {
+  /** Null on a detached HEAD. */
+  branch: string | null;
+  /** Null before the first commit. */
+  headSha: string | null;
+  /** Null when the branch has no upstream, or its upstream ref is gone. */
+  aheadBehindUpstream: AheadBehind | null;
+  isDirty: boolean;
+}
+
+export async function getCheckoutHeadState(
+  cwd: string,
+  context?: CheckoutContext,
+): Promise<CheckoutHeadState> {
+  const { stdout } = await getRunGitCommand(context)(["status", "--porcelain=v2", "--branch"], {
+    cwd,
+    envOverlay: READ_ONLY_GIT_ENV,
+    logger: context?.logger,
+  });
+  const lines = stdout.split("\n").filter((line) => line.length > 0);
+  const header = (name: string): string | null => {
+    const prefix = `# branch.${name} `;
+    return lines.find((line) => line.startsWith(prefix))?.slice(prefix.length) ?? null;
+  };
+  const branch = header("head");
+  const headSha = header("oid");
+  const aheadBehind = header("ab")?.match(/^\+(\d+) -(\d+)$/);
+  return {
+    branch: branch === "(detached)" ? null : branch,
+    headSha: headSha === "(initial)" ? null : headSha,
+    aheadBehindUpstream: aheadBehind
+      ? { ahead: Number(aheadBehind[1]), behind: Number(aheadBehind[2]) }
+      : null,
+    isDirty: lines.some((line) => !line.startsWith("#")),
+  };
+}
+
 export async function getOriginRemoteUrl(
   cwd: string,
   context?: CheckoutContext,

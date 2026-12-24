@@ -1,6 +1,5 @@
 import { readdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { expect, type Page } from "@playwright/test";
 
 export const q = (n: number) => `HM-q-${String(n).padStart(5, "0")}`;
 export const a = (n: number) => `HM-a-${String(n).padStart(5, "0")}`;
@@ -54,54 +53,4 @@ export function longLog(
       nodes.push(JSON.stringify({ l, i, text: `part ${l}.${i}` }));
   writeFileSync(path.join(dir, "o/profiles", bot, "tree/2026-12-01.jsonl"), ended(nodes));
   return rows.length;
-}
-
-/**
- * Scrolls from the newest message to the first of `expected` in steps under one screen, so that every message is on
- * screen at some point: one that never is, is missing from the chat.
- */
-export async function readUp(page: Page, expected: string[]) {
-  const scroll = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
-  const place = new Map(expected.map((id, i) => [id, i]));
-  const seen = new Set<string>();
-  const duplicates = new Set<string>();
-  let ordered = true;
-  const look = async () => {
-    const ids: string[] = (await scroll.innerText()).match(/HM-[qa]-\d+/g) ?? [];
-    ids.forEach((id, i) => {
-      if (ids.indexOf(id) !== i) duplicates.add(id);
-      else if (i > 0 && place.get(ids[i - 1]!)! > place.get(id)!) ordered = false;
-      seen.add(id);
-    });
-  };
-  await expect(page.getByText(expected.at(-1)!).first()).toBeVisible({ timeout: 30_000 });
-  await scroll.hover();
-  await look();
-  while (!seen.has(expected[0]!)) {
-    const had = seen.size;
-    await page.mouse.wheel(0, -400);
-    await page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        }),
-    );
-    await look();
-    if (seen.size > had || (await scroll.evaluate((e) => e.scrollTop)) > 0) continue;
-    // At the top: an older page brings new messages, the start of the history does not.
-    const more = expect.poll(async () => (await look(), seen.size), { timeout: 10_000 });
-    if (
-      !(await more.toBeGreaterThan(had).then(
-        () => true,
-        () => false,
-      ))
-    )
-      break;
-  }
-  return {
-    shown: seen.size,
-    missing: expected.filter((id) => !seen.has(id)),
-    duplicates: [...duplicates],
-    ordered,
-  };
 }

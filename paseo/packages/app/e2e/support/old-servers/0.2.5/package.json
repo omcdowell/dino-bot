@@ -1,0 +1,6 @@
+{
+  "private": true,
+  "dependencies": {
+    "@getpaseo/server": "0.2.5"
+  }
+}

@@ -18,7 +18,7 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test test/*.test.ts",
+    "test": "sh test/run.sh",
     "smoke:bot-dm": "node bin/bot-dm-smoke.mjs",
     "smoke:cc": "tsx scripts/cc-smoke.ts",
     "avatar:pack": "node scripts/avatar/build-pack.mjs",

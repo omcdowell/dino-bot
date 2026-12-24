@@ -3208,6 +3208,16 @@ export function useHostRuntimeIsConnected(serverId: string): boolean {
   );
 }
 
+/** Goes up each time a connection to the host is made; it does not change while there is none. */
+export function useHostRuntimeConnectionEpoch(serverId: string): number | null {
+  const store = getHostRuntimeStore();
+  return useSyncExternalStore(
+    (onStoreChange) => store.subscribe(serverId, onStoreChange),
+    () => store.getSnapshot(serverId)?.connectionEpoch ?? null,
+    () => store.getSnapshot(serverId)?.connectionEpoch ?? null,
+  );
+}
+
 export function useHostRuntimeConnectionStatus(serverId: string): HostRuntimeConnectionStatus {
   const store = getHostRuntimeStore();
   return useSyncExternalStore(

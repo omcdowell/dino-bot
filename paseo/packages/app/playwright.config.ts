@@ -7,10 +7,18 @@ const baseURL =
   process.env.E2E_BASE_URL ?? `http://localhost:${process.env.E2E_METRO_PORT ?? "8081"}`;
 const relayDeploymentSpec = "**/relay-deployment-reconnect.real.spec.ts";
 
-function videoMode(): "on" | "on-first-retry" | "retain-on-failure" {
+// Playwright records a trace or video of every test and deletes it when the test passes: most of
+// what a local run writes to disk. So neither is on by default; a failure still leaves its error
+// and a screenshot. E2E_TRACE=1 records a trace of every test you run, also of those that pass:
+//   E2E_TRACE=1 npx playwright test --project=browser e2e/browser/<file>.spec.ts
+function traceMode(): "on" | "on-first-retry" | "off" {
+  if (process.env.E2E_TRACE === "1") return "on";
+  return process.env.CI ? "on-first-retry" : "off";
+}
+
+function videoMode(): "on" | "on-first-retry" | "off" {
   if (process.env.E2E_RECORD_VIDEO === "1") return "on";
-  if (process.env.CI) return "on-first-retry";
-  return "retain-on-failure";
+  return process.env.CI ? "on-first-retry" : "off";
 }
 
 // E2E_CHROMIUM_PATH points at another Chromium build on hosts where Playwright cannot install its
@@ -31,6 +39,9 @@ export default defineConfig({
   // dies in its first 2 ms with "does not provide an export named …".
   build: { external: ["**/packages/*/dist/**"] },
   globalSetup: "./e2e/support/global-setup.ts",
+  // Snapshots here are text of the page, the same on every host: no platform in the file name,
+  // or a host without its own recording (a Mac) fails once and then compares with itself.
+  snapshotPathTemplate: "{testDir}/{testFilePath}-snapshots/{arg}-{projectName}{ext}",
   timeout: 60_000,
   expect: {
     timeout: 10_000,
@@ -43,7 +54,7 @@ export default defineConfig({
   reporter: [["list"]],
   use: {
     baseURL,
-    trace: process.env.CI ? "on-first-retry" : "retain-on-failure",
+    trace: traceMode(),
     screenshot: "only-on-failure",
     video: videoMode(),
     ...(launchOptions ? { launchOptions } : {}),

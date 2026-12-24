@@ -1,3 +1,5 @@
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import type pino from "pino";
@@ -5,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { CheckoutSnapshotFacts, CheckoutStatusGit } from "../utils/checkout-git.js";
 import { CheckoutDiffManager } from "./checkout-diff-manager.js";
 import type { FileObserver } from "./file-observer/index.js";
+import { readUnchangedCheckoutHead } from "./test-utils/unchanged-checkout-head.js";
 import { WorkspaceGitServiceImpl } from "./workspace-git-service.js";
 
 const REPO_CWD = path.resolve("/tmp/paseo-observation-repo");
@@ -206,7 +209,7 @@ function createService(
   const getCheckoutShortstat =
     (overrides?.getCheckoutShortstat as typeof defaultGetCheckoutShortstat | undefined) ??
     defaultGetCheckoutShortstat;
-  return new WorkspaceGitServiceImpl({
+  const service: WorkspaceGitServiceImpl = new WorkspaceGitServiceImpl({
     logger,
     backgroundFetchIntervalMs: 180_000,
     paseoHome: "/tmp/paseo-home",
@@ -214,6 +217,7 @@ function createService(
     deps: {
       subscribe: watcher.subscribe,
       getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => createCheckoutFacts(cwd)),
+      getCheckoutHeadState: (cwd: string) => readUnchangedCheckoutHead(service, cwd),
       getCheckoutRefDerivedState: vi.fn(async (_cwd, facts, current) => ({
         ...current,
         upstreamStatus: facts.upstreamStatus,
@@ -247,6 +251,7 @@ function createService(
       ...overrides,
     } as never,
   });
+  return service;
 }
 
 async function flushPromises(): Promise<void> {
@@ -1943,6 +1948,111 @@ describe("WorkspaceGitService checkout observation", () => {
 
     subscription.unsubscribe();
     service.dispose();
+  });
+
+  test("a recovered repository watcher reads again what changed since the last poll", async () => {
+    const watcher = createWatcherHarness();
+    const getCheckoutStatus = vi.fn(async (cwd: string) => createCheckoutStatus(cwd));
+    const service = createService(watcher, {
+      getCheckoutStatus,
+      getWorkspaceGitSelfHealPhaseMs: () => 1_000_000,
+    });
+    const subscription = service.registerWorkspace({ cwd: REPO_CWD }, vi.fn());
+    await vi.waitFor(() => {
+      expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+    });
+    getWatcherRecordsForDirectory(watcher, GIT_DIR)[0]?.callback(new Error("stopped"), []);
+    await vi.advanceTimersByTimeAsync(29_999);
+    getCheckoutStatus.mockImplementation(async (cwd: string) =>
+      createCheckoutStatus(cwd, { currentBranch: "switched-while-polling" }),
+    );
+
+    await vi.advanceTimersByTimeAsync(2_000);
+
+    expect(getWatcherRecordsForDirectory(watcher, GIT_DIR)).toHaveLength(2);
+    expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("switched-while-polling");
+
+    subscription.unsubscribe();
+    await service.dispose();
+  });
+
+  test("a worktree joining a polled repository does not wait for the next poll", async () => {
+    const watcher = createWatcherHarness({ failDirectories: new Set([GIT_DIR]) });
+    let switched = false;
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) => createLinkedCheckoutFacts(cwd)),
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        createCheckoutStatus(cwd, { currentBranch: switched ? "switched" : "main" }),
+      ),
+      getCheckoutHeadState: async (cwd: string) => {
+        // The switch happens after the first read of B, just before Git is asked again.
+        switched = cwd === WORKTREE_B;
+        return { ...(await readUnchangedCheckoutHead(service, cwd)), branch: gitBranch() };
+      },
+    });
+    const gitBranch = () => (switched ? "switched" : "main");
+    const first = service.registerWorkspace({ cwd: WORKTREE_A }, vi.fn());
+    await vi.waitFor(() => {
+      expect(getWatcherSubscribeCallCount(watcher, GIT_DIR)).toBe(1);
+      expect(service.peekSnapshot(WORKTREE_A)).not.toBeNull();
+      expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+    });
+
+    const second = service.registerWorkspace({ cwd: WORKTREE_B }, vi.fn());
+
+    await vi.waitFor(() => {
+      expect(service.peekSnapshot(WORKTREE_B)?.git.currentBranch).toBe("switched");
+    });
+
+    first.unsubscribe();
+    second.unsubscribe();
+    await service.dispose();
+  });
+
+  test("a folder that became a repository just before its watcher recovered is noticed", async () => {
+    const folder = realpathSync(mkdtempSync(path.join(tmpdir(), "paseo-watch-recovery-")));
+    const isGit = () => existsSync(path.join(folder, ".git"));
+    const watcher = createWatcherHarness();
+    const service = createService(watcher, {
+      getCheckoutSnapshotFacts: vi.fn(async (cwd: string) =>
+        isGit() ? createCheckoutFacts(cwd) : { isGit: false },
+      ),
+      getCheckoutStatus: vi.fn(async (cwd: string) =>
+        isGit() ? createCheckoutStatus(cwd) : { isGit: false },
+      ),
+      runGitCommand: vi.fn(async () => {
+        if (!isGit()) {
+          throw new Error("not a git repository");
+        }
+        return { stdout: `${folder}\n`, stderr: "", truncated: false, exitCode: 0, signal: null };
+      }),
+    });
+    const subscription = service.registerWorkspace({ cwd: folder }, vi.fn());
+    try {
+      await vi.waitFor(() => {
+        expect(service.peekSnapshot(folder)?.git.isGit).toBe(false);
+        expect(getWatcherRecordsForDirectory(watcher, folder)).toHaveLength(1);
+        expect(service.getMetrics().workspaceObservationSetupInFlightCount).toBe(0);
+      });
+      getWatcherRecordsForDirectory(watcher, folder)[0]?.callback(new Error("stopped"), []);
+      // After the last poll, and well before the next one would be due.
+      await vi.advanceTimersByTimeAsync(29_999);
+      mkdirSync(path.join(folder, ".git"));
+
+      await vi.advanceTimersByTimeAsync(1);
+
+      await vi.waitFor(
+        () => {
+          expect(getWatcherRecordsForDirectory(watcher, folder)).toHaveLength(2);
+          expect(service.peekSnapshot(folder)?.git.isGit).toBe(true);
+        },
+        { timeout: 2_000 },
+      );
+    } finally {
+      subscription.unsubscribe();
+      await service.dispose();
+      rmSync(folder, { recursive: true, force: true });
+    }
   });
 
   test("watcher recovery keeps retrying past the old attempt cap and the ladder does not reset on immediate re-failure", async () => {

@@ -158,6 +158,7 @@ async function archiveByScopeWithPriority(
         await dependencies.workspaceGitService.getSnapshot(target.backing.mainRepoRoot, {
           force: true,
           reason: "archive-worktree",
+          afterChange: true,
         });
       } catch (error) {
         dependencies.sessionLogger?.warn(

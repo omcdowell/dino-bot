@@ -6,6 +6,11 @@
 #   scripts/ota-preview.sh --key <private-key.pem> --paseo-home <daemon's paseoHome> \
 #     --daemon-url http://<daemon host>:<port> [--runtime-version <rv>] [--keep-dist <dir>] \
 #     [--app-dir <another checkout's packages/app>] [--rollback]
+#   scripts/ota-preview.sh --unmerged <branch> | --end-preview | --preview-status   (same options)
+#
+# --unmerged: let the owner of the daemon try a branch that is not merged yet. Bundles the commit the
+# daemon's DinoBot runs plus that branch merged on top, named in the app, for 48 hours at most.
+# --end-preview serves the last normal update again. ota-unmerged.mjs says what is refused and why.
 #
 # --app-dir: export the JS of that checkout (e.g. a clean worktree of origin/next) with this
 # checkout's publisher and build records. --rollback: no export; phones go back to the JS built
@@ -22,7 +27,7 @@
 #
 # Refuses (ota-publish.mjs): a commit whose native side differs from the build's (ota-builds.json),
 # uncommitted native changes, and for public-* runtimes any commit not on $OTA_PUBLISH_BASE
-# (default origin/next): unmerged branches never reach TestFlight phones.
+# (default origin/next): unmerged branches reach a TestFlight phone only as a named preview.
 #
 # Undo: --rollback (phones go back to the embedded JS at their next cold start after a check).
 # Deleting <paseoHome>/ota/ios/<rv> only stops new downloads: phones keep the update they have.
@@ -31,7 +36,10 @@
 # mode 600 and outside the repo.
 set -euo pipefail
 die() { echo "ota-preview: $*" >&2; exit 2; }
-KEY= HOME_DIR= URL= RV= KEEP= PLATFORM=ios APP_DIR= ROLLBACK=
+for a in "$@"; do case $a in --unmerged|--end-preview|--preview-status)
+  exec node "$(dirname "$0")/ota-unmerged.mjs" "$@" ;;
+esac; done
+KEY= HOME_DIR= URL= RV= KEEP= PLATFORM=ios APP_DIR= ROLLBACK= PREVIEW=
 while [ $# -gt 0 ]; do
   case $1 in
     --key) KEY=${2:-}; shift 2 ;;
@@ -41,6 +49,7 @@ while [ $# -gt 0 ]; do
     --keep-dist) KEEP=${2:-}; shift 2 ;;
     --app-dir) APP_DIR=${2:-}; shift 2 ;;
     --rollback) ROLLBACK=1; shift ;;
+    --preview) PREVIEW=${2:-}; shift 2 ;;   # only from ota-unmerged.mjs, after its checks
     -h|--help) sed -n '2,34p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) die "unknown argument: $1 (see --help)" ;;
   esac
@@ -70,7 +79,7 @@ fi
 SHA=$(git rev-parse --short=10 HEAD); dirty=$(git status --porcelain -- . | head -1)
 case $RV in public-*)
   BASE=${OTA_PUBLISH_BASE:-origin/next}
-  git merge-base --is-ancestor HEAD "$BASE" 2>/dev/null || die "$SHA is not on $BASE: only merged JS goes to a public build (git fetch first?)"
+  [ -n "$PREVIEW" ] || git merge-base --is-ancestor HEAD "$BASE" 2>/dev/null || die "$SHA is not on $BASE: only merged JS goes to a public build (git fetch first?)"
   [ -z "$dirty" ] || die "uncommitted changes in $APP: a public build gets committed JS only" ;;
 esac
 echo "ota-preview: $SHA${dirty:+ (with uncommitted changes)} -> runtime $RV"
@@ -84,6 +93,7 @@ npx expo export --platform "$PLATFORM" --output-dir "$DIST" >>"$DIST.export.log"
 npx expo config --json --type public >"$DIST/expo-config.json" 2>>"$DIST.export.log" || die "expo config failed (log: $DIST.export.log)"
 t1=$(date +%s)
 node "$TOOLS/ota-publish.mjs" --dist "$DIST" --platform "$PLATFORM" --runtime-version "$RV" --key "$KEY" \
-  --asset-base-url "$ASSETS" --out "$HOME_DIR/ota" --app-dir "$APP" --source-commit "$(git rev-parse HEAD)"
+  --asset-base-url "$ASSETS" --out "$HOME_DIR/ota" --app-dir "$APP" --source-commit "$(git rev-parse HEAD)" ${PREVIEW:+--preview "$PREVIEW"}
+[ -n "$PREVIEW" ] || node "$TOOLS/ota-unmerged.mjs" --after-normal-publish --paseo-home "$HOME_DIR" --runtime-version "$RV" --platform "$PLATFORM"
 rm -f "$DIST.export.log"
 echo "ota-preview: export $((t1 - t0)) s; published to $HOME_DIR/ota/$PLATFORM/$RV in $(( $(date +%s) - t0 )) s. The phone takes it on its next sync and runs it at the next cold start."

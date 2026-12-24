@@ -294,8 +294,15 @@ the desired `visible` prop plus the sheet callbacks (`onChange(-1)`,
 If a user closes a sheet with the backdrop or a pan gesture, the sheet may detach
 and reattach before React state has acknowledged `visible=false`. Re-presenting
 on that attach races Gorhom's dismiss path and leaves the modal unable to reopen.
-Track an explicit phase (`closed` / `presenting` / `presented` / `dismissing`) and
-ignore ref churn while dismissing.
+`visibility-tracker.ts` holds the phase; from the moment it asks for a close until
+`onDismiss` it ignores ref churn and every index the sheet still reports.
+
+One close request is enough, at any time. Gorhom 5.2.14 lost a request made before the sheet's
+first layout, or between that layout and the first frame of its animation, and left the modal
+mounted with its backdrop taking every press. `patches/@gorhom__bottom-sheet@5.2.14.patch` makes
+every request end in `onDismiss`; `close-orders.browser.test.tsx` runs each order against the real
+library. Run it when you upgrade Gorhom, and do not add a guard that waits for a sheet to be
+"ready" before closing it.
 
 Do not treat `onChange(-1)` as a close by itself. In a stacked
 `BottomSheetModal`, `-1` can also mean the sheet is temporarily hidden under

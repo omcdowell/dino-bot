@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { basename, dirname, join, resolve } from "node:path";
 import { LRUCache } from "lru-cache";
 import { CheckoutDiffCache } from "./checkout-diff-cache.js";
@@ -11,11 +11,13 @@ import type { CheckoutContext } from "../utils/checkout-git.js";
 import {
   type BranchCheckoutResolution,
   type BranchSuggestion,
+  type CheckoutHeadState,
   type CheckoutSnapshotFacts,
   type CheckoutDiffCompare,
   type CheckoutDiffResult,
   getCheckoutDiff,
   getCheckoutRefDerivedState,
+  getCheckoutHeadState,
   getCheckoutSnapshotFacts,
   getCheckoutShortstat,
   getCheckoutStatus,
@@ -324,6 +326,9 @@ export type WorkspaceGitSnapshotOptions =
       force: true;
       includeForge?: boolean;
       reason: string;
+      // The caller has just changed Git, or answers someone who has. A refresh already in flight may
+      // have read Git before that change, so this one does not join it but reads again after it.
+      afterChange?: boolean;
     };
 
 interface WorkspaceGitRefreshRequest {
@@ -362,6 +367,7 @@ type WorkspaceGitRefreshState =
 interface WorkspaceGitServiceDependencies {
   subscribe: SubscribeToFileChanges;
   getCheckoutSnapshotFacts: typeof getCheckoutSnapshotFacts;
+  getCheckoutHeadState: typeof getCheckoutHeadState;
   getCheckoutRefDerivedState: typeof getCheckoutRefDerivedState;
   getCheckoutStatus: typeof getCheckoutStatus;
   getCheckoutShortstat: typeof getCheckoutShortstat;
@@ -561,6 +567,7 @@ function buildDefaultWorkspaceGitServiceDeps(
   return {
     subscribe,
     getCheckoutSnapshotFacts,
+    getCheckoutHeadState,
     getCheckoutRefDerivedState,
     getCheckoutStatus,
     getCheckoutShortstat,
@@ -1287,6 +1294,9 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
 
     if (!facts.isGit || !facts.absoluteGitDir) {
       target.observationSetupComplete = true;
+      if (!facts.isGit) {
+        await this.checkGitAppearedUnwatched(workingTreeTarget);
+      }
       return;
     }
     await this.promoteWorkingTreeWatchTarget(workingTreeTarget, facts.worktreeRoot);
@@ -1615,6 +1625,19 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }, WORKSPACE_GIT_WATCH_DEBOUNCE_MS);
   }
 
+  /** `git init` ran after the folder was read and before its watch was live: no event tells. */
+  private async checkGitAppearedUnwatched(target: WorkingTreeWatchTarget): Promise<void> {
+    if (target.repoRoot !== null) {
+      return;
+    }
+    try {
+      await stat(join(target.watchPath, ".git"));
+    } catch {
+      return;
+    }
+    this.scheduleGitAppearedCheck(target);
+  }
+
   private async observeIfNowGit(workspaceTarget: WorkspaceGitTarget): Promise<void> {
     await this.refreshWorkspaceTarget(workspaceTarget, {
       force: false,
@@ -1777,6 +1800,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     }
     this.logger.info({ cwd: target.cwd }, "Working tree watcher recovered");
     this.notifyWorkingTreeChanged(target, "working-tree-watch-recovered");
+    await this.checkGitAppearedUnwatched(target);
   }
 
   private async promoteWorkingTreeWatchTarget(
@@ -2199,6 +2223,10 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     const existingTarget = this.repoTargets.get(repoGitRoot);
     if (existingTarget) {
       existingTarget.workspaceKeys.add(workspaceTarget.cwd);
+      // While the watch is still starting, the caller that starts it checks this workspace too.
+      if (existingTarget.subscription || existingTarget.fallbackPolling) {
+        void this.refreshIfChangedUnwatched(workspaceTarget);
+      }
       return;
     }
 
@@ -2222,6 +2250,12 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
     await this.startRepoMetadataObservation(repoTarget);
     if (repoTarget.closed || this.repoTargets.get(repoGitRoot) !== repoTarget) {
       return;
+    }
+    for (const workspaceKey of repoTarget.workspaceKeys) {
+      const observedTarget = this.workspaceTargets.get(workspaceKey);
+      if (observedTarget) {
+        void this.refreshIfChangedUnwatched(observedTarget);
+      }
     }
 
     const fetchWorkspaceTarget = Array.from(repoTarget.workspaceKeys)
@@ -2251,6 +2285,64 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       }, this.backgroundFetchIntervalMs);
     }
     void this.runRepoFetch(repoTarget);
+  }
+
+  /**
+   * The snapshot of a workspace is read before its watches are live, so that it shows at once. What
+   * changed in between (a `git switch` in a terminal, an agent's commit) gave no event. One
+   * `git status`, run once the watches are live, tells; only then is everything read again.
+   */
+  private async refreshIfChangedUnwatched(target: WorkspaceGitTarget): Promise<void> {
+    if (target.refreshState.status === "in-flight") {
+      // It may have read Git before the watches were live: judge what it ends with.
+      await target.refreshState.promise.catch(() => undefined);
+    }
+    try {
+      const head = await this.workspaceRefreshLimit(() =>
+        this.isActiveObservedWorkspaceTarget(target)
+          ? this.deps.getCheckoutHeadState(target.cwd, {
+              logger: this.logger,
+              runGitCommand: this.deps.runGitCommand,
+            })
+          : null,
+      );
+      if (!head || this.snapshotMatchesHead(target, head)) {
+        return;
+      }
+    } catch (error) {
+      if (!this.disposed && !target.closed) {
+        this.logger.warn(
+          { err: error, cwd: target.cwd },
+          "Failed to check for Git changes made before the watch was live",
+        );
+      }
+      return;
+    }
+    await this.refreshWorkspaceTarget(target, {
+      force: false,
+      refreshStructure: true,
+      refreshWorktree: true,
+      includeForge: false,
+      reason: "changed-before-watch",
+      notify: true,
+      queueIfBusy: true,
+      movedRemoteRefs: new Set(),
+    });
+  }
+
+  private snapshotMatchesHead(target: WorkspaceGitTarget, head: CheckoutHeadState): boolean {
+    const { latestFacts: facts, latestGit: git } = target;
+    if (!facts?.isGit || !git?.isGit) {
+      return false;
+    }
+    // A detached HEAD has no recorded commit to compare with, so it is always read again.
+    return (
+      git.currentBranch === head.branch &&
+      (facts.pullRequestLookupTarget?.headSha ?? null) === head.headSha &&
+      git.isDirty === head.isDirty &&
+      git.aheadOfOrigin === (head.aheadBehindUpstream?.ahead ?? null) &&
+      git.behindOfOrigin === (head.aheadBehindUpstream?.behind ?? null)
+    );
   }
 
   private async startRepoMetadataObservation(
@@ -2407,6 +2499,8 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       return;
     }
     this.logger.info({ repoGitRoot: target.repoGitRoot }, "Repository metadata watcher recovered");
+    // The last poll may be a minute old, and its successor was cancelled.
+    this.scheduleRepoMetadataRefresh(target, "git-metadata-watch-recovered", true);
   }
 
   private routeRepoMetadataEvents(
@@ -3142,7 +3236,7 @@ export class WorkspaceGitServiceImpl implements WorkspaceGitService {
       includeForge: options?.includeForge ?? true,
       reason: options?.reason ?? defaultReason,
       notify,
-      queueIfBusy: false,
+      queueIfBusy: options?.force === true && options.afterChange === true,
       movedRemoteRefs: new Set(),
     };
   }

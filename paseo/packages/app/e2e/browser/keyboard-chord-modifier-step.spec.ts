@@ -4,14 +4,22 @@ import { gotoAppShell } from "../support/helpers/app";
 
 // Where Settings → Keyboard shortcuts persists a rebound shortcut.
 const OVERRIDE_STORAGE_KEY = "@paseo:keyboard-shortcut-overrides";
-const COMMAND_CENTER_BINDING = "command-center-toggle-ctrl-k-non-mac";
+// Both platform bindings, so the spec does not depend on the host OS: Chromium
+// reports the real `navigator.platform`, and on a Mac only the Mac binding counts.
+const COMMAND_CENTER_BINDINGS = [
+  "command-center-toggle-cmd-k-mac",
+  "command-center-toggle-ctrl-k-non-mac",
+];
 
 async function rebindCommandCenter(page: Page, combo: string): Promise<void> {
   await page.addInitScript(
-    ([key, bindingId, value]) => {
-      window.localStorage.setItem(key, JSON.stringify({ [bindingId]: value }));
+    ([key, overrides]) => {
+      window.localStorage.setItem(key, overrides);
     },
-    [OVERRIDE_STORAGE_KEY, COMMAND_CENTER_BINDING, combo] as const,
+    [
+      OVERRIDE_STORAGE_KEY,
+      JSON.stringify(Object.fromEntries(COMMAND_CENTER_BINDINGS.map((id) => [id, combo]))),
+    ] as const,
   );
   await gotoAppShell(page);
   await expect(page.getByTestId("sidebar-search")).toBeVisible({ timeout: 30_000 });

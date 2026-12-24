@@ -8,6 +8,7 @@ import type {
   CheckoutStatusGit,
   PullRequestStatusResult,
 } from "../utils/checkout-git.js";
+import { readUnchangedCheckoutHead } from "./test-utils/unchanged-checkout-head.js";
 import {
   WORKSPACE_GIT_OBSERVATION_SETUP_CONCURRENCY,
   WORKSPACE_GIT_REFRESH_CONCURRENCY,
@@ -316,12 +317,16 @@ function createService(options?: CreateServiceTestOptions) {
         diffStat: await deps.getCheckoutShortstat(),
       };
     });
-  return new WorkspaceGitServiceImpl({
+  const service: WorkspaceGitServiceImpl = new WorkspaceGitServiceImpl({
     logger: createLogger() as unknown as pino.Logger,
     backgroundFetchIntervalMs: 180_000,
     paseoHome: "/tmp/paseo-test",
-    deps,
+    deps: {
+      getCheckoutHeadState: (cwd: string) => readUnchangedCheckoutHead(service, cwd),
+      ...deps,
+    },
   });
+  return service;
 }
 
 describe("WorkspaceGitServiceImpl", () => {
@@ -1242,6 +1247,32 @@ describe("WorkspaceGitServiceImpl", () => {
     expect(listener).toHaveBeenCalledWith(createSnapshot(REPO_CWD));
 
     subscription.unsubscribe();
+    service.dispose();
+  });
+
+  test("a refresh after a change reads again when it arrives during another forced refresh", async () => {
+    const firstRead = createDeferred<CheckoutStatusGit>();
+    const getCheckoutStatus = vi
+      .fn<() => Promise<CheckoutStatusGit>>()
+      .mockReturnValueOnce(firstRead.promise)
+      .mockResolvedValue(createCheckoutStatus(REPO_CWD, { currentBranch: "feature/after" }));
+    const service = createService({ getCheckoutStatus });
+
+    // Opening a project starts a forced refresh in the background; it has read "main" when the
+    // user switches branch and asks for a refresh.
+    const opening = service.getSnapshot(REPO_CWD, { force: true, reason: "open_project" });
+    await vi.waitFor(() => expect(getCheckoutStatus).toHaveBeenCalledTimes(1));
+    const refreshed = service.getSnapshot(REPO_CWD, {
+      force: true,
+      reason: "manual-refresh",
+      afterChange: true,
+    });
+    firstRead.resolve(createCheckoutStatus(REPO_CWD, { currentBranch: "main" }));
+
+    expect((await refreshed).git.currentBranch).toBe("feature/after");
+    await opening;
+    expect(service.peekSnapshot(REPO_CWD)?.git.currentBranch).toBe("feature/after");
+    expect(getCheckoutStatus).toHaveBeenCalledTimes(2);
     service.dispose();
   });
 

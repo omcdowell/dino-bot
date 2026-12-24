@@ -9,7 +9,8 @@ import { beforeAll, describe, expect, it } from "vitest";
 // Everything those reach through static imports runs before the user sees anything.
 const APP_ROOT = path.resolve(__dirname, "..");
 const SRC_ROOT = path.join(APP_ROOT, "src");
-const BOOT_ENTRIES = ["index.ts", "src/app/_layout.tsx", "src/app/index.tsx"];
+// index.ts requires src/app-entry.ts, which this walk of static imports does not follow.
+const BOOT_ENTRIES = ["index.ts", "src/app-entry.ts", "src/app/_layout.tsx", "src/app/index.tsx"];
 
 function extensionsFor(platform: "ios" | "android" | "web"): string[] {
   const variants = platform === "web" ? ["web"] : [platform, "native"];
@@ -75,10 +76,13 @@ function valueSpecifiers(file: string): string[] {
 }
 
 /** Every package specifier each boot module imports for its value, keyed by importer. */
-function bootPackageImports(platform: Platform): Map<string, string[]> {
+function bootPackageImports(
+  platform: Platform,
+  entries: readonly string[] = BOOT_ENTRIES,
+): Map<string, string[]> {
   const extensions = extensionsFor(platform);
   const seen = new Set<string>();
-  const queue = BOOT_ENTRIES.map((entry) => path.join(APP_ROOT, entry));
+  const queue = entries.map((entry) => path.join(APP_ROOT, entry));
   const packages = new Map<string, string[]>();
   while (queue.length > 0) {
     const file = queue.shift()!;
@@ -131,5 +135,13 @@ describe("first-paint imports", () => {
         "src/styles/theme.ts",
       ]),
     );
+  });
+
+  // An unmerged preview that keeps crashing restarts into the built-in JS from src/ota/preview-entry.
+  // If index.ts also loaded the app statically, both would set up the native modules at once, and
+  // react-native-unistyles crashes on that.
+  it("index.ts loads nothing but the preview check before it decides to load the app", () => {
+    const names = [...bootPackageImports("ios", ["index.ts"]).values()].flat();
+    expect([...new Set(names)].sort()).toEqual(["expo-updates", "react-native"]);
   });
 });

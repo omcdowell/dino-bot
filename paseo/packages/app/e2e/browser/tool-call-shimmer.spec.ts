@@ -201,6 +201,10 @@ test("measures an overview heading that becomes loading after its idle mount", a
     const runningChild = page.getByTestId("tool-call-badge").last();
     await expect(runningChild).toBeVisible();
     const header = await readShimmerEvidence(group);
+    // A badge that has just appeared shimmers over nothing until its label has been measured.
+    await expect
+      .poll(async () => (await readShimmerEvidence(runningChild)).endPx)
+      .toBeGreaterThan(0);
     const child = await readShimmerEvidence(runningChild);
     const evidence = { sameGroupNode, header, child };
     await testInfo.attach("tool-call-shimmer-evidence", {
@@ -209,7 +213,6 @@ test("measures an overview heading that becomes loading after its idle mount", a
     });
 
     expect(sameGroupNode).toBe(true);
-    expect(child.endPx).toBeGreaterThan(0);
     expect(
       header.endPx,
       `The retained header rendered ${header.renderedWidth}px wide but its shimmer still ends at ${header.endPx}px`,

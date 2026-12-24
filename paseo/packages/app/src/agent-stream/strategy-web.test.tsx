@@ -8,6 +8,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { RetainedPanelActivity } from "@/components/retained-panel";
 import type { StreamItem } from "@/types/stream";
+import { PROMPT_JUMP_TOP_INSET_PX } from "./prompt-jump-settle";
 import type { StreamRenderInput, StreamSegmentRenderers, StreamViewportHandle } from "./strategy";
 import { createWebStreamStrategy } from "./strategy-web";
 
@@ -77,6 +78,45 @@ function MeasuredTestRow({ item }: { item: StreamItem }) {
       {item.id}
     </div>
   );
+}
+
+const LAID_OUT_ROW_PX = 24;
+const FIRST_ROW_TOP_PX = 48; // the older-history slot and the padding above the first row
+
+/** jsdom has no layout: puts each row where the list's own styles put it, and lets scrollTo scroll. */
+function layOutRows(): void {
+  HTMLElement.prototype.scrollTo = function (this: HTMLElement, options?: unknown) {
+    this.scrollTop = (options as ScrollToOptions).top!;
+  } as HTMLElement["scrollTo"];
+  const emptyBounds = document.createElement("div").getBoundingClientRect();
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(
+    function (this: HTMLElement) {
+      const scroller = this.closest<HTMLElement>('[data-testid="agent-chat-scroll"]');
+      if (!scroller || this.dataset.historyRowId === undefined) return emptyBounds;
+      let top = FIRST_ROW_TOP_PX - scroller.scrollTop;
+      if (this.dataset.index !== undefined) {
+        top += Number(/translateY\((.+)px\)/.exec(this.style.transform)![1]);
+      } else {
+        const spacer = this.parentElement!.firstElementChild as HTMLElement;
+        const mounted = [...scroller.querySelectorAll("[data-history-row-id]:not([data-index])")];
+        top += Number.parseFloat(spacer.style.height) + mounted.indexOf(this) * LAID_OUT_ROW_PX;
+      }
+      return { ...emptyBounds, top, height: LAID_OUT_ROW_PX, bottom: top + LAID_OUT_ROW_PX };
+    },
+  );
+}
+
+async function runFrames(count: number): Promise<void> {
+  for (let i = 0; i < count; i++)
+    await act(async () => void (await new Promise(requestAnimationFrame)));
+}
+
+function scrollAsReader(scroll: HTMLElement, top: number): void {
+  act(() => {
+    scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true }));
+    scroll.scrollTop = top;
+    scroll.dispatchEvent(new Event("scroll"));
+  });
 }
 
 describe("createWebStreamStrategy", () => {
@@ -165,6 +205,7 @@ describe("createWebStreamStrategy", () => {
             isLoadingOlderHistory: false,
             hasOlderHistory: false,
             olderHistoryProgressKey: null,
+            connectionEpoch: 1,
             scrollEnabled: true,
             listStyle: null,
             baseListContentContainerStyle: null,
@@ -205,6 +246,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -278,6 +320,7 @@ describe("createWebStreamStrategy", () => {
           isLoadingOlderHistory: false,
           hasOlderHistory: false,
           olderHistoryProgressKey: null,
+          connectionEpoch: 1,
           scrollEnabled: true,
           listStyle: null,
           baseListContentContainerStyle: null,
@@ -325,6 +368,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -384,6 +428,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -448,6 +493,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -524,6 +570,7 @@ describe("createWebStreamStrategy", () => {
           isLoadingOlderHistory: false,
           hasOlderHistory: false,
           olderHistoryProgressKey: null,
+          connectionEpoch: 1,
           scrollEnabled: true,
           listStyle: null,
           baseListContentContainerStyle: null,
@@ -569,6 +616,7 @@ describe("createWebStreamStrategy", () => {
           isLoadingOlderHistory: false,
           hasOlderHistory: false,
           olderHistoryProgressKey: null,
+          connectionEpoch: 1,
           scrollEnabled: true,
           listStyle: null,
           baseListContentContainerStyle: null,
@@ -641,6 +689,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -687,6 +736,7 @@ describe("createWebStreamStrategy", () => {
           },
           hasOlderHistory: true,
           olderHistoryProgressKey: "epoch-1:20",
+          connectionEpoch: 1,
         }),
       );
     });
@@ -697,6 +747,184 @@ describe("createWebStreamStrategy", () => {
     });
     expect(onNearHistoryStart).not.toHaveBeenCalled();
   });
+
+  describe.each([{ scrolledBefore: false }, { scrolledBefore: true }])(
+    "a jump that ends at the top of the loaded rows, older ones left (scrolled before: $scrolledBefore)",
+    ({ scrolledBefore }) => {
+      const frame = () => act(async () => void (await new Promise(requestAnimationFrame)));
+      const frames = async (count: number) => {
+        for (let i = 0; i < count; i++) await frame();
+      };
+
+      /** Rows 1 and 2, the jump's target (row 1) already where a jump puts it: no scroll event ever comes. */
+      async function jumpToTop() {
+        const viewportRef = React.createRef<StreamViewportHandle>();
+        const onNearHistoryStart = vi.fn(() => new Promise<boolean>(() => {})); // still loading
+        const row = (item: StreamItem) => <div data-message-id={item.id}>{item.id}</div>;
+        const render = (agentId: string) =>
+          createWebStreamStrategy({ isMobileBreakpoint: true }).render({
+            agentId,
+            segments: {
+              historyVirtualized: [],
+              historyMounted: [userMessage(1), userMessage(2)],
+              liveHead: [],
+            },
+            boundary: { hasVirtualizedHistory: false, hasMountedHistory: true, hasLiveHead: false },
+            renderers: { ...createRenderers(vi.fn()), renderHistoryMountedRow: row },
+            listEmptyComponent: null,
+            viewportRef,
+            routeBottomAnchorRequest: null,
+            isAuthoritativeHistoryReady: true,
+            onNearBottomChange: vi.fn(),
+            onNearHistoryStart,
+            isLoadingOlderHistory: false,
+            hasOlderHistory: true,
+            olderHistoryProgressKey: "epoch-1:20",
+            connectionEpoch: 1,
+            scrollEnabled: true,
+            listStyle: null,
+            baseListContentContainerStyle: null,
+            forwardListContentContainerStyle: null,
+            contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+          });
+        HTMLElement.prototype.scrollTo = vi.fn();
+        vi.stubGlobal("CSS", { escape: (value: string) => value }); // jsdom has none
+        container = document.createElement("div");
+        document.body.appendChild(container);
+        root = createRoot(container);
+        act(() => root?.render(render("agent")));
+        const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+        Object.defineProperty(scroll, "clientHeight", { configurable: true, value: 400 });
+        Object.defineProperty(scroll, "scrollHeight", { configurable: true, value: 1200 });
+        const target = container.querySelector<HTMLElement>('[data-message-id="message-1"]')!;
+        const bounds = target.getBoundingClientRect();
+        target.getBoundingClientRect = () => ({ ...bounds, top: PROMPT_JUMP_TOP_INSET_PX });
+        const wheelUp = () =>
+          act(
+            () =>
+              void scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, bubbles: true })),
+          );
+        await frames(3);
+        const scrollTo = (top: number) =>
+          act(() => {
+            scroll.scrollTop = top;
+            scroll.dispatchEvent(new Event("scroll"));
+          });
+        if (scrolledBefore) {
+          scrollTo(600);
+          wheelUp();
+          scrollTo(500);
+        }
+        scroll.scrollTop = 0;
+        expect(onNearHistoryStart).not.toHaveBeenCalled();
+        act(() => viewportRef.current?.scrollToMessage?.("message-1"));
+        expect(onNearHistoryStart).not.toHaveBeenCalled();
+        const unmountTarget = () => {
+          for (const element of scroll.querySelectorAll('[data-message-id="message-1"]'))
+            element.removeAttribute("data-message-id");
+        };
+        return { onNearHistoryStart, unmountTarget, wheelUp };
+      }
+
+      it("loads the older rows once the jump has settled", async () => {
+        const { onNearHistoryStart } = await jumpToTop();
+        await frames(6);
+        expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+      });
+
+      it("loads them when the reader, already at the top, turns the wheel up", async () => {
+        const { onNearHistoryStart, wheelUp } = await jumpToTop();
+        await frames(6);
+        wheelUp();
+        expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+      });
+
+      it("loads them when the wheel ends the jump before it has settled", async () => {
+        const { onNearHistoryStart, wheelUp } = await jumpToTop();
+        wheelUp();
+        await frames(6);
+        expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+      });
+
+      it("does not load when the target never mounted, until the reader asks", async () => {
+        const { onNearHistoryStart, unmountTarget, wheelUp } = await jumpToTop();
+        unmountTarget();
+        await frames(30);
+        expect(onNearHistoryStart).not.toHaveBeenCalled();
+        wheelUp();
+        expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+      });
+    },
+  );
+
+  it.each(["jump", "wheel"] as const)(
+    "older rows that virtualize a plain list leave the message in place, and scrolling up asks for more (reader came by %s)",
+    async (how) => {
+      const viewportRef = React.createRef<StreamViewportHandle>();
+      const onNearHistoryStart = vi.fn(async () => true);
+      const onNearBottomChange = vi.fn();
+      const row = (item: StreamItem) => <div>{item.id}</div>;
+      const older = Array.from({ length: 30 }, (_, index) => userMessage(index));
+      const recent = Array.from({ length: 40 }, (_, index) => userMessage(100 + index));
+      const render = (historyVirtualized: StreamItem[]) =>
+        createWebStreamStrategy({ isMobileBreakpoint: true }).render({
+          agentId: "agent",
+          segments: { historyVirtualized, historyMounted: recent, liveHead: [] },
+          boundary: {
+            hasVirtualizedHistory: historyVirtualized.length > 0,
+            hasMountedHistory: true,
+            hasLiveHead: false,
+          },
+          renderers: {
+            ...createRenderers(vi.fn()),
+            renderHistoryVirtualizedRow: row,
+            renderHistoryMountedRow: row,
+          },
+          listEmptyComponent: null,
+          viewportRef,
+          routeBottomAnchorRequest: null,
+          isAuthoritativeHistoryReady: true,
+          onNearBottomChange,
+          onNearHistoryStart,
+          isLoadingOlderHistory: false,
+          hasOlderHistory: true,
+          olderHistoryProgressKey: `epoch-1:${historyVirtualized.length}`,
+          connectionEpoch: 1,
+          scrollEnabled: true,
+          listStyle: null,
+          baseListContentContainerStyle: null,
+          forwardListContentContainerStyle: null,
+          contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+        });
+      vi.stubGlobal("CSS", { escape: (value: string) => value }); // jsdom has none
+      layOutRows();
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => root?.render(render([])));
+      const scroll = container.querySelector<HTMLElement>('[data-testid="agent-chat-scroll"]')!;
+      Object.defineProperty(scroll, "clientHeight", { configurable: true, value: 400 });
+      Object.defineProperty(scroll, "scrollHeight", { configurable: true, value: 4000 });
+      const messageTop = () =>
+        scroll.querySelector('[data-history-row-id="message-100"]')!.getBoundingClientRect().top;
+      await runFrames(3);
+
+      if (how === "jump") act(() => viewportRef.current?.scrollToMessage?.("message-100"));
+      else scrollAsReader(scroll, FIRST_ROW_TOP_PX - PROMPT_JUMP_TOP_INSET_PX);
+      await runFrames(6);
+      expect(messageTop()).toBe(PROMPT_JUMP_TOP_INSET_PX);
+      expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+
+      await act(async () => root?.render(render(older)));
+      await runFrames(6);
+      expect(messageTop()).toBe(PROMPT_JUMP_TOP_INSET_PX);
+      expect(onNearHistoryStart).toHaveBeenCalledTimes(1);
+
+      scrollAsReader(scroll, 0);
+      await runFrames(1);
+      expect(onNearHistoryStart).toHaveBeenCalledTimes(2);
+    },
+  );
 
   it("keeps initial route entry anchored when delayed route readiness arrives before user scroll", async () => {
     const scrollTo = vi.fn(function (
@@ -732,6 +960,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -839,6 +1068,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: true,
       olderHistoryProgressKey: "epoch-1:20",
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -903,6 +1133,118 @@ describe("createWebStreamStrategy", () => {
   });
 
   it.each([
+    { result: "brought nothing", loadsOlder: async () => true },
+    { result: "failed", loadsOlder: async () => false },
+  ])(
+    "ends loading and tries again on the next scroll when a request $result",
+    async ({ loadsOlder }) => {
+      const scrollTo = vi.fn(function (
+        this: HTMLElement,
+        options?: ScrollToOptions | number,
+        y?: number,
+      ) {
+        const top = typeof options === "object" ? (options.top ?? 0) : (y ?? 0);
+        this.scrollTop = top;
+      });
+      HTMLElement.prototype.scrollTo = scrollTo;
+
+      const strategy = createWebStreamStrategy({ isMobileBreakpoint: true });
+      const viewportRef = React.createRef<StreamViewportHandle>();
+      const historyMounted = Array.from({ length: 20 }, (_, index) => userMessage(index));
+      const onNearHistoryStart = vi.fn(loadsOlder);
+      const routeBottomAnchorRequest = {
+        agentId: "agent",
+        reason: "initial-entry" as const,
+        requestKey: "server:agent:initial-entry",
+      };
+      const renderInput = {
+        agentId: "agent",
+        segments: {
+          historyVirtualized: [],
+          historyMounted,
+          liveHead: [],
+        },
+        boundary: {
+          hasVirtualizedHistory: false,
+          hasMountedHistory: true,
+          hasLiveHead: false,
+        },
+        renderers: createRenderers(vi.fn()),
+        listEmptyComponent: null,
+        viewportRef,
+        routeBottomAnchorRequest,
+        onNearBottomChange: vi.fn(),
+        onNearHistoryStart,
+        isLoadingOlderHistory: false,
+        hasOlderHistory: true,
+        olderHistoryProgressKey: "epoch-1:20",
+        connectionEpoch: 1,
+        scrollEnabled: true,
+        listStyle: null,
+        baseListContentContainerStyle: null,
+        forwardListContentContainerStyle: null,
+        contentMaxWidth: DEFAULT_CONTENT_MAX_WIDTH,
+      };
+      container = document.createElement("div");
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      act(() => {
+        root?.render(
+          strategy.render({
+            ...renderInput,
+            isAuthoritativeHistoryReady: false,
+          }),
+        );
+      });
+
+      const scrollContainer = container.querySelector('[data-testid="agent-chat-scroll"]');
+      if (!(scrollContainer instanceof HTMLElement)) {
+        throw new Error("Expected agent chat scroll container");
+      }
+      Object.defineProperty(scrollContainer, "clientHeight", { configurable: true, value: 400 });
+      Object.defineProperty(scrollContainer, "scrollHeight", { configurable: true, value: 1400 });
+      scrollContainer.scrollTop = 1000;
+      await act(async () => {
+        await new Promise((resolve) => requestAnimationFrame(resolve));
+      });
+      act(() => {
+        scrollContainer.dispatchEvent(new Event("scroll"));
+      });
+      scrollTo.mockClear();
+
+      act(() => {
+        scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -240 }));
+      });
+      scrollContainer.scrollTop = 0;
+      act(() => {
+        scrollContainer.dispatchEvent(new Event("scroll"));
+      });
+      expect(scrollTo).not.toHaveBeenCalled();
+
+      act(() => {
+        root?.render(
+          strategy.render({
+            ...renderInput,
+            isAuthoritativeHistoryReady: true,
+          }),
+        );
+      });
+
+      expect(scrollTo).not.toHaveBeenCalled();
+      await act(async () => Promise.resolve());
+      expect(onNearHistoryStart).toHaveBeenCalledOnce();
+      expect(container.querySelector('[data-testid="load-older-history-spinner"]')).toBeNull();
+
+      act(() => {
+        scrollContainer.dispatchEvent(new WheelEvent("wheel", { deltaY: -240 }));
+      });
+      await act(async () => Promise.resolve());
+      expect(onNearHistoryStart).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it.each([
     { delivery: "at once", scrollDelayMs: 0 },
     { delivery: "after a slow frame", scrollDelayMs: 300 },
   ])("does not force bottom after upward wheel delivered $delivery", async ({ scrollDelayMs }) => {
@@ -945,6 +1287,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -1045,6 +1388,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -1155,6 +1499,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -1226,6 +1571,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -1346,6 +1692,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,
@@ -1580,6 +1927,7 @@ describe("createWebStreamStrategy", () => {
       isLoadingOlderHistory: false,
       hasOlderHistory: false,
       olderHistoryProgressKey: null,
+      connectionEpoch: 1,
       scrollEnabled: true,
       listStyle: null,
       baseListContentContainerStyle: null,

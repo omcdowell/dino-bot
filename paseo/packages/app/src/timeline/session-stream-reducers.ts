@@ -1194,6 +1194,8 @@ function resolveOlderTimelineAvailability(input: {
   ) {
     return "unchanged";
   }
+  // Still a gap: the oldest loaded row, which this is about, did not move.
+  if (cursor.retainedRanges?.some((range) => range.startSeq < cursor.startSeq)) return "unchanged";
   const connectedRetainedRange = currentCursor.retainedRanges?.find(
     (range) => range.startSeq === cursor.startSeq,
   );

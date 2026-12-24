@@ -14,6 +14,8 @@ interface UseScrollToMessageInput {
   cancelPendingStickToBottom: () => void;
   setFollowOutput: (value: boolean) => boolean;
   onNearBottomChange: (value: boolean) => void;
+  /** Called once when a jump is over (see createPromptJumpSettleController). Must be stable. */
+  onJumpSettled: () => void;
 }
 
 const SCROLL_AFFECTING_KEYS = new Set([
@@ -34,6 +36,7 @@ export function useScrollToMessage({
   cancelPendingStickToBottom,
   setFollowOutput,
   onNearBottomChange,
+  onJumpSettled,
 }: UseScrollToMessageInput) {
   const occurrenceRef = useRef<ScrollToMessageOccurrence | undefined>(undefined);
   const removeAbortListener = useRef<(() => void) | null>(null);
@@ -85,8 +88,9 @@ export function useScrollToMessage({
         },
         requestFrame: (callback) => window.requestAnimationFrame(callback),
         cancelFrame: (frameId) => window.cancelAnimationFrame(frameId),
+        onSettled: onJumpSettled,
       }),
-    [scrollContainerRef],
+    [onJumpSettled, scrollContainerRef],
   );
 
   useEffect(

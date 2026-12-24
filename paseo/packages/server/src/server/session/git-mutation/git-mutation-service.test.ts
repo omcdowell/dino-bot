@@ -34,14 +34,24 @@ function createFakeGit(opts: FakeGitOptions = {}) {
   const resolution = opts.resolution ?? { kind: "local", name: "main" };
   const isDirty = opts.isDirty ?? false;
   const branchExists = opts.branchExists ?? false;
-  const snapshotCalls: Array<{ cwd: string; force: boolean; reason?: string }> = [];
+  const snapshotCalls: Array<{
+    cwd: string;
+    force: boolean;
+    reason?: string;
+    afterChange?: boolean;
+  }> = [];
   const invalidateCalls: Array<{ cwd: string }> = [];
   const git: GitSource = {
     async validateBranchRef() {
       return resolution;
     },
     async getSnapshot(cwd, options) {
-      snapshotCalls.push({ cwd, force: options?.force === true, reason: options?.reason });
+      snapshotCalls.push({
+        cwd,
+        force: options?.force === true,
+        reason: options?.reason,
+        ...(options?.force && options.afterChange ? { afterChange: true } : {}),
+      });
       if (opts.getSnapshotThrows) {
         throw new Error("snapshot boom");
       }
@@ -172,7 +182,12 @@ describe("checkoutExistingBranch", () => {
     expect(result.source).toBe("local");
     expect(headBranch(dir)).toBe("feature");
     expect(invalidateCalls).toEqual([{ cwd: dir }]);
-    expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "switch-branch" });
+    expect(snapshotCalls).toContainEqual({
+      cwd: dir,
+      force: true,
+      reason: "switch-branch",
+      afterChange: true,
+    });
   });
 });
 
@@ -224,7 +239,12 @@ describe("createBranchFromBase", () => {
     await service.createBranchFromBase({ cwd: dir, baseBranch: "main", newBranchName: "feature2" });
     expect(headBranch(dir)).toBe("feature2");
     expect(invalidateCalls).toEqual([]);
-    expect(snapshotCalls).toContainEqual({ cwd: dir, force: true, reason: "create-branch" });
+    expect(snapshotCalls).toContainEqual({
+      cwd: dir,
+      force: true,
+      reason: "create-branch",
+      afterChange: true,
+    });
   });
 
   // https://github.com/getpaseo/paseo/issues/5213 — a branch that tracks origin/main sends the
@@ -267,14 +287,18 @@ describe("notifyGitMutation", () => {
     const { service, snapshotCalls, invalidateCalls } = buildService();
     await service.notifyGitMutation("/tmp/repo", "commit-changes", { invalidateForge: true });
     expect(invalidateCalls).toEqual([{ cwd: "/tmp/repo" }]);
-    expect(snapshotCalls).toEqual([{ cwd: "/tmp/repo", force: true, reason: "commit-changes" }]);
+    expect(snapshotCalls).toEqual([
+      { cwd: "/tmp/repo", force: true, reason: "commit-changes", afterChange: true },
+    ]);
   });
 
   test("force-refreshes without invalidating github by default", async () => {
     const { service, snapshotCalls, invalidateCalls } = buildService();
     await service.notifyGitMutation("/tmp/repo", "pull");
     expect(invalidateCalls).toEqual([]);
-    expect(snapshotCalls).toEqual([{ cwd: "/tmp/repo", force: true, reason: "pull" }]);
+    expect(snapshotCalls).toEqual([
+      { cwd: "/tmp/repo", force: true, reason: "pull", afterChange: true },
+    ]);
   });
 
   test("swallows a snapshot-refresh failure", async () => {

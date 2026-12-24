@@ -30,7 +30,6 @@ import type { StreamRenderInput, StreamStrategy, StreamViewportHandle } from "./
 import { useRevisedHistoryRows } from "./history-row-revision";
 import { createStreamStrategy } from "./strategy";
 import {
-  abandonHistoryStartPaginationRequest,
   createHistoryStartPaginationState,
   evaluateHistoryStartPagination,
   isHistoryStartLoadingOperation,
@@ -38,6 +37,7 @@ import {
   settleHistoryStartPagination,
   type HistoryStartPaginationInput,
   type HistoryStartPaginationTransition,
+  type HistoryStartRequest,
 } from "./history-start-pagination";
 import {
   createHistoryStartSettleScheduler,
@@ -305,6 +305,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     isLoadingOlderHistory,
     hasOlderHistory,
     olderHistoryProgressKey,
+    connectionEpoch,
     scrollEnabled,
     contentMaxWidth,
     imageContext,
@@ -357,6 +358,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     createHistoryStartPaginationState,
   );
   const historyStartPaginationStateRef = useRef(historyStartPaginationState);
+  const [finishedHistoryStartRequest, setFinishedHistoryStartRequest] =
+    useState<HistoryStartRequest | null>(null);
   const readingAnchor = useMemo(createReadingAnchor, []);
   const measuredRowHeights = useRef(new Map<string, { width: number; height: number }>());
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
@@ -436,6 +439,9 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const observeVirtualOffset = useCallback<typeof observeElementOffset>((instance, onOffset) => {
     virtualOffsetListener.current = onOffset;
     const unsubscribe = observeElementOffset(instance, onOffset);
+    // A plain list becomes virtualized under the reader when older rows arrive. Right after this
+    // the virtualizer writes the offset it knows to the element, and until told it knows only 0.
+    onOffset(instance.scrollElement!.scrollTop, false);
     return () => {
       virtualOffsetListener.current = null;
       unsubscribe?.();
@@ -483,6 +489,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       // page here changes the virtual index before the target has mounted.
       isReady: historyStartReadyRef.current && bottomAnchorSettled && !isJumpSettling(),
       progressKey: olderHistoryProgressKey,
+      connectionEpoch,
+      finishedRequest: finishedHistoryStartRequest,
     };
   });
   const applyHistoryStartPaginationTransition = useStableEvent(
@@ -492,22 +500,17 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
       if (transition.state !== previousState) {
         setHistoryStartPaginationState(transition.state);
       }
-      if (!transition.shouldLoad || olderHistoryProgressKey === null) {
+      const request = transition.state;
+      if (!transition.shouldLoad || request.status !== "loading") {
         return;
       }
-      const requestedProgressKey = olderHistoryProgressKey;
       void (async () => {
-        const started = await onNearHistoryStart();
-        if (started === true) {
-          return;
+        try {
+          await onNearHistoryStart();
+        } finally {
+          // State, not a ref: it is committed with, or after, whatever the request brought.
+          setFinishedHistoryStartRequest(request);
         }
-        applyHistoryStartPaginationTransition({
-          state: abandonHistoryStartPaginationRequest(
-            historyStartPaginationStateRef.current,
-            requestedProgressKey,
-          ),
-          shouldLoad: false,
-        });
       })();
     },
   );
@@ -525,6 +528,8 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
   const rearmHistoryStartFromUserIntent = useStableEvent(() => {
     const rearmed = rearmHistoryStartPagination(historyStartPaginationStateRef.current);
     if (rearmed === historyStartPaginationStateRef.current) {
+      // At the very top the wheel moves nothing, so no scroll event asks either.
+      if (rearmed.status === "ready") evaluateHistoryStart();
       return;
     }
     historyStartPaginationStateRef.current = rearmed;
@@ -707,6 +712,13 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     reportReadingPosition();
   }, [onNearBottomChange, reportReadingPosition]);
 
+  // Loading older rows waits for a jump to settle, and no scroll event need follow it. A jump is
+  // the reader's own move, also in a chat they have not scrolled yet. It kept no reading position
+  // while it settled: take the one it landed on, so that the rows put above do not push it away.
+  const handleJumpSettled = useStableEvent(() => {
+    reconcileReadingPosition();
+    rearmHistoryStartFromUserIntent();
+  });
   const { isJumpSettling, scrollToMessage } = useScrollToMessage({
     active: isActive,
     scrollContainerRef,
@@ -715,6 +727,7 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     cancelPendingStickToBottom,
     setFollowOutput,
     onNearBottomChange,
+    onJumpSettled: handleJumpSettled,
   });
 
   const reconcileReadingPosition = useStableEvent(() => {
@@ -922,8 +935,10 @@ function WebStreamViewport(props: StreamRenderInput & { isMobileBreakpoint: bool
     evaluateHistoryStart,
     hasOlderHistory,
     isActive,
+    finishedHistoryStartRequest,
     isLoadingOlderHistory,
     olderHistoryProgressKey,
+    connectionEpoch,
     scheduleHistoryStartPrependSettle,
     segments.historyMounted.length,
     segments.historyVirtualized.length,

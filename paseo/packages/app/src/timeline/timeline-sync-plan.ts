@@ -68,6 +68,30 @@ export function planTimelineOlderFetch(cursor: TimelineSyncCursor) {
   } as const;
 }
 
+/** What is loaded of a timeline: the newest rows, and windows a jump loaded further back. */
+export interface LoadedTimeline {
+  epoch: string;
+  startSeq: number;
+  /** Oldest first; every one ends before `startSeq`, with a gap after it. */
+  retainedRanges?: ReadonlyArray<{ startSeq: number }>;
+}
+
+/**
+ * The page to load at the top of the chat. The oldest loaded row is what the reader sees there, so
+ * the rows before it come first; a gap further down is filled once there is nothing before it.
+ */
+export function planTimelineNextOlderFetch(loaded: LoadedTimeline, hasRowsBeforeOldest: boolean) {
+  const oldest = loaded.retainedRanges?.[0];
+  if (oldest && hasRowsBeforeOldest) {
+    return {
+      ...planTimelineOlderFetch({ epoch: loaded.epoch, seq: oldest.startSeq }),
+      mergeWindow: true,
+    } as const;
+  }
+  if (!oldest && !hasRowsBeforeOldest) return null;
+  return planTimelineOlderFetch({ epoch: loaded.epoch, seq: loaded.startSeq });
+}
+
 export function planTimelinePromptJump(target: TimelineSyncCursor) {
   const newerRows = Math.floor(TIMELINE_FETCH_PAGE_SIZE / 2);
   return {

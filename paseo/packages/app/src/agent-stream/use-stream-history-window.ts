@@ -37,18 +37,22 @@ interface HistoryWindowBoundary {
 function reconcileHistoryWindow(input: {
   current: HistoryWindowBoundary;
   agentId: string;
-  boundaryIndex: number;
+  items: StreamItem[];
   initialBoundaryItemId: string | null;
-  hasItems: boolean;
 }): HistoryWindowBoundary {
-  const { current, agentId, boundaryIndex, initialBoundaryItemId, hasItems } = input;
+  const { current, agentId, items, initialBoundaryItemId } = input;
+  const hasItems = items.length > 0;
   if (current.agentId !== agentId) {
     return { agentId, boundaryItemId: initialBoundaryItemId, initialized: hasItems };
   }
   if (!current.initialized && hasItems) {
     return { ...current, boundaryItemId: initialBoundaryItemId, initialized: true };
   }
-  if (current.boundaryItemId !== null && boundaryIndex < 0) {
+  // Looked up here, not in the render that scheduled this: a reveal may have moved the boundary since.
+  if (
+    current.boundaryItemId !== null &&
+    !items.some((item) => item.id === current.boundaryItemId)
+  ) {
     return { ...current, boundaryItemId: initialBoundaryItemId };
   }
   return current;
@@ -88,12 +92,11 @@ export function useStreamHistoryWindow(input: {
       reconcileHistoryWindow({
         current,
         agentId,
-        boundaryIndex,
+        items,
         initialBoundaryItemId,
-        hasItems: items.length > 0,
       }),
     );
-  }, [agentId, boundaryIndex, initialBoundaryItemId, items.length]);
+  }, [agentId, initialBoundaryItemId, items]);
 
   const revealLoadedHistory = useCallback(
     (itemId?: string): boolean => {

@@ -188,6 +188,32 @@ describe("loadOlderAgentHistory", () => {
     expect(started).toBe(true);
   });
 
+  it("after a jump further back, first asks for the rows just above the oldest loaded one", async () => {
+    const client = createClient();
+    await loadOlderAgentHistory(agentId, {
+      client,
+      cursor: {
+        epoch: "epoch-1",
+        startSeq: 900,
+        endSeq: 1000,
+        retainedRanges: [{ startSeq: 300, endSeq: 340, hasOlder: true }],
+      },
+      hasOlder: true,
+      isLoadingOlder: false,
+      setInFlight: () => undefined,
+    });
+
+    expect(client.calls.map((call) => call.request)).toEqual([
+      {
+        direction: "before",
+        cursor: { epoch: "epoch-1", seq: 300 },
+        limit: TIMELINE_FETCH_PAGE_SIZE,
+        projection: "projected",
+        mergeWindow: true,
+      },
+    ]);
+  });
+
   it("shows a panel toast, warns, and clears in-flight on failure", async () => {
     const error = new Error("network");
     const client = createClient(async () => {

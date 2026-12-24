@@ -97,10 +97,12 @@ export async function zoomAndPanFullscreenDiagram(page: Page): Promise<void> {
 
   await page.mouse.move(initial!.x + initial!.width / 2, initial!.y + initial!.height / 2);
   await page.mouse.wheel(0, -100);
+  await expect
+    .poll(async () => (await svg.boundingBox())?.width ?? 0)
+    .toBeGreaterThan(initial!.width * 1.1);
 
   const zoomed = await svg.boundingBox();
   expect(zoomed, "the zoomed diagram should have measurable layout").not.toBeNull();
-  expect(zoomed!.width).toBeGreaterThan(initial!.width * 1.1);
 
   const viewport = await canvas.boundingBox();
   expect(viewport, "the fullscreen viewport should have measurable layout").not.toBeNull();

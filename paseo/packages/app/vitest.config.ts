@@ -62,6 +62,19 @@ export default defineConfig({
       },
       {
         extends: true,
+        // The real sheet library, for every test here: a browser can run it. A project's aliases
+        // come before the shared ones below, so this wins over the stub, which `unit` keeps.
+        resolve: {
+          alias: [
+            {
+              find: /^@gorhom\/bottom-sheet$/,
+              replacement: path.join(
+                resolvePackageEntry("@gorhom/bottom-sheet"),
+                "lib/module/index.js",
+              ),
+            },
+          ],
+        },
         test: {
           name: "browser",
           fileParallelism: false,
@@ -97,7 +110,8 @@ export default defineConfig({
           "react-native-keyboard-controller",
           // Its CJS build requires the real (Flow) react-native; inlined, the alias applies.
           "@floating-ui/react-native",
-          // test-stubs/gorhom-bottom-sheet.ts takes the real constants, which import react-native.
+          // For `unit`: test-stubs/gorhom-bottom-sheet.ts takes the real constants, which import
+          // react-native.
           "@gorhom/bottom-sheet",
         ],
       },
@@ -120,7 +134,8 @@ export default defineConfig({
       // Its package entry is the native requireNativeModule.ts; unbundled, the resolver below
       // picks requireNativeModule.web.ts (the optimizer ignores resolve.extensions).
       "expo-modules-core",
-      // Only its constants are loaded (the stub); found late, the optimizer would reload mid-run.
+      // `browser` loads its web build, which needs the aliases and platform files below, as the
+      // packages after it do; found late, the optimizer would also reload mid-run.
       "@gorhom/bottom-sheet",
       "react-native-reanimated",
       "react-native-gesture-handler",

@@ -7988,8 +7988,15 @@ export class DaemonClient {
 
   /**
    * One heartbeat went unanswered. Keep the socket, but try fresh sockets to the same address
-   * about once a second: a fresh one opening while the old one is still silent means the old
-   * one is stuck, so replace it at once instead of waiting for the second heartbeat to fail.
+   * about once a second: a fresh one opening while the old one is still silent means the path and
+   * the daemon are fine and the old one is probably stuck, so go for a new connection at once
+   * instead of waiting for the second heartbeat to fail.
+   *
+   * Probably, not surely: a daemon that was held for a few seconds answers everything the moment
+   * it is let go, the probe and the old socket alike, in no fixed order. So the new connection
+   * races the old one (startConnectionRace) and the old one is dropped only once the new one has
+   * opened too, asked for after the daemon proved to be answering. A stuck socket costs nothing
+   * more by it: the new connection starts at the same moment as if the old one had been dropped.
    */
   private startPathProbe(): void {
     if (this.pathProbeTransport !== null || !this.canProbePath()) return;
@@ -8008,7 +8015,9 @@ export class DaemonClient {
         const opened = await this.probePathOnce();
         if (!stillSuspect()) return;
         // A race in progress decides between the sockets itself.
-        if (opened && !this.raceCandidate) {
+        if (opened && this.canRace()) {
+          this.startConnectionRace(transport);
+        } else if (opened && !this.raceCandidate) {
           this.consecutiveLivenessFailures = 0;
           this.lastErrorValue = "Connection stalled";
           this.disposeTransport(1001, "Liveness check timed out");

@@ -3,6 +3,7 @@ import { TIMELINE_FETCH_PAGE_SIZE } from "@/timeline/timeline-fetch-policy";
 import {
   isTimelineCatchUpComplete,
   isTimelineResumeSnapshotAuthoritative,
+  planTimelineNextOlderFetch,
   planTimelineOlderFetch,
   planTimelinePromptJump,
   planTimelineResumeFetch,
@@ -38,6 +39,23 @@ describe("timeline sync planning", () => {
       limit: TIMELINE_FETCH_PAGE_SIZE,
       projection: "projected",
     });
+  });
+
+  test("the next older page is above the oldest loaded row, then in the gap, then none", () => {
+    const main = { epoch: "epoch-1", startSeq: 900 };
+    const jumped = { ...main, retainedRanges: [{ startSeq: 300 }, { startSeq: 600 }] };
+
+    expect(planTimelineNextOlderFetch(main, true)).toEqual(
+      planTimelineOlderFetch({ epoch: "epoch-1", seq: 900 }),
+    );
+    expect(planTimelineNextOlderFetch(jumped, true)).toEqual({
+      ...planTimelineOlderFetch({ epoch: "epoch-1", seq: 300 }),
+      mergeWindow: true,
+    });
+    expect(planTimelineNextOlderFetch(jumped, false)).toEqual(
+      planTimelineOlderFetch({ epoch: "epoch-1", seq: 900 }),
+    );
+    expect(planTimelineNextOlderFetch(main, false)).toBeNull();
   });
 
   test("an unloaded prompt jump merges a window with half a page newer than the target", () => {

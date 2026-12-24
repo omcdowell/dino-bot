@@ -508,3 +508,52 @@ test("second socket opening while the old one is silent takes over at once (no h
   expect(statuses).not.toContain("late_stream_chunk");
   expect(client.getConnectionRaceStats()).toMatchObject({ oldWon: 0, newWon: 1 });
 });
+
+/** Connected and silent since then; the probe's fresh socket opens at 16 s. */
+async function silentUntilProbed(options: Parameters<typeof setup>[0] = {}) {
+  const probe = vi.fn(async () => true);
+  const lab = setup({ ...options, pathProbe: probe });
+  const first = await connectFirst(lab.client, lab.sockets);
+  first.silent = true;
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(probe).toHaveBeenCalledTimes(1);
+  return { ...lab, first, probe };
+}
+
+test("path probe opens: a daemon that was only held answers the old socket, which is kept", async () => {
+  const { client, sockets, first } = await silentUntilProbed();
+  const request = client.ping({ timeoutMs: 30_000 });
+  // The daemon was let go: the fresh socket's answer came first, the old one's right behind it.
+  first.revive();
+  sockets[1]?.open();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect(request).resolves.toBeDefined();
+  expect(first.closes).toEqual([]);
+  expect(client.getConnectionState().status).toBe("connected");
+  expect(client.lastError).toBeNull();
+  expect(totalHellos(sockets)).toBe(1);
+});
+
+test("path probe opens: a dead socket is replaced by an attempt that started in that moment", async () => {
+  const { client, sockets, first } = await silentUntilProbed();
+  // Same moment as before the race (fast-reconnect.test.ts: 16.0 s after connecting).
+  expect(sockets).toHaveLength(2);
+  expect(Math.round(sockets[1]!.createdAt / 10)).toBe(1600);
+  await vi.advanceTimersByTimeAsync(80);
+  sockets[1]!.open();
+  await vi.advanceTimersByTimeAsync(1);
+  expect(first.closes).toHaveLength(1);
+  expect(sockets).toHaveLength(2);
+  expect(sockets[1]!.hellos()).toBe(1);
+  sockets[1]!.serverInfo();
+  expect(client.getConnectionState().status).toBe("connected");
+});
+
+test("path probe opens but the second socket does not: the next probe starts another", async () => {
+  const { client, sockets, first } = await silentUntilProbed();
+  sockets[1]!.dies();
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(sockets).toHaveLength(3);
+  expect(first.closes).toEqual([]);
+  expect(client.getConnectionState().status).toBe("connected");
+});

@@ -31,7 +31,14 @@ export interface BottomSheetVisibilityTracker {
   handleSheetDismiss(): void;
 }
 
-type BottomSheetPhase = "closed" | "presenting" | "presented" | "dismissing";
+/**
+ * - `hidden`: the sheet went down without being asked to (a swipe); its dismissal follows. It can
+ *   still be mounted, so an owner that lets go of it now asks for that dismissal as well.
+ * - `closing`: the sheet was asked to close, by its owner or by Back. It stays closing until the
+ *   dismissal is reported, whatever index the sheet still reports on its way.
+ * - `dismissed`: the sheet is gone and its owner was told, but still says `visible`.
+ */
+type BottomSheetPhase = "closed" | "presenting" | "presented" | "hidden" | "closing" | "dismissed";
 
 export function createBottomSheetVisibilityTracker(opts: {
   onClose: () => void;
@@ -41,7 +48,8 @@ export function createBottomSheetVisibilityTracker(opts: {
   let visible = false;
   let isEnabled: boolean | undefined;
   let phase: BottomSheetPhase = "closed";
-  let hasNotifiedClose = false;
+  /** The owner has let go of the sheet that is up, so a `visible` after that asks for a new one. */
+  let isReleased = false;
   let releaseBackPress: (() => void) | null = null;
 
   function setPhase(next: BottomSheetPhase): void {
@@ -66,22 +74,17 @@ export function createBottomSheetVisibilityTracker(opts: {
   }
 
   function present(): void {
-    if (!controller || phase !== "closed") return;
-    hasNotifiedClose = false;
+    if (!controller || phase !== "closed" || !visible || isEnabled === false) return;
+    isReleased = false;
     setPhase("presenting");
     controller.present();
   }
 
   function dismiss(): void {
-    if (!controller || phase === "closed" || phase === "dismissing") return;
-    setPhase("dismissing");
-    controller.dismiss();
-  }
-
-  function notifyClose(): void {
-    if (hasNotifiedClose) return;
-    hasNotifiedClose = true;
-    opts.onClose();
+    if (phase !== "presenting" && phase !== "presented" && phase !== "hidden") return;
+    setPhase("closing");
+    // Without a controller the sheet has left the tree, and closes by itself.
+    controller?.dismiss();
   }
 
   return {
@@ -90,44 +93,39 @@ export function createBottomSheetVisibilityTracker(opts: {
       // A sheet that left the tree cannot answer, so it lets go of the press without changing
       // phase: the parent has not acknowledged the dismissal yet.
       syncBackPress();
-      if (next && visible && isEnabled !== false) {
-        present();
-      }
+      present();
     },
     syncDesired(next) {
       visible = next.visible;
       isEnabled = next.isEnabled;
-      if (isEnabled === false) return;
       if (visible) {
+        // While the last one is still closing this waits for its dismissal.
         present();
         return;
       }
-      if (phase === "dismissing") {
+      isReleased = true;
+      if (phase === "dismissed") {
         setPhase("closed");
-        hasNotifiedClose = false;
         return;
       }
       dismiss();
     },
     handleSheetIndexChange(index) {
       if (index !== -1) {
-        if (phase === "presenting" || phase === "dismissing") {
-          setPhase("presented");
-        }
+        if (phase === "presenting" || phase === "hidden") setPhase("presented");
         return;
       }
-      if (phase === "presenting" || phase === "presented") {
-        setPhase("dismissing");
-      }
+      if (phase === "presenting" || phase === "presented") setPhase("hidden");
     },
     handleSheetDismiss() {
-      if (visible) {
-        setPhase("dismissing");
-        notifyClose();
+      if (phase === "closed" || phase === "dismissed") return;
+      if (visible && !isReleased) {
+        setPhase("dismissed");
+        opts.onClose();
         return;
       }
       setPhase("closed");
-      hasNotifiedClose = false;
+      present();
     },
   };
 }

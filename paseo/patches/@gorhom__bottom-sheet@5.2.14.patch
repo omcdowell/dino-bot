@@ -1,0 +1,2411 @@
+diff --git a/lib/commonjs/components/bottomSheet/BottomSheet.js b/lib/commonjs/components/bottomSheet/BottomSheet.js
+index a7748c0f8b934746ff35546899bae5233267ca0b..5f728fe0f527e7e47344d4ced23952012880e9e7 100644
+--- a/lib/commonjs/components/bottomSheet/BottomSheet.js
++++ b/lib/commonjs/components/bottomSheet/BottomSheet.js
+@@ -391,6 +391,33 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+       isForcedClosing: undefined
+     });
+   }, [handleOnChange, handleOnClose, animatedCurrentIndex, animatedAnimationState, animatedContainerHeightDidChange, didAnimateOnMount]);
++  /**
++   * End a close with the sheet at its closed position, and report it. A modal is unmounted only when
++   * its close is reported, so a close may never end anywhere but here or in the animation's callback.
++   */
++  const finishClosing = (0, _react.useCallback)(
++    function finishClosing(closedPosition) {
++      'worklet';
++      stopAnimation();
++      animatedPosition.value = closedPosition;
++      if (animatedCurrentIndex.get() !== -1) {
++        (0, _reactNativeReanimated.runOnJS)(handleOnChange)(-1, closedPosition);
++      }
++      (0, _reactNativeReanimated.runOnJS)(handleOnClose)();
++      animatedCurrentIndex.set(-1);
++      animatedContainerHeightDidChange.set(false);
++      didAnimateOnMount.set(true);
++    },
++    [
++      stopAnimation,
++      handleOnChange,
++      handleOnClose,
++      animatedPosition,
++      animatedCurrentIndex,
++      animatedContainerHeightDidChange,
++      didAnimateOnMount
++    ]
++  );
+   const animateToPosition = (0, _react.useCallback)(function animateToPosition(position, source, velocity = 0, configs) {
+     'worklet';
+ 
+@@ -408,9 +435,31 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+     if (position === undefined) {
+       return;
+     }
+-    if (position === animatedPosition.get()) {
+-      return;
+-    }
++      /**
++       * a forced close is only ever replaced by a close.
++       */
++      const { isForcedClosing } = animatedAnimationState.get();
++      const { closedDetentPosition: closedPosition } = animatedDetentsState.get();
++      if (isForcedClosing && position !== closedPosition) {
++        return;
++      }
++
++      if (position === animatedPosition.get()) {
++        /**
++         * a sheet that is asked to close while it already is at its closed position (laid out, and its
++         * opening not started yet, or dragged there) has nothing to animate: report the close.
++         */
++        if (
++          position === closedPosition &&
++          (source === _constants.ANIMATION_SOURCE.USER || source === _constants.ANIMATION_SOURCE.GESTURE) &&
++          (isForcedClosing ||
++            !didAnimateOnMount.get() ||
++            animatedCurrentIndex.get() !== -1)
++        ) {
++          finishClosing(position);
++        }
++        return;
++      }
+ 
+     // early exit if there is a running animation to
+     // the same position
+@@ -470,7 +519,8 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+         status: _constants.ANIMATION_STATUS.RUNNING,
+         source,
+         nextIndex: index,
+-        nextPosition: position
++        nextPosition: position,
++        isForcedClosing
+       };
+     });
+ 
+@@ -489,7 +539,7 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+       overrideReduceMotion: _providedOverrideReduceMotion,
+       onComplete: animateToPositionCompleted
+     });
+-  }, [handleOnAnimate, stopAnimation, animateToPositionCompleted, keyboardBehavior, _providedAnimationConfigs, _providedOverrideReduceMotion, animatedDetentsState, animatedAnimationState, animatedKeyboardState, animatedPosition, animatedSheetState]);
++  }, [handleOnAnimate, stopAnimation, animateToPositionCompleted, keyboardBehavior, _providedAnimationConfigs, _providedOverrideReduceMotion, animatedDetentsState, animatedAnimationState, animatedKeyboardState, animatedPosition, animatedSheetState, finishClosing, animatedCurrentIndex, didAnimateOnMount]);
+   /**
+    * Set to position without animation.
+    *
+@@ -655,6 +705,7 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+     const {
+       status: animationStatus,
+       nextIndex,
++      nextPosition,
+       isForcedClosing
+     } = animatedAnimationState.get();
+     const {
+@@ -719,7 +770,9 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+        * closing, then we force closing the bottom sheet with no animation.
+        */
+       if (nextPositionIndex === -1 && !isInTemporaryPosition.value) {
+-        setToPosition(closedDetentPosition);
++        if (closedDetentPosition !== nextPosition) {
++          finishClosing(closedDetentPosition);
++        }
+         return;
+       }
+ 
+@@ -763,7 +816,7 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+      * we fall back to the proposed position.
+      */
+     animateToPosition(proposedPosition, source, undefined, animationConfigs);
+-  }, [getEvaluatedPosition, animateToPosition, setToPosition, reduceMotion, animateOnMount, animatedAnimationState, animatedContainerHeightDidChange, animatedCurrentIndex, animatedIndex, animatedPosition, animatedDetentsState, didAnimateOnMount, isInTemporaryPosition, isLayoutCalculated]);
++  }, [getEvaluatedPosition, animateToPosition, setToPosition, reduceMotion, animateOnMount, animatedAnimationState, animatedContainerHeightDidChange, animatedCurrentIndex, animatedIndex, animatedPosition, animatedDetentsState, didAnimateOnMount, isInTemporaryPosition, isLayoutCalculated, finishClosing]);
+   //#endregion
+ 
+   //#region public methods
+@@ -886,50 +939,117 @@ const BottomSheetComponent = /*#__PURE__*/(0, _react.forwardRef)(function Bottom
+     isInTemporaryPosition.value = false;
+     (0, _reactNativeReanimated.runOnUI)(animateToPosition)(targetPosition, _constants.ANIMATION_SOURCE.USER, 0, animationConfigs);
+   }, [animateToPosition, isLayoutCalculated, isInTemporaryPosition, animatedDetentsState, animatedAnimationState]);
+-  const handleForceClose = (0, _react.useCallback)(function handleForceClose(animationConfigs) {
+-    if (__DEV__) {
+-      (0, _utilities.print)({
+-        component: 'BottomSheet',
+-        method: 'handleForceClose'
++  const startForceClosing = (0, _react.useCallback)(
++    function startForceClosing(
++      animationConfigs
++    ) {
++      'worklet';
++      const { closedDetentPosition } = animatedDetentsState.get();
++      if (closedDetentPosition === undefined) {
++        return;
++      }
++
++      const { status, nextPosition } = animatedAnimationState.get();
++      const isRunning = status === _constants.ANIMATION_STATUS.RUNNING;
++
++      /**
++       * the sheet is closed, and that was reported. One that never opened looks the same, but for
++       * `didAnimateOnMount`: its close is still to be reported.
++       */
++      if (
++        !isRunning &&
++        didAnimateOnMount.get() &&
++        animatedCurrentIndex.get() === -1 &&
++        animatedPosition.get() === closedDetentPosition
++      ) {
++        stopAnimation();
++        return;
++      }
++
++      /**
++       * `stopAnimation` drops the forced closing mark, so it is set after it.
++       */
++      if (!isRunning || nextPosition !== closedDetentPosition) {
++        stopAnimation();
++      }
++      isInTemporaryPosition.value = false;
++      animatedAnimationState.set(state => {
++        'worklet';
++        return {
++          ...state,
++          isForcedClosing: true
++        };
+       });
+-    }
+-    const closedDetentPosition = animatedDetentsState.get().closedDetentPosition;
+-    if (closedDetentPosition === undefined) {
+-      return;
+-    }
+-    const targetPosition = closedDetentPosition;
++      animateToPosition(
++        closedDetentPosition,
++        _constants.ANIMATION_SOURCE.USER,
++        0,
++        animationConfigs
++      );
++    },
++    [
++      animateToPosition,
++      stopAnimation,
++      isInTemporaryPosition,
++      didAnimateOnMount,
++      animatedPosition,
++      animatedCurrentIndex,
++      animatedDetentsState,
++      animatedAnimationState
++    ]
++  );
++  const handleForceClose = (0, _react.useCallback)(
++    function handleForceClose(
++      animationConfigs
++    ) {
++      if (__DEV__) {
++        (0, _utilities.print)({
++          component: 'BottomSheet',
++          method: 'handleForceClose'
++        });
++      }
+ 
+-    /**
+-     * exit method if :
+-     * - already animating to next position.
+-     * - sheet is forced closing.
+-     */
+-    const {
+-      nextPosition,
+-      isForcedClosing
+-    } = animatedAnimationState.get();
+-    if (targetPosition === nextPosition || isForcedClosing) {
+-      return;
+-    }
++      /**
++       * before the first layout there is no closed position to animate to, and nothing to see: the
++       * sheet is closed as it is, and must not open once it is laid out.
++       */
++      if (
++        !isLayoutCalculated.get() ||
++        animatedDetentsState.get().closedDetentPosition === undefined
++      ) {
++        animatedCurrentIndex.set(-1);
++        didAnimateOnMount.set(true);
++        handleOnClose();
++        return;
++      }
+ 
+-    /**
+-     * reset temporary position variable.
+-     */
+-    isInTemporaryPosition.value = false;
++      if (animatedAnimationState.get().isForcedClosing) {
++        return;
++      }
+ 
+-    /**
+-     * set force closing variable.
+-     */
+-    animatedAnimationState.set(state => {
+-      'worklet';
++      /**
++       * set force closing variable.
++       */
++      animatedAnimationState.set(state => {
++        'worklet';
++        return {
++          ...state,
++          isForcedClosing: true
++        };
++      });
+ 
+-      return {
+-        ...state,
+-        isForcedClosing: true
+-      };
+-    });
+-    (0, _reactNativeReanimated.runOnUI)(animateToPosition)(targetPosition, _constants.ANIMATION_SOURCE.USER, 0, animationConfigs);
+-  }, [animateToPosition, isInTemporaryPosition, animatedDetentsState, animatedAnimationState]);
++      (0, _reactNativeReanimated.runOnUI)(startForceClosing)(animationConfigs);
++    },
++    [
++      startForceClosing,
++      handleOnClose,
++      isLayoutCalculated,
++      didAnimateOnMount,
++      animatedCurrentIndex,
++      animatedDetentsState,
++      animatedAnimationState
++    ]
++  );
+   const handleExpand = (0, _react.useCallback)(function handleExpand(animationConfigs) {
+     if (__DEV__) {
+       (0, _utilities.print)({
+diff --git a/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js b/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
+index ee51e76824b2ac36661a1dc2eb41d90726fd22d4..36ffd9200c8c2391cd6b61327252ea6316c962ae 100644
+--- a/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
++++ b/lib/commonjs/components/bottomSheetModal/BottomSheetModal.js
+@@ -18,7 +18,8 @@ function _interopRequireWildcard(e, t) { if ("function" == typeof WeakMap) var r
+ 
+ const INITIAL_STATE = {
+   mount: false,
+-  data: undefined
++  data: undefined,
++  presentation: 0
+ };
+ function BottomSheetModalComponent(props, ref) {
+   const {
+@@ -44,10 +45,9 @@ function BottomSheetModalComponent(props, ref) {
+   //#region state
+   const [{
+     mount,
+-    data
++    data,
++    presentation
+   }, setState] = (0, _react.useState)(INITIAL_STATE);
+-  const mountRef = (0, _react.useRef)(mount);
+-  mountRef.current = mount;
+   //#endregion
+ 
+   //#region hooks
+@@ -67,6 +67,16 @@ function BottomSheetModalComponent(props, ref) {
+   const bottomSheetRef = (0, _react.useRef)(null);
+   const statusRef = (0, _react.useRef)(_constants.MODAL_STATUS.INITIAL);
+   const currentIndexRef = (0, _react.useRef)(!animateOnMount ? index : -1);
++  /**
++   * The presentation that is on: from the frame that mounts the sheet until it is unmounted, `null`
++   * outside of that. React state cannot answer that, a dismissal can come before its commit.
++   * Each presentation has its own number, its own sheet and its own callbacks, so what a sheet that
++   * is gone still reports is not taken for the next one.
++   */
++  const presentationRef = (0, _react.useRef)(null);
++  const lastPresentationRef = (0, _react.useRef)(0);
++  const presentFrameRef = (0, _react.useRef)(null);
++  const isMountedRef = (0, _react.useRef)(true);
+   const nextIndexRef = (0, _react.useRef)(null);
+   const restoreIndexRef = (0, _react.useRef)(-1);
+   //#endregion
+@@ -86,6 +96,9 @@ function BottomSheetModalComponent(props, ref) {
+     currentIndexRef.current = -1;
+     restoreIndexRef.current = -1;
+     statusRef.current = _constants.MODAL_STATUS.INITIAL;
++    presentationRef.current = null;
++    // the ref must not answer for a sheet that is gone while the next one is not rendered yet
++    bottomSheetRef.current = null;
+   }, []);
+   const unmount = (0, _react.useCallback)(function unmount() {
+     if (__DEV__) {
+@@ -94,8 +107,6 @@ function BottomSheetModalComponent(props, ref) {
+         method: unmount.name
+       });
+     }
+-    const hadReactMount = mountRef.current;
+-
+     // reset variables
+     resetVariables();
+ 
+@@ -103,16 +114,16 @@ function BottomSheetModalComponent(props, ref) {
+     unmountSheet(key);
+     unmountPortal(key);
+ 
+-    // unmount the node, if sheet is still mounted in React state
+-    if (hadReactMount) {
+-      setState(INITIAL_STATE);
+-    }
++    // unmount the node
++    setState(INITIAL_STATE);
+ 
+     // fire `onDismiss` callback
+     if (_providedOnDismiss) {
+       _providedOnDismiss();
+     }
+   }, [key, resetVariables, unmountSheet, unmountPortal, _providedOnDismiss]);
++  const handleOnUnmountRef = (0, _react.useRef)(unmount);
++  handleOnUnmountRef.current = unmount;
+   //#endregion
+ 
+   //#region bottom sheet methods
+@@ -155,55 +166,102 @@ function BottomSheetModalComponent(props, ref) {
+   //#endregion
+ 
+   //#region bottom sheet modal methods
+-  // biome-ignore lint/correctness/useExhaustiveDependencies(ref): ref is a stable object
+-  const handlePresent = (0, _react.useCallback)(function handlePresent(_data) {
+-    if (__DEV__) {
+-      (0, _utilities.print)({
+-        component: 'BottomSheetModal',
+-        method: handlePresent.name,
+-        params: {
+-          currentIndexRef: currentIndexRef.current,
+-          nextIndexRef: nextIndexRef.current,
+-          status: statusRef.current
+-        }
+-      });
+-    }
+-    requestAnimationFrame(() => {
+-      if (mount && bottomSheetRef.current) {
+-        statusRef.current = _constants.MODAL_STATUS.ANIMATING;
+-        bottomSheetRef.current.snapToIndex(index);
++  const handlePresent = (0, _react.useCallback)(
++    function handlePresent(_data) {
++      if (__DEV__) {
++        (0, _utilities.print)({
++          component: 'BottomSheetModal',
++          method: handlePresent.name,
++          params: {
++            currentIndexRef: currentIndexRef.current,
++            nextIndexRef: nextIndexRef.current,
++            status: statusRef.current
++          }
++        });
+       }
+-      setState({
+-        mount: true,
+-        data: _data
+-      });
+-      mountSheet(key, ref, stackBehavior);
+-    });
+-  }, [index, key, stackBehavior, mount, mountSheet]);
+-  const handleDismiss = (0, _react.useCallback)(function handleDismiss(animationConfigs) {
+-    if (__DEV__) {
+-      (0, _utilities.print)({
+-        component: 'BottomSheetModal',
+-        method: handleDismiss.name,
+-        params: {
+-          status: statusRef.current
++
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++      }
++      presentFrameRef.current = requestAnimationFrame(() => {
++        presentFrameRef.current = null;
++        if (!isMountedRef.current) {
++          handleOnUnmountRef.current();
++          return;
+         }
++
++        if (presentationRef.current === null) {
++          lastPresentationRef.current += 1;
++          presentationRef.current = lastPresentationRef.current;
++        } else if (bottomSheetRef.current) {
++          statusRef.current = _constants.MODAL_STATUS.ANIMATING;
++          bottomSheetRef.current.snapToIndex(index);
++        }
++
++        setState({
++          mount: true,
++          data: _data,
++          presentation: presentationRef.current
++        });
++
++        mountSheet(
++          key,
++          ref,
++          stackBehavior
++        );
+       });
+-    }
++    },
++    [index, key, stackBehavior, mountSheet]
++  );
++  const handleDismiss = (0, _react.useCallback)(
++    function handleDismiss(animationConfigs) {
++      if (__DEV__) {
++        (0, _utilities.print)({
++          component: 'BottomSheetModal',
++          method: handleDismiss.name,
++          params: {
++            status: statusRef.current
++          }
++        });
++      }
+ 
+-    /**
+-     * if the modal position is already in a closed position,
+-     * then we unmount the node and early exit.
+-     */
+-    if ([_constants.MODAL_STATUS.CLOSED, _constants.MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === _constants.MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
+-      statusRef.current = _constants.MODAL_STATUS.DISMISSED;
+-      unmount();
+-      return;
+-    }
+-    statusRef.current = _constants.MODAL_STATUS.DISMISSING;
+-    willUnmountSheet(key);
+-    bottomSheetRef.current?.forceClose(animationConfigs);
+-  }, [willUnmountSheet, unmount, key]);
++      const wasGoingToPresent = presentFrameRef.current !== null;
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++        presentFrameRef.current = null;
++      }
++
++      /**
++       * nothing is presented, nor was going to be.
++       */
++      if (presentationRef.current === null && !wasGoingToPresent) {
++        return;
++      }
++
++      /**
++       * if there is no sheet yet, or the modal position is already in
++       * a closed position, then we unmount the node and early exit.
++       */
++      if (
++        presentationRef.current === null ||
++        !bottomSheetRef.current ||
++        [_constants.MODAL_STATUS.CLOSED, _constants.MODAL_STATUS.MINIMIZED].includes(
++          statusRef.current
++        ) ||
++        (statusRef.current === _constants.MODAL_STATUS.DISMISSING &&
++          currentIndexRef.current === -1)
++      ) {
++        statusRef.current = _constants.MODAL_STATUS.DISMISSED;
++        unmount();
++        return;
++      }
++
++      statusRef.current = _constants.MODAL_STATUS.DISMISSING;
++      willUnmountSheet(key);
++      bottomSheetRef.current.forceClose(animationConfigs);
++    },
++    [willUnmountSheet, unmount, key]
++  );
+   const handleMinimize = (0, _react.useCallback)(function handleMinimize() {
+     if (__DEV__) {
+       (0, _utilities.print)({
+@@ -271,7 +329,7 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if (statusRef.current === _constants.MODAL_STATUS.INITIAL) {
++    if (presentationRef.current !== presentation) {
+       return;
+     }
+ 
+@@ -285,8 +343,8 @@ function BottomSheetModalComponent(props, ref) {
+     }
+     statusRef.current = _constants.MODAL_STATUS.DISMISSING;
+     willUnmountSheet(key);
+-    bottomSheetRef.current?.close();
+-  }, [key, unmount, willUnmountSheet]);
++    bottomSheetRef.current?.forceClose();
++  }, [key, presentation, unmount, willUnmountSheet]);
+   const handlePortalRender = (0, _react.useCallback)(function handlePortalRender(render) {
+     if (__DEV__) {
+       (0, _utilities.print)({
+@@ -297,11 +355,14 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if ([_constants.MODAL_STATUS.DISMISSING].includes(statusRef.current)) {
++    if (
++      presentationRef.current !== presentation ||
++      statusRef.current === _constants.MODAL_STATUS.DISMISSING
++    ) {
+       return;
+     }
+     render();
+-  }, []);
++  }, [presentation]);
+   const handleBottomSheetOnChange = (0, _react.useCallback)(function handleBottomSheetOnChange(_index, _position, _type) {
+     if (__DEV__) {
+       (0, _utilities.print)({
+@@ -313,13 +374,24 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     currentIndexRef.current = _index;
+     nextIndexRef.current = null;
+-    statusRef.current = _index === -1 ? _constants.MODAL_STATUS.MINIMIZED : _constants.MODAL_STATUS.PRESENTED;
++    /**
++     * a dismissal is on until the sheet is unmounted, also when the end of
++     * the opening animation is reported after it was asked for.
++     */
++    if (statusRef.current !== _constants.MODAL_STATUS.DISMISSING) {
++      statusRef.current =
++        _index === -1 ? _constants.MODAL_STATUS.MINIMIZED : _constants.MODAL_STATUS.PRESENTED;
++    }
+     if (_providedOnChange) {
+       _providedOnChange(_index, _position, _type);
+     }
+-  }, [_providedOnChange]);
++  }, [presentation, _providedOnChange]);
+   const handleBottomSheetOnAnimate = (0, _react.useCallback)((fromIndex, toIndex, fromPosition, toPosition) => {
+     if (__DEV__) {
+       (0, _utilities.print)({
+@@ -331,20 +403,26 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     nextIndexRef.current = toIndex;
+ 
+     /**
+      * we do not want to override the pre-set status for minimizing or dismissing,
+      * as they need to be set manually.
+      */
+-    const currentStatusIsDismissingOrMinimizing = [_constants.MODAL_STATUS.DISMISSING, _constants.MODAL_STATUS.MINIMIZING].includes(statusRef.current);
+-    if (!(currentStatusIsDismissingOrMinimizing && toIndex === -1)) {
++    if (
++      statusRef.current !== _constants.MODAL_STATUS.DISMISSING &&
++      !(statusRef.current === _constants.MODAL_STATUS.MINIMIZING && toIndex === -1)
++    ) {
+       statusRef.current = _constants.MODAL_STATUS.ANIMATING;
+     }
+     if (_providedOnAnimate) {
+       _providedOnAnimate(fromIndex, toIndex, fromPosition, toPosition);
+     }
+-  }, [_providedOnAnimate]);
++  }, [presentation, _providedOnAnimate]);
+   const handleBottomSheetOnClose = (0, _react.useCallback)(function handleBottomSheetOnClose() {
+     if (__DEV__) {
+       (0, _utilities.print)({
+@@ -356,6 +434,10 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     if (statusRef.current === _constants.MODAL_STATUS.DISMISSING) {
+       statusRef.current = _constants.MODAL_STATUS.DISMISSED;
+     } else if (statusRef.current === _constants.MODAL_STATUS.MINIMIZING) {
+@@ -367,7 +449,22 @@ function BottomSheetModalComponent(props, ref) {
+       return;
+     }
+     unmount();
+-  }, [enableDismissOnClose, unmount]);
++  }, [presentation, enableDismissOnClose, unmount]);
++  //#endregion
++
++  //#region effects
++  (0, _react.useEffect)(() => {
++    isMountedRef.current = true;
++    return () => {
++      isMountedRef.current = false;
++      /**
++       * a sheet that is not rendered yet has no portal that would unmount it.
++       */
++      if (presentationRef.current !== null && !bottomSheetRef.current) {
++        handleOnUnmountRef.current();
++      }
++    };
++  }, []);
+   //#endregion
+ 
+   //#region expose methods
+@@ -400,7 +497,7 @@ function BottomSheetModalComponent(props, ref) {
+       children: /*#__PURE__*/(0, _react.createElement)(_bottomSheet.default, {
+         ...bottomSheetProps,
+         ref: bottomSheetRef,
+-        key: key,
++        key: presentation,
+         index: index,
+         snapPoints: snapPoints,
+         enablePanDownToClose: enablePanDownToClose,
+diff --git a/lib/commonjs/hooks/useGestureEventsHandlersDefault.js b/lib/commonjs/hooks/useGestureEventsHandlersDefault.js
+index edae55d62a85336a6282de419ec21abc4999b23d..c881c63beb2d5a523930a0ead948408679c74012 100644
+--- a/lib/commonjs/hooks/useGestureEventsHandlersDefault.js
++++ b/lib/commonjs/hooks/useGestureEventsHandlersDefault.js
+@@ -30,6 +30,7 @@ const useGestureEventsHandlersDefault = () => {
+   //#region variables
+   const {
+     animatedPosition,
++    animatedAnimationState,
+     animatedDetentsState,
+     animatedKeyboardState,
+     animatedScrollableState,
+@@ -50,6 +51,13 @@ const useGestureEventsHandlersDefault = () => {
+   //#region gesture methods
+   const handleOnStart = (0, _react.useCallback)(function handleOnStart(__, _) {
+     'worklet';
++    /**
++     * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++     */
++    const { isForcedClosing } = animatedAnimationState.get();
++    if (isForcedClosing) {
++      return;
++    }
+ 
+     // cancel current animation
+     stopAnimation();
+@@ -77,11 +85,18 @@ const useGestureEventsHandlersDefault = () => {
+         isScrollablePositionLocked: true
+       };
+     }
+-  }, [stopAnimation, context, enableBlurKeyboardOnGesture, animatedPosition, animatedKeyboardState, animatedScrollableState]);
++  }, [stopAnimation, context, enableBlurKeyboardOnGesture, animatedPosition, animatedKeyboardState, animatedScrollableState, animatedAnimationState]);
+   const handleOnChange = (0, _react.useCallback)(function handleOnChange(source, {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close during the gesture no longer follows it.
++     */
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -178,13 +193,17 @@ const useGestureEventsHandlersDefault = () => {
+       }
+     }
+     animatedPosition.value = clampedPosition;
+-  }, [enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedLayoutState, animatedPosition, context]);
++  }, [enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedLayoutState, animatedPosition, context, animatedAnimationState]);
+   const handleOnEnd = (0, _react.useCallback)(function handleOnEnd(source, {
+     translationY,
+     absoluteY,
+     velocityY
+   }) {
+     'worklet';
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -277,7 +296,10 @@ const useGestureEventsHandlersDefault = () => {
+      * if destination point is the same as the current position,
+      * then no need to perform animation.
+      */
+-    if (destinationPoint === animatedPosition.value) {
++    if (
++      destinationPoint === animatedPosition.value &&
++      destinationPoint !== closedDetentPosition
++    ) {
+       return;
+     }
+ 
+@@ -288,7 +310,7 @@ const useGestureEventsHandlersDefault = () => {
+       return;
+     }
+     animateToPosition(destinationPoint, _constants.ANIMATION_SOURCE.GESTURE, velocityY / 2);
+-  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedLayoutState, animatedDetentsState, animatedKeyboardState, animatedPosition, animateToPosition, context]);
++  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedLayoutState, animatedDetentsState, animatedKeyboardState, animatedPosition, animateToPosition, context, animatedAnimationState]);
+   const handleOnFinalize = (0, _react.useCallback)(function handleOnFinalize() {
+     'worklet';
+ 
+diff --git a/lib/commonjs/hooks/useGestureEventsHandlersDefault.web.js b/lib/commonjs/hooks/useGestureEventsHandlersDefault.web.js
+index 36c6cfccff2f19158f3cb13f2e34e7e54c3df1e2..5e681d8e12fc8e7fa3c35340af92174d1ea35da0 100644
+--- a/lib/commonjs/hooks/useGestureEventsHandlersDefault.web.js
++++ b/lib/commonjs/hooks/useGestureEventsHandlersDefault.web.js
+@@ -31,6 +31,7 @@ const useGestureEventsHandlersDefault = () => {
+   //#region variables
+   const {
+     animatedPosition,
++    animatedAnimationState,
+     animatedDetentsState,
+     animatedKeyboardState,
+     animatedLayoutState,
+@@ -52,6 +53,13 @@ const useGestureEventsHandlersDefault = () => {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++     */
++    const { isForcedClosing } = animatedAnimationState.get();
++    if (isForcedClosing) {
++      return;
++    }
+ 
+     // cancel current animation
+     stopAnimation();
+@@ -71,11 +79,18 @@ const useGestureEventsHandlersDefault = () => {
+     if (animatedScrollableState.get().contentOffsetY > 0) {
+       context.value.isScrollablePositionLocked = true;
+     }
+-  }, [stopAnimation, context, animatedPosition, animatedKeyboardState, animatedScrollableState]);
++  }, [stopAnimation, context, animatedPosition, animatedKeyboardState, animatedScrollableState, animatedAnimationState]);
+   const handleOnChange = (0, _react.useCallback)(function handleOnChange(source, {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close during the gesture no longer follows it.
++     */
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -174,13 +189,17 @@ const useGestureEventsHandlersDefault = () => {
+       }
+     }
+     animatedPosition.value = clampedPosition;
+-  }, [context, enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedDetentsState, animatedLayoutState, animatedPosition, animatedScrollableState]);
++  }, [context, enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedDetentsState, animatedLayoutState, animatedPosition, animatedScrollableState, animatedAnimationState]);
+   const handleOnEnd = (0, _react.useCallback)(function handleOnEnd(source, {
+     translationY,
+     absoluteY,
+     velocityY
+   }) {
+     'worklet';
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -268,7 +287,10 @@ const useGestureEventsHandlersDefault = () => {
+      * if destination point is the same as the current position,
+      * then no need to perform animation.
+      */
+-    if (destinationPoint === animatedPosition.value) {
++    if (
++      destinationPoint === animatedPosition.value &&
++      destinationPoint !== closedDetentPosition
++    ) {
+       return;
+     }
+     const wasGestureHandledByScrollView = source === _constants.GESTURE_SOURCE.CONTENT && scrollableContentOffsetY > 0;
+@@ -279,7 +301,7 @@ const useGestureEventsHandlersDefault = () => {
+       return;
+     }
+     animateToPosition(destinationPoint, _constants.ANIMATION_SOURCE.GESTURE, velocityY / 2);
+-  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedKeyboardState, animatedPosition, animatedLayoutState, animateToPosition, context]);
++  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedKeyboardState, animatedPosition, animatedLayoutState, animateToPosition, context, animatedAnimationState]);
+   const handleOnFinalize = (0, _react.useCallback)(function handleOnFinalize() {
+     'worklet';
+ 
+diff --git a/lib/module/components/bottomSheet/BottomSheet.js b/lib/module/components/bottomSheet/BottomSheet.js
+index ca4bb3ba798101bf1deb8732172435433a56267b..7454a264ea675251e1f16c8c635848bd9f968aaa 100644
+--- a/lib/module/components/bottomSheet/BottomSheet.js
++++ b/lib/module/components/bottomSheet/BottomSheet.js
+@@ -384,6 +384,33 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+       isForcedClosing: undefined
+     });
+   }, [handleOnChange, handleOnClose, animatedCurrentIndex, animatedAnimationState, animatedContainerHeightDidChange, didAnimateOnMount]);
++  /**
++   * End a close with the sheet at its closed position, and report it. A modal is unmounted only when
++   * its close is reported, so a close may never end anywhere but here or in the animation's callback.
++   */
++  const finishClosing = useCallback(
++    function finishClosing(closedPosition) {
++      'worklet';
++      stopAnimation();
++      animatedPosition.value = closedPosition;
++      if (animatedCurrentIndex.get() !== -1) {
++        runOnJS(handleOnChange)(-1, closedPosition);
++      }
++      runOnJS(handleOnClose)();
++      animatedCurrentIndex.set(-1);
++      animatedContainerHeightDidChange.set(false);
++      didAnimateOnMount.set(true);
++    },
++    [
++      stopAnimation,
++      handleOnChange,
++      handleOnClose,
++      animatedPosition,
++      animatedCurrentIndex,
++      animatedContainerHeightDidChange,
++      didAnimateOnMount
++    ]
++  );
+   const animateToPosition = useCallback(function animateToPosition(position, source, velocity = 0, configs) {
+     'worklet';
+ 
+@@ -401,9 +428,31 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+     if (position === undefined) {
+       return;
+     }
+-    if (position === animatedPosition.get()) {
+-      return;
+-    }
++      /**
++       * a forced close is only ever replaced by a close.
++       */
++      const { isForcedClosing } = animatedAnimationState.get();
++      const { closedDetentPosition: closedPosition } = animatedDetentsState.get();
++      if (isForcedClosing && position !== closedPosition) {
++        return;
++      }
++
++      if (position === animatedPosition.get()) {
++        /**
++         * a sheet that is asked to close while it already is at its closed position (laid out, and its
++         * opening not started yet, or dragged there) has nothing to animate: report the close.
++         */
++        if (
++          position === closedPosition &&
++          (source === ANIMATION_SOURCE.USER || source === ANIMATION_SOURCE.GESTURE) &&
++          (isForcedClosing ||
++            !didAnimateOnMount.get() ||
++            animatedCurrentIndex.get() !== -1)
++        ) {
++          finishClosing(position);
++        }
++        return;
++      }
+ 
+     // early exit if there is a running animation to
+     // the same position
+@@ -463,7 +512,8 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+         status: ANIMATION_STATUS.RUNNING,
+         source,
+         nextIndex: index,
+-        nextPosition: position
++        nextPosition: position,
++        isForcedClosing
+       };
+     });
+ 
+@@ -482,7 +532,7 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+       overrideReduceMotion: _providedOverrideReduceMotion,
+       onComplete: animateToPositionCompleted
+     });
+-  }, [handleOnAnimate, stopAnimation, animateToPositionCompleted, keyboardBehavior, _providedAnimationConfigs, _providedOverrideReduceMotion, animatedDetentsState, animatedAnimationState, animatedKeyboardState, animatedPosition, animatedSheetState]);
++  }, [handleOnAnimate, stopAnimation, animateToPositionCompleted, keyboardBehavior, _providedAnimationConfigs, _providedOverrideReduceMotion, animatedDetentsState, animatedAnimationState, animatedKeyboardState, animatedPosition, animatedSheetState, finishClosing, animatedCurrentIndex, didAnimateOnMount]);
+   /**
+    * Set to position without animation.
+    *
+@@ -648,6 +698,7 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+     const {
+       status: animationStatus,
+       nextIndex,
++      nextPosition,
+       isForcedClosing
+     } = animatedAnimationState.get();
+     const {
+@@ -712,7 +763,9 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+        * closing, then we force closing the bottom sheet with no animation.
+        */
+       if (nextPositionIndex === -1 && !isInTemporaryPosition.value) {
+-        setToPosition(closedDetentPosition);
++        if (closedDetentPosition !== nextPosition) {
++          finishClosing(closedDetentPosition);
++        }
+         return;
+       }
+ 
+@@ -756,7 +809,7 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+      * we fall back to the proposed position.
+      */
+     animateToPosition(proposedPosition, source, undefined, animationConfigs);
+-  }, [getEvaluatedPosition, animateToPosition, setToPosition, reduceMotion, animateOnMount, animatedAnimationState, animatedContainerHeightDidChange, animatedCurrentIndex, animatedIndex, animatedPosition, animatedDetentsState, didAnimateOnMount, isInTemporaryPosition, isLayoutCalculated]);
++  }, [getEvaluatedPosition, animateToPosition, setToPosition, reduceMotion, animateOnMount, animatedAnimationState, animatedContainerHeightDidChange, animatedCurrentIndex, animatedIndex, animatedPosition, animatedDetentsState, didAnimateOnMount, isInTemporaryPosition, isLayoutCalculated, finishClosing]);
+   //#endregion
+ 
+   //#region public methods
+@@ -879,50 +932,117 @@ const BottomSheetComponent = /*#__PURE__*/forwardRef(function BottomSheet(props,
+     isInTemporaryPosition.value = false;
+     runOnUI(animateToPosition)(targetPosition, ANIMATION_SOURCE.USER, 0, animationConfigs);
+   }, [animateToPosition, isLayoutCalculated, isInTemporaryPosition, animatedDetentsState, animatedAnimationState]);
+-  const handleForceClose = useCallback(function handleForceClose(animationConfigs) {
+-    if (__DEV__) {
+-      print({
+-        component: 'BottomSheet',
+-        method: 'handleForceClose'
++  const startForceClosing = useCallback(
++    function startForceClosing(
++      animationConfigs
++    ) {
++      'worklet';
++      const { closedDetentPosition } = animatedDetentsState.get();
++      if (closedDetentPosition === undefined) {
++        return;
++      }
++
++      const { status, nextPosition } = animatedAnimationState.get();
++      const isRunning = status === ANIMATION_STATUS.RUNNING;
++
++      /**
++       * the sheet is closed, and that was reported. One that never opened looks the same, but for
++       * `didAnimateOnMount`: its close is still to be reported.
++       */
++      if (
++        !isRunning &&
++        didAnimateOnMount.get() &&
++        animatedCurrentIndex.get() === -1 &&
++        animatedPosition.get() === closedDetentPosition
++      ) {
++        stopAnimation();
++        return;
++      }
++
++      /**
++       * `stopAnimation` drops the forced closing mark, so it is set after it.
++       */
++      if (!isRunning || nextPosition !== closedDetentPosition) {
++        stopAnimation();
++      }
++      isInTemporaryPosition.value = false;
++      animatedAnimationState.set(state => {
++        'worklet';
++        return {
++          ...state,
++          isForcedClosing: true
++        };
+       });
+-    }
+-    const closedDetentPosition = animatedDetentsState.get().closedDetentPosition;
+-    if (closedDetentPosition === undefined) {
+-      return;
+-    }
+-    const targetPosition = closedDetentPosition;
++      animateToPosition(
++        closedDetentPosition,
++        ANIMATION_SOURCE.USER,
++        0,
++        animationConfigs
++      );
++    },
++    [
++      animateToPosition,
++      stopAnimation,
++      isInTemporaryPosition,
++      didAnimateOnMount,
++      animatedPosition,
++      animatedCurrentIndex,
++      animatedDetentsState,
++      animatedAnimationState
++    ]
++  );
++  const handleForceClose = useCallback(
++    function handleForceClose(
++      animationConfigs
++    ) {
++      if (__DEV__) {
++        print({
++          component: 'BottomSheet',
++          method: 'handleForceClose'
++        });
++      }
+ 
+-    /**
+-     * exit method if :
+-     * - already animating to next position.
+-     * - sheet is forced closing.
+-     */
+-    const {
+-      nextPosition,
+-      isForcedClosing
+-    } = animatedAnimationState.get();
+-    if (targetPosition === nextPosition || isForcedClosing) {
+-      return;
+-    }
++      /**
++       * before the first layout there is no closed position to animate to, and nothing to see: the
++       * sheet is closed as it is, and must not open once it is laid out.
++       */
++      if (
++        !isLayoutCalculated.get() ||
++        animatedDetentsState.get().closedDetentPosition === undefined
++      ) {
++        animatedCurrentIndex.set(-1);
++        didAnimateOnMount.set(true);
++        handleOnClose();
++        return;
++      }
+ 
+-    /**
+-     * reset temporary position variable.
+-     */
+-    isInTemporaryPosition.value = false;
++      if (animatedAnimationState.get().isForcedClosing) {
++        return;
++      }
+ 
+-    /**
+-     * set force closing variable.
+-     */
+-    animatedAnimationState.set(state => {
+-      'worklet';
++      /**
++       * set force closing variable.
++       */
++      animatedAnimationState.set(state => {
++        'worklet';
++        return {
++          ...state,
++          isForcedClosing: true
++        };
++      });
+ 
+-      return {
+-        ...state,
+-        isForcedClosing: true
+-      };
+-    });
+-    runOnUI(animateToPosition)(targetPosition, ANIMATION_SOURCE.USER, 0, animationConfigs);
+-  }, [animateToPosition, isInTemporaryPosition, animatedDetentsState, animatedAnimationState]);
++      runOnUI(startForceClosing)(animationConfigs);
++    },
++    [
++      startForceClosing,
++      handleOnClose,
++      isLayoutCalculated,
++      didAnimateOnMount,
++      animatedCurrentIndex,
++      animatedDetentsState,
++      animatedAnimationState
++    ]
++  );
+   const handleExpand = useCallback(function handleExpand(animationConfigs) {
+     if (__DEV__) {
+       print({
+diff --git a/lib/module/components/bottomSheetModal/BottomSheetModal.js b/lib/module/components/bottomSheetModal/BottomSheetModal.js
+index 94fabdb5fd49cbd7deb0e971f9bf6b3ca3639010..1486b4f59408695a8cd0e9bf37b4e364cb34d060 100644
+--- a/lib/module/components/bottomSheetModal/BottomSheetModal.js
++++ b/lib/module/components/bottomSheetModal/BottomSheetModal.js
+@@ -2,7 +2,7 @@
+ 
+ /** biome-ignore-all lint/correctness/useHookAtTopLevel: random error needs extra time to debug */
+ import { Portal, usePortal } from '@gorhom/portal';
+-import React, { forwardRef, memo, useCallback, useImperativeHandle, useMemo, useRef, useState, createElement as _createElement } from 'react';
++import React, { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, createElement as _createElement } from 'react';
+ import { useBottomSheetModalInternal } from '../../hooks';
+ import { print } from '../../utilities';
+ import { id } from '../../utilities/id';
+@@ -11,7 +11,8 @@ import { DEFAULT_ENABLE_DISMISS_ON_CLOSE, DEFAULT_STACK_BEHAVIOR, MODAL_STATUS }
+ import { jsx as _jsx } from "react/jsx-runtime";
+ const INITIAL_STATE = {
+   mount: false,
+-  data: undefined
++  data: undefined,
++  presentation: 0
+ };
+ function BottomSheetModalComponent(props, ref) {
+   const {
+@@ -37,10 +38,9 @@ function BottomSheetModalComponent(props, ref) {
+   //#region state
+   const [{
+     mount,
+-    data
++    data,
++    presentation
+   }, setState] = useState(INITIAL_STATE);
+-  const mountRef = useRef(mount);
+-  mountRef.current = mount;
+   //#endregion
+ 
+   //#region hooks
+@@ -60,6 +60,16 @@ function BottomSheetModalComponent(props, ref) {
+   const bottomSheetRef = useRef(null);
+   const statusRef = useRef(MODAL_STATUS.INITIAL);
+   const currentIndexRef = useRef(!animateOnMount ? index : -1);
++  /**
++   * The presentation that is on: from the frame that mounts the sheet until it is unmounted, `null`
++   * outside of that. React state cannot answer that, a dismissal can come before its commit.
++   * Each presentation has its own number, its own sheet and its own callbacks, so what a sheet that
++   * is gone still reports is not taken for the next one.
++   */
++  const presentationRef = useRef(null);
++  const lastPresentationRef = useRef(0);
++  const presentFrameRef = useRef(null);
++  const isMountedRef = useRef(true);
+   const nextIndexRef = useRef(null);
+   const restoreIndexRef = useRef(-1);
+   //#endregion
+@@ -79,6 +89,9 @@ function BottomSheetModalComponent(props, ref) {
+     currentIndexRef.current = -1;
+     restoreIndexRef.current = -1;
+     statusRef.current = MODAL_STATUS.INITIAL;
++    presentationRef.current = null;
++    // the ref must not answer for a sheet that is gone while the next one is not rendered yet
++    bottomSheetRef.current = null;
+   }, []);
+   const unmount = useCallback(function unmount() {
+     if (__DEV__) {
+@@ -87,8 +100,6 @@ function BottomSheetModalComponent(props, ref) {
+         method: unmount.name
+       });
+     }
+-    const hadReactMount = mountRef.current;
+-
+     // reset variables
+     resetVariables();
+ 
+@@ -96,16 +107,16 @@ function BottomSheetModalComponent(props, ref) {
+     unmountSheet(key);
+     unmountPortal(key);
+ 
+-    // unmount the node, if sheet is still mounted in React state
+-    if (hadReactMount) {
+-      setState(INITIAL_STATE);
+-    }
++    // unmount the node
++    setState(INITIAL_STATE);
+ 
+     // fire `onDismiss` callback
+     if (_providedOnDismiss) {
+       _providedOnDismiss();
+     }
+   }, [key, resetVariables, unmountSheet, unmountPortal, _providedOnDismiss]);
++  const handleOnUnmountRef = useRef(unmount);
++  handleOnUnmountRef.current = unmount;
+   //#endregion
+ 
+   //#region bottom sheet methods
+@@ -148,55 +159,102 @@ function BottomSheetModalComponent(props, ref) {
+   //#endregion
+ 
+   //#region bottom sheet modal methods
+-  // biome-ignore lint/correctness/useExhaustiveDependencies(ref): ref is a stable object
+-  const handlePresent = useCallback(function handlePresent(_data) {
+-    if (__DEV__) {
+-      print({
+-        component: 'BottomSheetModal',
+-        method: handlePresent.name,
+-        params: {
+-          currentIndexRef: currentIndexRef.current,
+-          nextIndexRef: nextIndexRef.current,
+-          status: statusRef.current
+-        }
+-      });
+-    }
+-    requestAnimationFrame(() => {
+-      if (mount && bottomSheetRef.current) {
+-        statusRef.current = MODAL_STATUS.ANIMATING;
+-        bottomSheetRef.current.snapToIndex(index);
++  const handlePresent = useCallback(
++    function handlePresent(_data) {
++      if (__DEV__) {
++        print({
++          component: 'BottomSheetModal',
++          method: handlePresent.name,
++          params: {
++            currentIndexRef: currentIndexRef.current,
++            nextIndexRef: nextIndexRef.current,
++            status: statusRef.current
++          }
++        });
+       }
+-      setState({
+-        mount: true,
+-        data: _data
+-      });
+-      mountSheet(key, ref, stackBehavior);
+-    });
+-  }, [index, key, stackBehavior, mount, mountSheet]);
+-  const handleDismiss = useCallback(function handleDismiss(animationConfigs) {
+-    if (__DEV__) {
+-      print({
+-        component: 'BottomSheetModal',
+-        method: handleDismiss.name,
+-        params: {
+-          status: statusRef.current
++
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++      }
++      presentFrameRef.current = requestAnimationFrame(() => {
++        presentFrameRef.current = null;
++        if (!isMountedRef.current) {
++          handleOnUnmountRef.current();
++          return;
+         }
++
++        if (presentationRef.current === null) {
++          lastPresentationRef.current += 1;
++          presentationRef.current = lastPresentationRef.current;
++        } else if (bottomSheetRef.current) {
++          statusRef.current = MODAL_STATUS.ANIMATING;
++          bottomSheetRef.current.snapToIndex(index);
++        }
++
++        setState({
++          mount: true,
++          data: _data,
++          presentation: presentationRef.current
++        });
++
++        mountSheet(
++          key,
++          ref,
++          stackBehavior
++        );
+       });
+-    }
++    },
++    [index, key, stackBehavior, mountSheet]
++  );
++  const handleDismiss = useCallback(
++    function handleDismiss(animationConfigs) {
++      if (__DEV__) {
++        print({
++          component: 'BottomSheetModal',
++          method: handleDismiss.name,
++          params: {
++            status: statusRef.current
++          }
++        });
++      }
+ 
+-    /**
+-     * if the modal position is already in a closed position,
+-     * then we unmount the node and early exit.
+-     */
+-    if ([MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(statusRef.current) || statusRef.current === MODAL_STATUS.DISMISSING && currentIndexRef.current === -1) {
+-      statusRef.current = MODAL_STATUS.DISMISSED;
+-      unmount();
+-      return;
+-    }
+-    statusRef.current = MODAL_STATUS.DISMISSING;
+-    willUnmountSheet(key);
+-    bottomSheetRef.current?.forceClose(animationConfigs);
+-  }, [willUnmountSheet, unmount, key]);
++      const wasGoingToPresent = presentFrameRef.current !== null;
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++        presentFrameRef.current = null;
++      }
++
++      /**
++       * nothing is presented, nor was going to be.
++       */
++      if (presentationRef.current === null && !wasGoingToPresent) {
++        return;
++      }
++
++      /**
++       * if there is no sheet yet, or the modal position is already in
++       * a closed position, then we unmount the node and early exit.
++       */
++      if (
++        presentationRef.current === null ||
++        !bottomSheetRef.current ||
++        [MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
++          statusRef.current
++        ) ||
++        (statusRef.current === MODAL_STATUS.DISMISSING &&
++          currentIndexRef.current === -1)
++      ) {
++        statusRef.current = MODAL_STATUS.DISMISSED;
++        unmount();
++        return;
++      }
++
++      statusRef.current = MODAL_STATUS.DISMISSING;
++      willUnmountSheet(key);
++      bottomSheetRef.current.forceClose(animationConfigs);
++    },
++    [willUnmountSheet, unmount, key]
++  );
+   const handleMinimize = useCallback(function handleMinimize() {
+     if (__DEV__) {
+       print({
+@@ -264,7 +322,7 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if (statusRef.current === MODAL_STATUS.INITIAL) {
++    if (presentationRef.current !== presentation) {
+       return;
+     }
+ 
+@@ -278,8 +336,8 @@ function BottomSheetModalComponent(props, ref) {
+     }
+     statusRef.current = MODAL_STATUS.DISMISSING;
+     willUnmountSheet(key);
+-    bottomSheetRef.current?.close();
+-  }, [key, unmount, willUnmountSheet]);
++    bottomSheetRef.current?.forceClose();
++  }, [key, presentation, unmount, willUnmountSheet]);
+   const handlePortalRender = useCallback(function handlePortalRender(render) {
+     if (__DEV__) {
+       print({
+@@ -290,11 +348,14 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
+-    if ([MODAL_STATUS.DISMISSING].includes(statusRef.current)) {
++    if (
++      presentationRef.current !== presentation ||
++      statusRef.current === MODAL_STATUS.DISMISSING
++    ) {
+       return;
+     }
+     render();
+-  }, []);
++  }, [presentation]);
+   const handleBottomSheetOnChange = useCallback(function handleBottomSheetOnChange(_index, _position, _type) {
+     if (__DEV__) {
+       print({
+@@ -306,13 +367,24 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     currentIndexRef.current = _index;
+     nextIndexRef.current = null;
+-    statusRef.current = _index === -1 ? MODAL_STATUS.MINIMIZED : MODAL_STATUS.PRESENTED;
++    /**
++     * a dismissal is on until the sheet is unmounted, also when the end of
++     * the opening animation is reported after it was asked for.
++     */
++    if (statusRef.current !== MODAL_STATUS.DISMISSING) {
++      statusRef.current =
++        _index === -1 ? MODAL_STATUS.MINIMIZED : MODAL_STATUS.PRESENTED;
++    }
+     if (_providedOnChange) {
+       _providedOnChange(_index, _position, _type);
+     }
+-  }, [_providedOnChange]);
++  }, [presentation, _providedOnChange]);
+   const handleBottomSheetOnAnimate = useCallback((fromIndex, toIndex, fromPosition, toPosition) => {
+     if (__DEV__) {
+       print({
+@@ -324,20 +396,26 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     nextIndexRef.current = toIndex;
+ 
+     /**
+      * we do not want to override the pre-set status for minimizing or dismissing,
+      * as they need to be set manually.
+      */
+-    const currentStatusIsDismissingOrMinimizing = [MODAL_STATUS.DISMISSING, MODAL_STATUS.MINIMIZING].includes(statusRef.current);
+-    if (!(currentStatusIsDismissingOrMinimizing && toIndex === -1)) {
++    if (
++      statusRef.current !== MODAL_STATUS.DISMISSING &&
++      !(statusRef.current === MODAL_STATUS.MINIMIZING && toIndex === -1)
++    ) {
+       statusRef.current = MODAL_STATUS.ANIMATING;
+     }
+     if (_providedOnAnimate) {
+       _providedOnAnimate(fromIndex, toIndex, fromPosition, toPosition);
+     }
+-  }, [_providedOnAnimate]);
++  }, [presentation, _providedOnAnimate]);
+   const handleBottomSheetOnClose = useCallback(function handleBottomSheetOnClose() {
+     if (__DEV__) {
+       print({
+@@ -349,6 +427,10 @@ function BottomSheetModalComponent(props, ref) {
+         }
+       });
+     }
++    if (presentationRef.current !== presentation) {
++      return;
++    }
++
+     if (statusRef.current === MODAL_STATUS.DISMISSING) {
+       statusRef.current = MODAL_STATUS.DISMISSED;
+     } else if (statusRef.current === MODAL_STATUS.MINIMIZING) {
+@@ -360,7 +442,22 @@ function BottomSheetModalComponent(props, ref) {
+       return;
+     }
+     unmount();
+-  }, [enableDismissOnClose, unmount]);
++  }, [presentation, enableDismissOnClose, unmount]);
++  //#endregion
++
++  //#region effects
++  useEffect(() => {
++    isMountedRef.current = true;
++    return () => {
++      isMountedRef.current = false;
++      /**
++       * a sheet that is not rendered yet has no portal that would unmount it.
++       */
++      if (presentationRef.current !== null && !bottomSheetRef.current) {
++        handleOnUnmountRef.current();
++      }
++    };
++  }, []);
+   //#endregion
+ 
+   //#region expose methods
+@@ -393,7 +490,7 @@ function BottomSheetModalComponent(props, ref) {
+       children: /*#__PURE__*/_createElement(BottomSheet, {
+         ...bottomSheetProps,
+         ref: bottomSheetRef,
+-        key: key,
++        key: presentation,
+         index: index,
+         snapPoints: snapPoints,
+         enablePanDownToClose: enablePanDownToClose,
+diff --git a/lib/module/hooks/useGestureEventsHandlersDefault.js b/lib/module/hooks/useGestureEventsHandlersDefault.js
+index 7a86149a40b42329c64ad565aa557450eb7af947..f9fa134fd9c850ff45e9c486907ce320f98e0fbd 100644
+--- a/lib/module/hooks/useGestureEventsHandlersDefault.js
++++ b/lib/module/hooks/useGestureEventsHandlersDefault.js
+@@ -26,6 +26,7 @@ export const useGestureEventsHandlersDefault = () => {
+   //#region variables
+   const {
+     animatedPosition,
++    animatedAnimationState,
+     animatedDetentsState,
+     animatedKeyboardState,
+     animatedScrollableState,
+@@ -46,6 +47,13 @@ export const useGestureEventsHandlersDefault = () => {
+   //#region gesture methods
+   const handleOnStart = useCallback(function handleOnStart(__, _) {
+     'worklet';
++    /**
++     * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++     */
++    const { isForcedClosing } = animatedAnimationState.get();
++    if (isForcedClosing) {
++      return;
++    }
+ 
+     // cancel current animation
+     stopAnimation();
+@@ -73,11 +81,18 @@ export const useGestureEventsHandlersDefault = () => {
+         isScrollablePositionLocked: true
+       };
+     }
+-  }, [stopAnimation, context, enableBlurKeyboardOnGesture, animatedPosition, animatedKeyboardState, animatedScrollableState]);
++  }, [stopAnimation, context, enableBlurKeyboardOnGesture, animatedPosition, animatedKeyboardState, animatedScrollableState, animatedAnimationState]);
+   const handleOnChange = useCallback(function handleOnChange(source, {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close during the gesture no longer follows it.
++     */
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -174,13 +189,17 @@ export const useGestureEventsHandlersDefault = () => {
+       }
+     }
+     animatedPosition.value = clampedPosition;
+-  }, [enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedLayoutState, animatedPosition, context]);
++  }, [enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedLayoutState, animatedPosition, context, animatedAnimationState]);
+   const handleOnEnd = useCallback(function handleOnEnd(source, {
+     translationY,
+     absoluteY,
+     velocityY
+   }) {
+     'worklet';
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -273,7 +292,10 @@ export const useGestureEventsHandlersDefault = () => {
+      * if destination point is the same as the current position,
+      * then no need to perform animation.
+      */
+-    if (destinationPoint === animatedPosition.value) {
++    if (
++      destinationPoint === animatedPosition.value &&
++      destinationPoint !== closedDetentPosition
++    ) {
+       return;
+     }
+ 
+@@ -284,7 +306,7 @@ export const useGestureEventsHandlersDefault = () => {
+       return;
+     }
+     animateToPosition(destinationPoint, ANIMATION_SOURCE.GESTURE, velocityY / 2);
+-  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedLayoutState, animatedDetentsState, animatedKeyboardState, animatedPosition, animateToPosition, context]);
++  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedLayoutState, animatedDetentsState, animatedKeyboardState, animatedPosition, animateToPosition, context, animatedAnimationState]);
+   const handleOnFinalize = useCallback(function handleOnFinalize() {
+     'worklet';
+ 
+diff --git a/lib/module/hooks/useGestureEventsHandlersDefault.web.js b/lib/module/hooks/useGestureEventsHandlersDefault.web.js
+index c9f599d5077a2bf5d827e5567298ff99965460f5..80372973ba55cee8300f5027e196a7a21e22aa1f 100644
+--- a/lib/module/hooks/useGestureEventsHandlersDefault.web.js
++++ b/lib/module/hooks/useGestureEventsHandlersDefault.web.js
+@@ -27,6 +27,7 @@ export const useGestureEventsHandlersDefault = () => {
+   //#region variables
+   const {
+     animatedPosition,
++    animatedAnimationState,
+     animatedDetentsState,
+     animatedKeyboardState,
+     animatedLayoutState,
+@@ -48,6 +49,13 @@ export const useGestureEventsHandlersDefault = () => {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++     */
++    const { isForcedClosing } = animatedAnimationState.get();
++    if (isForcedClosing) {
++      return;
++    }
+ 
+     // cancel current animation
+     stopAnimation();
+@@ -67,11 +75,18 @@ export const useGestureEventsHandlersDefault = () => {
+     if (animatedScrollableState.get().contentOffsetY > 0) {
+       context.value.isScrollablePositionLocked = true;
+     }
+-  }, [stopAnimation, context, animatedPosition, animatedKeyboardState, animatedScrollableState]);
++  }, [stopAnimation, context, animatedPosition, animatedKeyboardState, animatedScrollableState, animatedAnimationState]);
+   const handleOnChange = useCallback(function handleOnChange(source, {
+     translationY
+   }) {
+     'worklet';
++    /**
++     * a sheet that is told to close during the gesture no longer follows it.
++     */
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -170,13 +185,17 @@ export const useGestureEventsHandlersDefault = () => {
+       }
+     }
+     animatedPosition.value = clampedPosition;
+-  }, [context, enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedDetentsState, animatedLayoutState, animatedPosition, animatedScrollableState]);
++  }, [context, enableOverDrag, enablePanDownToClose, overDragResistanceFactor, isInTemporaryPosition, animatedDetentsState, animatedLayoutState, animatedPosition, animatedScrollableState, animatedAnimationState]);
+   const handleOnEnd = useCallback(function handleOnEnd(source, {
+     translationY,
+     absoluteY,
+     velocityY
+   }) {
+     'worklet';
++    const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++    if (isForcedClosing || nextIndex === -1) {
++      return;
++    }
+ 
+     const {
+       highestDetentPosition,
+@@ -264,7 +283,10 @@ export const useGestureEventsHandlersDefault = () => {
+      * if destination point is the same as the current position,
+      * then no need to perform animation.
+      */
+-    if (destinationPoint === animatedPosition.value) {
++    if (
++      destinationPoint === animatedPosition.value &&
++      destinationPoint !== closedDetentPosition
++    ) {
+       return;
+     }
+     const wasGestureHandledByScrollView = source === GESTURE_SOURCE.CONTENT && scrollableContentOffsetY > 0;
+@@ -275,7 +297,7 @@ export const useGestureEventsHandlersDefault = () => {
+       return;
+     }
+     animateToPosition(destinationPoint, ANIMATION_SOURCE.GESTURE, velocityY / 2);
+-  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedKeyboardState, animatedPosition, animatedLayoutState, animateToPosition, context]);
++  }, [enablePanDownToClose, isInTemporaryPosition, animatedScrollableState, animatedDetentsState, animatedKeyboardState, animatedPosition, animatedLayoutState, animateToPosition, context, animatedAnimationState]);
+   const handleOnFinalize = useCallback(function handleOnFinalize() {
+     'worklet';
+ 
+diff --git a/lib/typescript/components/bottomSheetModal/types.d.ts b/lib/typescript/components/bottomSheetModal/types.d.ts
+index 3cd6199b60994dd34df3830dfb258745a2507961..e900e9a14a0e7c3f85fa9915a064ff686e838da2 100644
+--- a/lib/typescript/components/bottomSheetModal/types.d.ts
++++ b/lib/typescript/components/bottomSheetModal/types.d.ts
+@@ -65,4 +65,5 @@ export interface BottomSheetModalProps<T = any>
+ export interface BottomSheetModalState<T = any> {
+   mount: boolean;
+   data: T | undefined;
++  presentation: number;
+ }
+diff --git a/src/components/bottomSheet/BottomSheet.tsx b/src/components/bottomSheet/BottomSheet.tsx
+index fc520337115ce7a2c7aacb0f81f16b9046ce2c89..6334eed635583066c19efac81176991063433cb6 100644
+--- a/src/components/bottomSheet/BottomSheet.tsx
++++ b/src/components/bottomSheet/BottomSheet.tsx
+@@ -583,6 +583,33 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+         didAnimateOnMount,
+       ]
+     );
++    /**
++     * End a close with the sheet at its closed position, and report it. A modal is unmounted only when
++     * its close is reported, so a close may never end anywhere but here or in the animation's callback.
++     */
++    const finishClosing = useCallback(
++      function finishClosing(closedPosition: number) {
++        'worklet';
++        stopAnimation();
++        animatedPosition.value = closedPosition;
++        if (animatedCurrentIndex.get() !== -1) {
++          runOnJS(handleOnChange)(-1, closedPosition);
++        }
++        runOnJS(handleOnClose)();
++        animatedCurrentIndex.set(-1);
++        animatedContainerHeightDidChange.set(false);
++        didAnimateOnMount.set(true);
++      },
++      [
++        stopAnimation,
++        handleOnChange,
++        handleOnClose,
++        animatedPosition,
++        animatedCurrentIndex,
++        animatedContainerHeightDidChange,
++        didAnimateOnMount,
++      ]
++    );
+     const animateToPosition: AnimateToPositionType = useCallback(
+       function animateToPosition(
+         position: number,
+@@ -607,7 +634,29 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+           return;
+         }
+ 
++        /**
++         * a forced close is only ever replaced by a close.
++         */
++        const { isForcedClosing } = animatedAnimationState.get();
++        const { closedDetentPosition: closedPosition } = animatedDetentsState.get();
++        if (isForcedClosing && position !== closedPosition) {
++          return;
++        }
++
+         if (position === animatedPosition.get()) {
++          /**
++           * a sheet that is asked to close while it already is at its closed position (laid out, and its
++           * opening not started yet, or dragged there) has nothing to animate: report the close.
++           */
++          if (
++            position === closedPosition &&
++            (source === ANIMATION_SOURCE.USER || source === ANIMATION_SOURCE.GESTURE) &&
++            (isForcedClosing ||
++              !didAnimateOnMount.get() ||
++              animatedCurrentIndex.get() !== -1)
++          ) {
++            finishClosing(position);
++          }
+           return;
+         }
+ 
+@@ -677,6 +726,7 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+             source,
+             nextIndex: index,
+             nextPosition: position,
++            isForcedClosing,
+           };
+         });
+ 
+@@ -708,6 +758,9 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+         animatedKeyboardState,
+         animatedPosition,
+         animatedSheetState,
++        finishClosing,
++        animatedCurrentIndex,
++        didAnimateOnMount,
+       ]
+     );
+     /**
+@@ -931,6 +984,7 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+         const {
+           status: animationStatus,
+           nextIndex,
++          nextPosition,
+           isForcedClosing,
+         } = animatedAnimationState.get();
+ 
+@@ -1006,7 +1060,9 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+            * closing, then we force closing the bottom sheet with no animation.
+            */
+           if (nextPositionIndex === -1 && !isInTemporaryPosition.value) {
+-            setToPosition(closedDetentPosition);
++            if (closedDetentPosition !== nextPosition) {
++              finishClosing(closedDetentPosition);
++            }
+             return;
+           }
+ 
+@@ -1082,6 +1138,7 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+         didAnimateOnMount,
+         isInTemporaryPosition,
+         isLayoutCalculated,
++        finishClosing,
+       ]
+     );
+     //#endregion
+@@ -1262,43 +1319,40 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+         animatedAnimationState,
+       ]
+     );
+-    const handleForceClose = useCallback(
+-      function handleForceClose(
++    const startForceClosing = useCallback(
++      function startForceClosing(
+         animationConfigs?: WithSpringConfig | WithTimingConfig
+       ) {
+-        if (__DEV__) {
+-          print({
+-            component: 'BottomSheet',
+-            method: 'handleForceClose',
+-          });
+-        }
+-
+-        const closedDetentPosition =
+-          animatedDetentsState.get().closedDetentPosition;
++        'worklet';
++        const { closedDetentPosition } = animatedDetentsState.get();
+         if (closedDetentPosition === undefined) {
+           return;
+         }
+ 
+-        const targetPosition = closedDetentPosition;
++        const { status, nextPosition } = animatedAnimationState.get();
++        const isRunning = status === ANIMATION_STATUS.RUNNING;
+ 
+         /**
+-         * exit method if :
+-         * - already animating to next position.
+-         * - sheet is forced closing.
++         * the sheet is closed, and that was reported. One that never opened looks the same, but for
++         * `didAnimateOnMount`: its close is still to be reported.
+          */
+-        const { nextPosition, isForcedClosing } = animatedAnimationState.get();
+-        if (targetPosition === nextPosition || isForcedClosing) {
++        if (
++          !isRunning &&
++          didAnimateOnMount.get() &&
++          animatedCurrentIndex.get() === -1 &&
++          animatedPosition.get() === closedDetentPosition
++        ) {
++          stopAnimation();
+           return;
+         }
+ 
+         /**
+-         * reset temporary position variable.
++         * `stopAnimation` drops the forced closing mark, so it is set after it.
+          */
++        if (!isRunning || nextPosition !== closedDetentPosition) {
++          stopAnimation();
++        }
+         isInTemporaryPosition.value = false;
+-
+-        /**
+-         * set force closing variable.
+-         */
+         animatedAnimationState.set(state => {
+           'worklet';
+           return {
+@@ -1306,9 +1360,8 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+             isForcedClosing: true,
+           };
+         });
+-
+-        runOnUI(animateToPosition)(
+-          targetPosition,
++        animateToPosition(
++          closedDetentPosition,
+           ANIMATION_SOURCE.USER,
+           0,
+           animationConfigs
+@@ -1316,7 +1369,63 @@ const BottomSheetComponent = forwardRef<BottomSheet, BottomSheetProps>(
+       },
+       [
+         animateToPosition,
++        stopAnimation,
+         isInTemporaryPosition,
++        didAnimateOnMount,
++        animatedPosition,
++        animatedCurrentIndex,
++        animatedDetentsState,
++        animatedAnimationState,
++      ]
++    );
++    const handleForceClose = useCallback(
++      function handleForceClose(
++        animationConfigs?: WithSpringConfig | WithTimingConfig
++      ) {
++        if (__DEV__) {
++          print({
++            component: 'BottomSheet',
++            method: 'handleForceClose',
++          });
++        }
++
++        /**
++         * before the first layout there is no closed position to animate to, and nothing to see: the
++         * sheet is closed as it is, and must not open once it is laid out.
++         */
++        if (
++          !isLayoutCalculated.get() ||
++          animatedDetentsState.get().closedDetentPosition === undefined
++        ) {
++          animatedCurrentIndex.set(-1);
++          didAnimateOnMount.set(true);
++          handleOnClose();
++          return;
++        }
++
++        if (animatedAnimationState.get().isForcedClosing) {
++          return;
++        }
++
++        /**
++         * set force closing variable.
++         */
++        animatedAnimationState.set(state => {
++          'worklet';
++          return {
++            ...state,
++            isForcedClosing: true,
++          };
++        });
++
++        runOnUI(startForceClosing)(animationConfigs);
++      },
++      [
++        startForceClosing,
++        handleOnClose,
++        isLayoutCalculated,
++        didAnimateOnMount,
++        animatedCurrentIndex,
+         animatedDetentsState,
+         animatedAnimationState,
+       ]
+diff --git a/src/components/bottomSheetModal/BottomSheetModal.tsx b/src/components/bottomSheetModal/BottomSheetModal.tsx
+index 2954b3f4282e28c1973ab88f479eb2d7889913c5..9b905c747d1bb3dba2eceb5e24fdbdbafdde15f1 100644
+--- a/src/components/bottomSheetModal/BottomSheetModal.tsx
++++ b/src/components/bottomSheetModal/BottomSheetModal.tsx
+@@ -5,6 +5,7 @@ import React, {
+   memo,
+   type RefObject,
+   useCallback,
++  useEffect,
+   useImperativeHandle,
+   useMemo,
+   useRef,
+@@ -30,6 +31,7 @@ import type {
+ const INITIAL_STATE: BottomSheetModalState = {
+   mount: false,
+   data: undefined,
++  presentation: 0,
+ };
+ 
+ type BottomSheetModal<T = never> = BottomSheetModalMethods<T>;
+@@ -62,10 +64,8 @@ function BottomSheetModalComponent<T = never>(
+   } = props;
+ 
+   //#region state
+-  const [{ mount, data }, setState] =
++  const [{ mount, data, presentation }, setState] =
+     useState<BottomSheetModalState<T>>(INITIAL_STATE);
+-  const mountRef = useRef(mount);
+-  mountRef.current = mount;
+   //#endregion
+ 
+   //#region hooks
+@@ -83,6 +83,16 @@ function BottomSheetModalComponent<T = never>(
+   const bottomSheetRef = useRef<BottomSheet>(null);
+   const statusRef = useRef<MODAL_STATUS>(MODAL_STATUS.INITIAL);
+   const currentIndexRef = useRef(!animateOnMount ? index : -1);
++  /**
++   * The presentation that is on: from the frame that mounts the sheet until it is unmounted, `null`
++   * outside of that. React state cannot answer that, a dismissal can come before its commit.
++   * Each presentation has its own number, its own sheet and its own callbacks, so what a sheet that
++   * is gone still reports is not taken for the next one.
++   */
++  const presentationRef = useRef<number | null>(null);
++  const lastPresentationRef = useRef(0);
++  const presentFrameRef = useRef<number | null>(null);
++  const isMountedRef = useRef(true);
+   const nextIndexRef = useRef<number | null>(null);
+   const restoreIndexRef = useRef(-1);
+   //#endregion
+@@ -102,6 +112,9 @@ function BottomSheetModalComponent<T = never>(
+     currentIndexRef.current = -1;
+     restoreIndexRef.current = -1;
+     statusRef.current = MODAL_STATUS.INITIAL;
++    presentationRef.current = null;
++    // the ref must not answer for a sheet that is gone while the next one is not rendered yet
++    bottomSheetRef.current = null;
+   }, []);
+   const unmount = useCallback(
+     function unmount() {
+@@ -111,8 +124,6 @@ function BottomSheetModalComponent<T = never>(
+           method: unmount.name,
+         });
+       }
+-      const hadReactMount = mountRef.current;
+-
+       // reset variables
+       resetVariables();
+ 
+@@ -120,10 +131,8 @@ function BottomSheetModalComponent<T = never>(
+       unmountSheet(key);
+       unmountPortal(key);
+ 
+-      // unmount the node, if sheet is still mounted in React state
+-      if (hadReactMount) {
+-        setState(INITIAL_STATE);
+-      }
++      // unmount the node
++      setState(INITIAL_STATE);
+ 
+       // fire `onDismiss` callback
+       if (_providedOnDismiss) {
+@@ -132,6 +141,8 @@ function BottomSheetModalComponent<T = never>(
+     },
+     [key, resetVariables, unmountSheet, unmountPortal, _providedOnDismiss]
+   );
++  const handleOnUnmountRef = useRef(unmount);
++  handleOnUnmountRef.current = unmount;
+   //#endregion
+ 
+   //#region bottom sheet methods
+@@ -240,8 +251,20 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
+-      requestAnimationFrame(() => {
+-        if (mount && bottomSheetRef.current) {
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++      }
++      presentFrameRef.current = requestAnimationFrame(() => {
++        presentFrameRef.current = null;
++        if (!isMountedRef.current) {
++          handleOnUnmountRef.current();
++          return;
++        }
++
++        if (presentationRef.current === null) {
++          lastPresentationRef.current += 1;
++          presentationRef.current = lastPresentationRef.current;
++        } else if (bottomSheetRef.current) {
+           statusRef.current = MODAL_STATUS.ANIMATING;
+           bottomSheetRef.current.snapToIndex(index);
+         }
+@@ -249,6 +272,7 @@ function BottomSheetModalComponent<T = never>(
+         setState({
+           mount: true,
+           data: _data,
++          presentation: presentationRef.current,
+         });
+ 
+         mountSheet(
+@@ -258,7 +282,7 @@ function BottomSheetModalComponent<T = never>(
+         );
+       });
+     },
+-    [index, key, stackBehavior, mount, mountSheet]
++    [index, key, stackBehavior, mountSheet]
+   );
+   const handleDismiss = useCallback<BottomSheetModalMethods['dismiss']>(
+     function handleDismiss(animationConfigs) {
+@@ -272,11 +296,26 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
++      const wasGoingToPresent = presentFrameRef.current !== null;
++      if (presentFrameRef.current !== null) {
++        cancelAnimationFrame(presentFrameRef.current);
++        presentFrameRef.current = null;
++      }
++
++      /**
++       * nothing is presented, nor was going to be.
++       */
++      if (presentationRef.current === null && !wasGoingToPresent) {
++        return;
++      }
++
+       /**
+-       * if the modal position is already in a closed position,
+-       * then we unmount the node and early exit.
++       * if there is no sheet yet, or the modal position is already in
++       * a closed position, then we unmount the node and early exit.
+        */
+       if (
++        presentationRef.current === null ||
++        !bottomSheetRef.current ||
+         [MODAL_STATUS.CLOSED, MODAL_STATUS.MINIMIZED].includes(
+           statusRef.current
+         ) ||
+@@ -290,7 +329,7 @@ function BottomSheetModalComponent<T = never>(
+ 
+       statusRef.current = MODAL_STATUS.DISMISSING;
+       willUnmountSheet(key);
+-      bottomSheetRef.current?.forceClose(animationConfigs);
++      bottomSheetRef.current.forceClose(animationConfigs);
+     },
+     [willUnmountSheet, unmount, key]
+   );
+@@ -373,7 +412,7 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
+-      if (statusRef.current === MODAL_STATUS.INITIAL) {
++      if (presentationRef.current !== presentation) {
+         return;
+       }
+ 
+@@ -392,9 +431,9 @@ function BottomSheetModalComponent<T = never>(
+ 
+       statusRef.current = MODAL_STATUS.DISMISSING;
+       willUnmountSheet(key);
+-      bottomSheetRef.current?.close();
++      bottomSheetRef.current?.forceClose();
+     },
+-    [key, unmount, willUnmountSheet]
++    [key, presentation, unmount, willUnmountSheet]
+   );
+   const handlePortalRender = useCallback(function handlePortalRender(
+     render: () => void
+@@ -408,11 +447,14 @@ function BottomSheetModalComponent<T = never>(
+         },
+       });
+     }
+-    if ([MODAL_STATUS.DISMISSING].includes(statusRef.current)) {
++    if (
++      presentationRef.current !== presentation ||
++      statusRef.current === MODAL_STATUS.DISMISSING
++    ) {
+       return;
+     }
+     render();
+-  }, []);
++  }, [presentation]);
+   const handleBottomSheetOnChange = useCallback(
+     function handleBottomSheetOnChange(
+       _index: number,
+@@ -429,17 +471,27 @@ function BottomSheetModalComponent<T = never>(
+           },
+         });
+       }
++      if (presentationRef.current !== presentation) {
++        return;
++      }
++
+       currentIndexRef.current = _index;
+       nextIndexRef.current = null;
+ 
+-      statusRef.current =
+-        _index === -1 ? MODAL_STATUS.MINIMIZED : MODAL_STATUS.PRESENTED;
++      /**
++       * a dismissal is on until the sheet is unmounted, also when the end of
++       * the opening animation is reported after it was asked for.
++       */
++      if (statusRef.current !== MODAL_STATUS.DISMISSING) {
++        statusRef.current =
++          _index === -1 ? MODAL_STATUS.MINIMIZED : MODAL_STATUS.PRESENTED;
++      }
+ 
+       if (_providedOnChange) {
+         _providedOnChange(_index, _position, _type);
+       }
+     },
+-    [_providedOnChange]
++    [presentation, _providedOnChange]
+   );
+   const handleBottomSheetOnAnimate = useCallback(
+     (
+@@ -459,18 +511,20 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
++      if (presentationRef.current !== presentation) {
++        return;
++      }
++
+       nextIndexRef.current = toIndex;
+ 
+       /**
+        * we do not want to override the pre-set status for minimizing or dismissing,
+        * as they need to be set manually.
+        */
+-      const currentStatusIsDismissingOrMinimizing = [
+-        MODAL_STATUS.DISMISSING,
+-        MODAL_STATUS.MINIMIZING,
+-      ].includes(statusRef.current);
+-
+-      if (!(currentStatusIsDismissingOrMinimizing && toIndex === -1)) {
++      if (
++        statusRef.current !== MODAL_STATUS.DISMISSING &&
++        !(statusRef.current === MODAL_STATUS.MINIMIZING && toIndex === -1)
++      ) {
+         statusRef.current = MODAL_STATUS.ANIMATING;
+       }
+ 
+@@ -478,7 +532,7 @@ function BottomSheetModalComponent<T = never>(
+         _providedOnAnimate(fromIndex, toIndex, fromPosition, toPosition);
+       }
+     },
+-    [_providedOnAnimate]
++    [presentation, _providedOnAnimate]
+   );
+   const handleBottomSheetOnClose = useCallback(
+     function handleBottomSheetOnClose() {
+@@ -493,6 +547,10 @@ function BottomSheetModalComponent<T = never>(
+         });
+       }
+ 
++      if (presentationRef.current !== presentation) {
++        return;
++      }
++
+       if (statusRef.current === MODAL_STATUS.DISMISSING) {
+         statusRef.current = MODAL_STATUS.DISMISSED;
+       } else if (statusRef.current === MODAL_STATUS.MINIMIZING) {
+@@ -509,10 +567,25 @@ function BottomSheetModalComponent<T = never>(
+ 
+       unmount();
+     },
+-    [enableDismissOnClose, unmount]
++    [presentation, enableDismissOnClose, unmount]
+   );
+   //#endregion
+ 
++  //#region effects
++  useEffect(() => {
++    isMountedRef.current = true;
++    return () => {
++      isMountedRef.current = false;
++      /**
++       * a sheet that is not rendered yet has no portal that would unmount it.
++       */
++      if (presentationRef.current !== null && !bottomSheetRef.current) {
++        handleOnUnmountRef.current();
++      }
++    };
++  }, []);
++  //#endregion
++
+   //#region expose methods
+   useImperativeHandle(ref, () => ({
+     // sheet
+@@ -546,7 +619,7 @@ function BottomSheetModalComponent<T = never>(
+         <BottomSheet
+           {...bottomSheetProps}
+           ref={bottomSheetRef}
+-          key={key}
++          key={presentation}
+           index={index}
+           snapPoints={snapPoints}
+           enablePanDownToClose={enablePanDownToClose}
+diff --git a/src/components/bottomSheetModal/types.d.ts b/src/components/bottomSheetModal/types.d.ts
+index 3cd6199b60994dd34df3830dfb258745a2507961..e900e9a14a0e7c3f85fa9915a064ff686e838da2 100644
+--- a/src/components/bottomSheetModal/types.d.ts
++++ b/src/components/bottomSheetModal/types.d.ts
+@@ -65,4 +65,5 @@ export interface BottomSheetModalProps<T = any>
+ export interface BottomSheetModalState<T = any> {
+   mount: boolean;
+   data: T | undefined;
++  presentation: number;
+ }
+diff --git a/src/hooks/useGestureEventsHandlersDefault.tsx b/src/hooks/useGestureEventsHandlersDefault.tsx
+index acf389032a56317107183ea0951acdb4802914b5..348e39b9d0b4e2ba4bf551ec4ac179ecb9770b35 100644
+--- a/src/hooks/useGestureEventsHandlersDefault.tsx
++++ b/src/hooks/useGestureEventsHandlersDefault.tsx
+@@ -42,6 +42,7 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+     //#region variables
+     const {
+       animatedPosition,
++      animatedAnimationState,
+       animatedDetentsState,
+       animatedKeyboardState,
+       animatedScrollableState,
+@@ -64,6 +65,14 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+     const handleOnStart: GestureEventHandlerCallbackType = useCallback(
+       function handleOnStart(__, _) {
+         'worklet';
++        /**
++         * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++         */
++        const { isForcedClosing } = animatedAnimationState.get();
++        if (isForcedClosing) {
++          return;
++        }
++
+         // cancel current animation
+         stopAnimation();
+ 
+@@ -102,11 +111,20 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+         animatedPosition,
+         animatedKeyboardState,
+         animatedScrollableState,
++        animatedAnimationState,
+       ]
+     );
+     const handleOnChange: GestureEventHandlerCallbackType = useCallback(
+       function handleOnChange(source, { translationY }) {
+         'worklet';
++        /**
++         * a sheet that is told to close during the gesture no longer follows it.
++         */
++        const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++        if (isForcedClosing || nextIndex === -1) {
++          return;
++        }
++
+         const { highestDetentPosition, detents } = animatedDetentsState.get();
+         if (
+           highestDetentPosition === undefined ||
+@@ -267,11 +285,17 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+         animatedLayoutState,
+         animatedPosition,
+         context,
++        animatedAnimationState,
+       ]
+     );
+     const handleOnEnd: GestureEventHandlerCallbackType = useCallback(
+       function handleOnEnd(source, { translationY, absoluteY, velocityY }) {
+         'worklet';
++        const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++        if (isForcedClosing || nextIndex === -1) {
++          return;
++        }
++
+         const { highestDetentPosition, detents, closedDetentPosition } =
+           animatedDetentsState.get();
+         if (
+@@ -398,7 +422,10 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+          * if destination point is the same as the current position,
+          * then no need to perform animation.
+          */
+-        if (destinationPoint === animatedPosition.value) {
++        if (
++          destinationPoint === animatedPosition.value &&
++          destinationPoint !== closedDetentPosition
++        ) {
+           return;
+         }
+ 
+@@ -425,6 +452,7 @@ export const useGestureEventsHandlersDefault: GestureEventsHandlersHookType =
+         animatedPosition,
+         animateToPosition,
+         context,
++        animatedAnimationState,
+       ]
+     );
+     const handleOnFinalize: GestureEventHandlerCallbackType = useCallback(
+diff --git a/src/hooks/useGestureEventsHandlersDefault.web.tsx b/src/hooks/useGestureEventsHandlersDefault.web.tsx
+index de6526e10b883577c8e984cbcdd2c7f9e6b5bba0..6b9efe84168877e5c2082d4d2280d0df579d86bd 100644
+--- a/src/hooks/useGestureEventsHandlersDefault.web.tsx
++++ b/src/hooks/useGestureEventsHandlersDefault.web.tsx
+@@ -40,6 +40,7 @@ export const useGestureEventsHandlersDefault = () => {
+   //#region variables
+   const {
+     animatedPosition,
++    animatedAnimationState,
+     animatedDetentsState,
+     animatedKeyboardState,
+     animatedLayoutState,
+@@ -61,6 +62,14 @@ export const useGestureEventsHandlersDefault = () => {
+   const handleOnStart: GestureEventHandlerCallbackType = useCallback(
+     function handleOnStart(__, { translationY }) {
+       'worklet';
++      /**
++       * a sheet that is told to close cannot be caught: stopping its animation would leave it open.
++       */
++      const { isForcedClosing } = animatedAnimationState.get();
++      if (isForcedClosing) {
++        return;
++      }
++
+       // cancel current animation
+       stopAnimation();
+ 
+@@ -86,11 +95,20 @@ export const useGestureEventsHandlersDefault = () => {
+       animatedPosition,
+       animatedKeyboardState,
+       animatedScrollableState,
++      animatedAnimationState,
+     ]
+   );
+   const handleOnChange: GestureEventHandlerCallbackType = useCallback(
+     function handleOnChange(source, { translationY }) {
+       'worklet';
++      /**
++       * a sheet that is told to close during the gesture no longer follows it.
++       */
++      const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++      if (isForcedClosing || nextIndex === -1) {
++        return;
++      }
++
+       const { highestDetentPosition, detents } = animatedDetentsState.get();
+       if (highestDetentPosition === undefined || detents === undefined) {
+         return;
+@@ -250,11 +268,17 @@ export const useGestureEventsHandlersDefault = () => {
+       animatedLayoutState,
+       animatedPosition,
+       animatedScrollableState,
++      animatedAnimationState,
+     ]
+   );
+   const handleOnEnd: GestureEventHandlerCallbackType = useCallback(
+     function handleOnEnd(source, { translationY, absoluteY, velocityY }) {
+       'worklet';
++      const { isForcedClosing, nextIndex } = animatedAnimationState.get();
++      if (isForcedClosing || nextIndex === -1) {
++        return;
++      }
++
+       const { highestDetentPosition, detents, closedDetentPosition } =
+         animatedDetentsState.get();
+       if (
+@@ -370,7 +394,10 @@ export const useGestureEventsHandlersDefault = () => {
+        * if destination point is the same as the current position,
+        * then no need to perform animation.
+        */
+-      if (destinationPoint === animatedPosition.value) {
++      if (
++        destinationPoint === animatedPosition.value &&
++        destinationPoint !== closedDetentPosition
++      ) {
+         return;
+       }
+ 
+@@ -399,6 +426,7 @@ export const useGestureEventsHandlersDefault = () => {
+       animatedLayoutState,
+       animateToPosition,
+       context,
++      animatedAnimationState,
+     ]
+   );
+   const handleOnFinalize: GestureEventHandlerCallbackType = useCallback(

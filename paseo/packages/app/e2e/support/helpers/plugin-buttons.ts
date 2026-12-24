@@ -167,6 +167,12 @@ async function command(page: Page, title: string) {
   await expect(panel).not.toBeVisible();
 }
 
+/** The id of the observation that open details hold: empty until the daemon has answered. */
+async function readObservationId(observation: Locator): Promise<string> {
+  await expect(observation).not.toHaveText("");
+  return (await observation.textContent())!;
+}
+
 async function expectSurfaceVisible(
   page: Page,
   subject: Locator = page.getByRole("toolbar", { name: "Workspace actions", exact: true }),
@@ -201,6 +207,10 @@ async function holdButton(page: Page, button: Locator) {
   await page.mouse.down();
 }
 
+function readBackgroundColor(element: Locator): Promise<string> {
+  return element.evaluate((node) => getComputedStyle(node).backgroundColor);
+}
+
 async function openCompactOverflowWithHeaderChrome(page: Page) {
   const hamburger = page.getByRole("button", { name: "Open menu", exact: true });
   const action = page.getByRole("button", { name: "Deploy application", exact: true });
@@ -209,10 +219,10 @@ async function openCompactOverflowWithHeaderChrome(page: Page) {
     .getByRole("button", { name: "More actions", exact: true });
   await expect(action).toHaveCSS("border-top-width", "0px");
   await expect(overflow).toHaveCSS("border-top-width", "0px");
+  const plain = await readBackgroundColor(hamburger);
   await hamburger.hover();
-  const highlight = await hamburger.evaluate(
-    (element) => getComputedStyle(element).backgroundColor,
-  );
+  await expect(hamburger).not.toHaveCSS("background-color", plain);
+  const highlight = await readBackgroundColor(hamburger);
   await action.hover();
   await expect(action).toHaveCSS("background-color", highlight);
   await holdButton(page, overflow);
@@ -272,13 +282,12 @@ export async function withButtonShowcase(
           await press(page, "Header status");
           await expectDetails(page);
           const observation = page.getByLabel("Content observation", { exact: true });
-          await expect(observation).not.toHaveText("");
-          const first = (await observation.textContent())!;
+          const first = await readObservationId(observation);
           await press(page, "Close deployment details");
           await expect.poll(() => released.has(first)).toBe(true);
           await press(page, "Composer status");
           await expectDetails(page);
-          const second = (await observation.textContent())!;
+          const second = await readObservationId(observation);
           expect(second).not.toBe(first);
           await workspace.client.renameProject(workspace.projectId, "Observer control");
           await expect(page.getByText("Observed updates: 1", { exact: true })).toBeVisible();
@@ -290,7 +299,7 @@ export async function withButtonShowcase(
           await page.keyboard.press("Escape");
           await press(page, "Header status");
           await expectDetails(page);
-          const recovered = (await observation.textContent())!;
+          const recovered = await readObservationId(observation);
           expect([first, second]).not.toContain(recovered);
           await showcase.setTitle("Healthy app after button failure");
           await expect(page.getByTestId("workspace-header-title")).toHaveText(
@@ -492,8 +501,7 @@ export async function withButtonShowcase(
             page.getByRole("button", { name: "Close deployment details", exact: true }),
           );
           const observation = page.getByLabel("Content observation", { exact: true });
-          await expect(observation).not.toHaveText("");
-          const owner = (await observation.textContent())!;
+          const owner = await readObservationId(observation);
           await showcase.disable();
           await expect.poll(() => released.has(owner)).toBe(true);
           await expect(

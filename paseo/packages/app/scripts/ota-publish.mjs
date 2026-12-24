@@ -31,6 +31,15 @@
  * and src/ota/ota-sync.ts then clears the URL override. With the override gone, expo-updates only
  * launches updates of the placeholder URL's scope, so the next cold start runs the embedded bundle.
  *
+ * An unmerged preview (ota-preview.sh --unmerged) is a normal update with its name in
+ * metadata.preview (--preview <name>); the app shows it (src/ota/preview-start.ts).
+ *
+ * Update ids: the same bundle on the same runtime keeps its id, so publishing it twice is no second
+ * download. The exception is a bundle that comes BACK after another update was served (a preview
+ * taken back, a revert): phones may still have it under its old id, and expo-updates never changes
+ * the date of an update it already has (AppLoader: "existingUpdate.status == .StatusReady"), so it
+ * would go on starting the newer one. Whatever replaces a different update gets an id of its own.
+ *
  * Manifest format: https://docs.expo.dev/technical-specs/expo-updates-1/ (protocol 1).
  */
 import { execFileSync } from "node:child_process";
@@ -88,7 +97,7 @@ export function updateIdFor(bundleHash, runtimeVersion) {
  * The manifest for an `expo export` folder, and the files to copy (asset file name -> source).
  * Pure apart from reading `dist`.
  * @param {{ dist: string, platform: string, runtimeVersion: string, assetBaseUrl: string,
- *   expoClient: any, createdAt?: string }} input
+ *   expoClient: any, createdAt?: string, preview?: string }} input
  */
 export function buildManifest({
   dist,
@@ -97,6 +106,7 @@ export function buildManifest({
   assetBaseUrl,
   expoClient,
   createdAt,
+  preview,
 }) {
   if (!SAFE_SEGMENT.test(runtimeVersion)) throw new Error(`Bad runtime version: ${runtimeVersion}`);
   const metadata = JSON.parse(readFileSync(path.join(dist, "metadata.json"), "utf8"));
@@ -130,11 +140,57 @@ export function buildManifest({
     runtimeVersion,
     launchAsset,
     assets,
-    metadata: {},
+    metadata: preview ? { preview } : {},
     // Constants.expoConfig in the updated app comes from here, not the binary.
     extra: { expoClient },
   };
   return { manifest, copies };
+}
+
+/** The manifest a daemon folder serves now, or null when it serves none. */
+export function servedManifest(target) {
+  const file = path.join(target, "manifest.json");
+  return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : null;
+}
+
+/** `manifest` with an id no phone has yet when it replaces a different update (top of this file). */
+export function idForReplacing(manifest, served) {
+  const same =
+    !served ||
+    (served.launchAsset.hash === manifest.launchAsset.hash &&
+      served.metadata?.preview === manifest.metadata.preview);
+  if (same) return { ...manifest, id: served?.id ?? manifest.id };
+  const salted = `${manifest.launchAsset.hash}\n${manifest.createdAt}`;
+  return { ...manifest, id: updateIdFor(salted, manifest.runtimeVersion) };
+}
+
+/**
+ * Serve an update that was published before again: the same files under a new id and date, so
+ * phones on a newer update take it. Refuses when a file is missing or not what the manifest says.
+ * @param {{ from: string, out: string, platform: string, runtimeVersion: string,
+ *   privateKeyPem: string, createdAt?: string }} input
+ */
+export function republishUpdate({ from, out, platform, runtimeVersion, privateKeyPem, createdAt }) {
+  const old = servedManifest(from);
+  if (!old || old.runtimeVersion !== runtimeVersion) {
+    throw new Error(`no ${runtimeVersion} update in ${from}`);
+  }
+  const copies = new Map();
+  for (const asset of [old.launchAsset, ...old.assets]) {
+    const fileName = path.posix.basename(new URL(asset.url).pathname);
+    const source = path.join(from, "assets", fileName);
+    if (!existsSync(source) || sha256Base64Url(readFileSync(source)) !== asset.hash) {
+      throw new Error(`${source} is missing or damaged`);
+    }
+    copies.set(fileName, source);
+  }
+  const now = createdAt ?? new Date().toISOString();
+  const manifest = {
+    ...old,
+    createdAt: now,
+    id: updateIdFor(`${old.launchAsset.hash}\n${now}`, runtimeVersion),
+  };
+  return publishUpdate({ out, platform, runtimeVersion, manifest, copies, privateKeyPem });
 }
 
 /** Older than any build or update: every phone's selection policy says "not newer". */
@@ -236,6 +292,7 @@ function main() {
       out: { type: "string" },
       "app-dir": { type: "string" },
       "source-commit": { type: "string" },
+      preview: { type: "string" },
       builds: { type: "string", default: BUILDS_FILE },
       "skip-native-check": { type: "boolean", default: false },
       "rollback-to-embedded": { type: "boolean", default: false },
@@ -297,13 +354,16 @@ function main() {
       `expo config says runtimeVersion ${JSON.stringify(expoClient.runtimeVersion)}, not ${runtimeVersion}: export from the build's own settings`,
     );
   }
-  const { manifest, copies } = buildManifest({
+  const { manifest: built, copies } = buildManifest({
     dist: values.dist,
     platform: values.platform,
     runtimeVersion,
     assetBaseUrl: values["asset-base-url"],
     expoClient,
+    preview: values.preview,
   });
+  const served = servedManifest(path.join(values.out, values.platform, runtimeVersion));
+  const manifest = idForReplacing(built, served);
   publishUpdate({
     out: values.out,
     platform: values.platform,

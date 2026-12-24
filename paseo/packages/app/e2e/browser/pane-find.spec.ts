@@ -456,6 +456,9 @@ test.describe("macOS", () => {
     await source(page).press("Control+f");
     await expect(query(page)).toHaveCount(0);
 
+    // On a real Mac that Control+f moved the caret one character on, into the
+    // first match, and Find starts at the caret. Start from the top on every host.
+    await source(page).press("ControlOrMeta+Home");
     await source(page).press("Meta+f");
     await expect(query(page)).toBeFocused();
     await query(page).fill("needle");

@@ -2943,6 +2943,36 @@ describe("processTimelineResponse", () => {
     expect(result.older).toBe("none");
   });
 
+  it("leaves the start of history as known while a page fills only part of a gap", () => {
+    const result = processTimelineResponse({
+      ...baseTimelineInput,
+      currentTail: [],
+      currentCursor: {
+        epoch: "epoch-1",
+        startSeq: 200,
+        endSeq: 240,
+        retainedRanges: [{ startSeq: 1, endSeq: 40, hasOlder: false }],
+      },
+      payload: {
+        ...baseTimelineInput.payload,
+        direction: "before",
+        epoch: "epoch-1",
+        startCursor: { seq: 160 },
+        endCursor: { seq: 199 },
+        hasOlder: true,
+        entries: [makeTimelineEntry(170, "bridge", "user_message")],
+      },
+    });
+
+    expect(result.cursor).toEqual({
+      epoch: "epoch-1",
+      startSeq: 160,
+      endSeq: 240,
+      retainedRanges: [{ startSeq: 1, endSeq: 40, hasOlder: false }],
+    });
+    expect(result.older).toBe("unchanged");
+  });
+
   it.each(["tail", "head"] as const)(
     "reconciles a pending submission from the %s included in a prompt-jump window",
     (lane) => {

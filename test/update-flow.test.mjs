@@ -56,11 +56,11 @@ function installed(d, { sha256 = "old" } = {}) {
 }
 
 /** update() in a child (it prints to stdout), with stand-ins for the restart. `ready`: answers of waitForReady in turn. */
-function runUpdate(L, opts, { ready = [true], env = {}, daemonUp = true, idle = { code: 0 }, realWait = false, free = null, appBytes = null } = {}) {
+function runUpdate(L, opts, { ready = [true], env = {}, daemonUp = true, idle = { code: 0 }, realWait = false, free = null, appBytes = null, startFails = 0 } = {}) {
   const code = `import { update } from ${JSON.stringify(join(HERE, "lib", "update.mjs"))};
-    const answers = ${JSON.stringify(ready)}; const calls = []; let waits = 0;
+    const answers = ${JSON.stringify(ready)}; const calls = []; let waits = 0; let startFails = ${startFails};
     const r = await update(${JSON.stringify(L)}, ${JSON.stringify(opts)}, {
-      startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); return []; },
+      startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); if (startFails-- > 0) throw new Error("this computer refused to start paseo (EPERM)"); return []; },
       waitForReady: async () => ({ ready: answers.length > 1 ? answers.shift() : answers[0] }),
       daemonUp: async () => ${JSON.stringify(daemonUp)},
       ${realWait ? "" : `waitIdle: async () => (waits++, ${JSON.stringify(idle)}),`}
@@ -135,6 +135,19 @@ describe("update: the new version's post-update step", () => {
     assert.match(out, /Rolled back; the previous version is running\./);
     assert.equal(builtOf(L), "old");
     assert.equal(JSON.parse(readFileSync(L.state, "utf8")).tarballSha256, "old");
+  });
+
+  it("the computer refuses to start the new daemon: the previous version is put back, with the reason", () => {
+    for (const startFails of [1, 2]) {
+      const d = mkdtempSync(join(TMP, "u-"));
+      const L = installed(d);
+      const { r, out } = runUpdate(L, { tarball: release(d, { version: "0.1.9", built: "new" }) }, { startFails });
+      assert.equal(r.rolledBack, true, out);
+      assert.deepEqual(r.calls, ["start none restart", "start none restart"]);
+      assert.match(out, /did not start \(this computer refused to start paseo \(EPERM\)\); going back/);
+      assert.match(out, startFails === 1 ? /Rolled back; the previous version is running\./ : /Rolled back, but the daemon could not be started \(this computer refused to start paseo/);
+      assert.equal(builtOf(L), "old");
+    }
   });
 
   it("a release without post-update.mjs (older): its steps run in this process", () => {
@@ -366,11 +379,11 @@ describe("update: the Claude Code bots line follows the runtime", () => {
 
 describe("update keeps previous.tar.zst; rollback puts it back offline (R5)", () => {
   /** rollback() in a child, with the same stand-ins as runUpdate. */
-  function runRollback(L, opts = {}, { ready = [true], idle = { code: 0 } } = {}) {
+  function runRollback(L, opts = {}, { ready = [true], idle = { code: 0 }, startFails = 0 } = {}) {
     const code = `import { rollback } from ${JSON.stringify(join(HERE, "lib", "rollback.mjs"))};
-      const answers = ${JSON.stringify(ready)}; const calls = [];
+      const answers = ${JSON.stringify(ready)}; const calls = []; let startFails = ${startFails};
       const r = await rollback(${JSON.stringify(L)}, ${JSON.stringify(opts)}, {
-        startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); return []; },
+        startServices: async (_L, mode, o) => { calls.push("start " + mode + (o.restart ? " restart" : "")); if (startFails-- > 0) throw new Error("this computer refused to start paseo (EPERM)"); return []; },
         waitForReady: async () => ({ ready: answers.length > 1 ? answers.shift() : answers[0] }),
         daemonUp: async () => true, waitIdle: async () => (${JSON.stringify(idle)}),
       });
@@ -423,6 +436,10 @@ describe("update keeps previous.tar.zst; rollback puts it back offline (R5)", ()
     assert.equal(bad.r.restored, true);
     assert.equal(builtOf(L), "new");
     assert.ok(existsSync(join(L.root, "previous.tar.zst")), "archive kept");
+    const refused = runRollback(L, {}, { startFails: 1 });
+    assert.equal(refused.r.restored, true, refused.out);
+    assert.match(refused.out, /did not start \(this computer refused to start paseo \(EPERM\)\); going back/);
+    assert.equal(builtOf(L), "new");
     writeFileSync(join(L.root, "previous.tar.zst"), Buffer.concat([readFileSync(join(L.root, "previous.tar.zst")), Buffer.from("x")]));
     const damaged = runRollback(L);
     assert.equal(damaged.r.damaged, true, damaged.out);

@@ -1,12 +1,12 @@
 import { describe, expect, it } from "vitest";
 import {
-  abandonHistoryStartPaginationRequest,
   createHistoryStartPaginationState,
   evaluateHistoryStartPagination,
   isHistoryStartLoadingOperation,
   rearmHistoryStartPagination,
   settleHistoryStartPagination,
   type HistoryStartPaginationInput,
+  type HistoryStartPaginationState,
 } from "./history-start-pagination";
 
 function createArmedHistoryStartPaginationState() {
@@ -19,7 +19,15 @@ const visibleHistoryStart: HistoryStartPaginationInput = {
   isLoadingOlderHistory: false,
   isReady: true,
   progressKey: "epoch-1:20",
+  connectionEpoch: 1,
+  finishedRequest: null,
 };
+
+/** The render in which `state`'s request is over. */
+function requestOver(state: HistoryStartPaginationState): HistoryStartPaginationInput {
+  if (state.status !== "loading") throw new Error(`no request in ${state.status}`);
+  return { ...visibleHistoryStart, finishedRequest: state };
+}
 
 describe("history start pagination", () => {
   it("treats locally revealed history as progress before remote pagination", () => {
@@ -120,18 +128,15 @@ describe("history start pagination", () => {
       createArmedHistoryStartPaginationState(),
       visibleHistoryStart,
     );
-    const inFlight = evaluateHistoryStartPagination(first.state, {
-      ...visibleHistoryStart,
-      isLoadingOlderHistory: true,
-    });
-    const finished = evaluateHistoryStartPagination(inFlight.state, visibleHistoryStart);
-    const duplicate = evaluateHistoryStartPagination(finished.state, visibleHistoryStart);
+    const over = requestOver(first.state);
+    const finished = evaluateHistoryStartPagination(first.state, over);
+    const duplicate = evaluateHistoryStartPagination(finished.state, over);
     const away = evaluateHistoryStartPagination(duplicate.state, {
-      ...visibleHistoryStart,
+      ...over,
       distanceFromHistoryStart: 300,
     });
 
-    expect(finished.state).toEqual({ status: "latched" });
+    expect(finished.state).toEqual({ status: "latched", connectionEpoch: 1 });
     expect([finished.shouldLoad, duplicate.shouldLoad, away.shouldLoad]).toEqual([
       false,
       false,
@@ -145,29 +150,70 @@ describe("history start pagination", () => {
       createArmedHistoryStartPaginationState(),
       visibleHistoryStart,
     );
-    const inFlight = evaluateHistoryStartPagination(first.state, {
-      ...visibleHistoryStart,
-      isLoadingOlderHistory: true,
-    });
-    const failed = evaluateHistoryStartPagination(inFlight.state, visibleHistoryStart);
-    const retried = evaluateHistoryStartPagination(
-      rearmHistoryStartPagination(failed.state),
-      visibleHistoryStart,
-    );
+    const over = requestOver(first.state);
+    const failed = evaluateHistoryStartPagination(first.state, over);
+    const retried = evaluateHistoryStartPagination(rearmHistoryStartPagination(failed.state), over);
+    // The first request's end says nothing about the second one.
+    const waiting = evaluateHistoryStartPagination(retried.state, over);
 
-    expect(failed.state).toEqual({ status: "latched" });
     expect(retried.shouldLoad).toBe(true);
+    expect(waiting.state).toBe(retried.state);
   });
 
-  it("latches an attempt that becomes invalid before entering flight", () => {
-    const requested = evaluateHistoryStartPagination(
+  it("asks again on the next connection when a cut one ended the request, without a scroll", () => {
+    const first = evaluateHistoryStartPagination(
       createArmedHistoryStartPaginationState(),
       visibleHistoryStart,
     );
-
-    expect(abandonHistoryStartPaginationRequest(requested.state, "epoch-1:20")).toEqual({
-      status: "latched",
+    const over = requestOver(first.state);
+    const cut = evaluateHistoryStartPagination(first.state, over);
+    const stillDown = evaluateHistoryStartPagination(cut.state, over);
+    const syncing = evaluateHistoryStartPagination(stillDown.state, {
+      ...over,
+      connectionEpoch: 2,
+      hasOlderHistory: false,
     });
+    const back = evaluateHistoryStartPagination(syncing.state, { ...over, connectionEpoch: 2 });
+    // Once per connection: a request that brings nothing on the new one waits for the reader.
+    const again = evaluateHistoryStartPagination(back.state, {
+      ...requestOver(back.state),
+      connectionEpoch: 2,
+    });
+
+    expect([cut.shouldLoad, stillDown.shouldLoad, syncing.shouldLoad]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(back.shouldLoad).toBe(true);
+    expect(again).toEqual({ state: { status: "latched", connectionEpoch: 2 }, shouldLoad: false });
+  });
+
+  it("asks again at once when the next connection is made before the cut request is over", () => {
+    const first = evaluateHistoryStartPagination(
+      createArmedHistoryStartPaginationState(),
+      visibleHistoryStart,
+    );
+    const over = evaluateHistoryStartPagination(first.state, {
+      ...requestOver(first.state),
+      connectionEpoch: 2,
+    });
+
+    expect(over.shouldLoad).toBe(true);
+    expect(over.state).toMatchObject({ status: "loading", connectionEpoch: 2 });
+  });
+
+  it("settles a request whose page arrives in the render that ends it", () => {
+    const first = evaluateHistoryStartPagination(
+      createArmedHistoryStartPaginationState(),
+      visibleHistoryStart,
+    );
+    const applied = evaluateHistoryStartPagination(first.state, {
+      ...requestOver(first.state),
+      progressKey: "epoch-1:10",
+    });
+
+    expect(applied.state).toEqual({ status: "settling", loadedProgressKey: "epoch-1:10" });
   });
 
   it("does not mistake repeated edge observations for a finished request", () => {

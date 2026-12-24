@@ -1,5 +1,48 @@
 # Changelog
 
+## v0.1.31
+
+**Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:
+`PASEO_HOME="$HOME/.dinobot/paseo" dinobot update`. From v0.1.30 on, plain `dinobot update` works.
+
+App-screen changes (the App section) reach an iPhone or the desktop app only with the next app build or over-the-air
+update, not with the server update.
+
+### Install and update
+
+- A program that this computer refuses to start (EPERM, EACCES, E2BIG) is named, with the reason, and no longer stops
+  setup with a bare "spawn EPERM". A blocked Tailscale is called blocked, not "installed but not logged in"; doctor and
+  setup's list of missing tools no longer call a refused program "not installed" (fix/run-spawn-refused).
+- `dinobot update` and `rollback` wait longer for a restart than the server may take to stop (30 s), so a slow stop is no
+  longer read as a failed restart; a call that reaches our own limit says so.
+- When the server cannot be started after the swap, `update` and `rollback` put the other version back and give the
+  reason. Before, they stopped half-way, on the new version.
+
+### App
+
+- Scrolling up: loading older messages ends with its own request, so it no longer stops before the first message; a page
+  lost with its connection is asked for again on the next one; after a jump, the messages before the ones on screen come
+  first (fix/loading-older, fix/conn-stall).
+- Web and desktop: a jump to a message stays on it when older messages load (fix/conn-stall).
+- A menu or sheet asked to close before it had finished opening always closes. Before, it could stay mounted, invisible,
+  and take every tap (fix/sheet-stuck).
+- A connection that is only slow to answer is no longer dropped as "Connection stalled": the app keeps it until a new one
+  has opened (fix/conn-stall).
+- For people who build the iPhone app themselves: `ota-preview.sh --unmerged` sends a branch that is not merged yet to
+  the newest TestFlight build as a preview. The app names the preview on the home screen and in Settings → About, and
+  goes back to its built-in version when the preview does not start twice in a row (feat/ota-unmerged-preview).
+
+### Daemon
+
+- A heartbeat is answered at once, also when the server has a lot to send (fix/conn-stall).
+- A Git change made while a project opens is noticed: the branch shown is read again once the project is watched
+  (fix/git-watch-gap).
+
+### Build
+
+- Browser tests also run on a Mac, and fetch the old servers they need once, from lock files (fix/mac-browser-tests,
+  fix/old-server-fetch). Test runs write less to disk (perf/test-writes).
+
 ## v0.1.30
 
 **Updating from v0.1.27 or v0.1.29:** plain `dinobot update` waits 20 minutes and gives up there. Run once:

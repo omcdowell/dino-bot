@@ -46,7 +46,7 @@ test("host page shows the restarted daemon's version without reloading", async (
         port: host.port,
       });
       const version = await readHelpHostVersion(page, getServerId());
-      await expectHelpHostVersion(page, host.serverId);
+      await readHelpHostVersion(page, host.serverId);
       await openHostPage(page, host);
       await expect(hostIdentity(page)).toContainText("Online");
       await expect(hostVersionBadge(page)).toBeVisible();
@@ -73,23 +73,25 @@ test("host page shows the restarted daemon's version without reloading", async (
     // keeping the added host through that load.
     await preserveHostRegistryOnNextLoad(page);
     await gotoAppShell(page);
-    await expectHelpHostVersion(page, host.serverId);
+    await readHelpHostVersion(page, host.serverId);
     expect(await readHelpHostVersion(page, getServerId())).toBe(otherHostVersion);
   });
 });
 
+/**
+ * The version in the Help menu's row for a host. The row says "Offline" until the host has connected
+ * and told its version. The menu is mounted twice, first off screen to be measured and then in its
+ * place, hidden until its entrance starts: innerText is empty there, textContent is not.
+ */
 async function readHelpHostVersion(page: Page, serverId: string): Promise<string> {
   await page.getByTestId("sidebar-help").click();
-  const row = page.getByTestId(`sidebar-help-host-version-${serverId}`);
-  await expect(row).toBeVisible();
-  const text = await row.innerText();
+  const version = page
+    .getByTestId(`sidebar-help-host-version-${serverId}`)
+    .getByText(HOST_VERSION_LABEL);
+  await expect(version).toBeVisible();
+  const text = await version.textContent();
   await page.keyboard.press("Escape");
-  return text;
-}
-
-async function expectHelpHostVersion(page: Page, serverId: string): Promise<void> {
-  const text = await readHelpHostVersion(page, serverId);
-  expect(text.split("\n").at(-1)).toMatch(HOST_VERSION_LABEL);
+  return text!;
 }
 
 async function openHostPage(page: Page, host: RestartableHostDaemon): Promise<void> {

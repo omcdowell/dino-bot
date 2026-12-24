@@ -5,7 +5,9 @@ import { afterAll, describe, expect, it } from "vitest";
 // The publish script is plain Node (no build step); its functions are exported for this test.
 import {
   buildManifest,
+  idForReplacing,
   publishUpdate,
+  republishUpdate,
   signManifest,
   updateIdFor,
 } from "../../scripts/ota-publish.mjs";
@@ -68,6 +70,53 @@ describe("ota-publish", () => {
 
   it("the same bundle on another native build is a different update", () => {
     expect(updateIdFor("h", "public-22")).not.toBe(updateIdFor("h", "public-23"));
+  });
+
+  it("a bundle that comes back after another update gets a new id; the same one again does not", () => {
+    const build = (name: string, createdAt: string, preview?: string) =>
+      buildManifest({
+        dist: fakeExport(name, name),
+        platform: "ios",
+        runtimeVersion: "public-25",
+        assetBaseUrl: "http://d.invalid/a",
+        expoClient: {},
+        createdAt,
+        preview,
+      }).manifest;
+    const a = build("normal", "2026-12-24T00:00:00.000Z");
+    expect(idForReplacing(a, null).id).toBe(a.id);
+    const b = idForReplacing(build("other", "2026-12-24T01:00:00.000Z", "fix/x"), a);
+    expect(b.metadata).toEqual({ preview: "fix/x" });
+    const back = idForReplacing(build("normal", "2026-12-24T02:00:00.000Z"), b);
+    expect(back.id).not.toBe(a.id);
+    const again = idForReplacing(build("normal", "2026-12-24T03:00:00.000Z"), back);
+    expect(again.id).toBe(back.id);
+    // The same JS with and without a preview name are two updates: the label must change.
+    const labelled = build("normal", "2026-12-24T04:00:00.000Z", "fix/y");
+    expect(idForReplacing(labelled, a).id).not.toBe(a.id);
+  });
+
+  it("serves an earlier update again under a new id and date, and refuses damaged files", () => {
+    const out = path.join(TMP, "republish");
+    const options = { platform: "ios", runtimeVersion: "public-25", privateKeyPem };
+    const { manifest, copies } = buildManifest({
+      ...options,
+      dist: fakeExport("again", "again"),
+      assetBaseUrl: "http://d.invalid/a",
+      expoClient: { name: "x" },
+      createdAt: "2026-12-24T00:00:00.000Z",
+    });
+    const from = path.join(TMP, "kept");
+    publishUpdate({ ...options, out: from, manifest, copies });
+    const folder = path.join(from, "ios", "public-25");
+    const next = republishUpdate({ ...options, from: folder, out });
+    expect(next.id).not.toBe(manifest.id);
+    expect(next.createdAt > manifest.createdAt).toBe(true);
+    expect({ ...next, id: 0, createdAt: 0 }).toEqual({ ...manifest, id: 0, createdAt: 0 });
+    const file = path.posix.basename(manifest.launchAsset.url);
+    expect(existsSync(path.join(out, "ios/public-25/assets", file))).toBe(true);
+    writeFileSync(path.join(folder, "assets", file), "damaged");
+    expect(() => republishUpdate({ ...options, from: folder, out })).toThrow(/damaged/);
   });
 
   it("refuses a runtime version that is not a plain name", () => {

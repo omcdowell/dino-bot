@@ -7,7 +7,7 @@ import {
   useSessionStore,
   type AgentTimelineCursorState,
 } from "@/stores/session-store";
-import { planTimelineOlderFetch } from "@/timeline/timeline-sync-plan";
+import { planTimelineNextOlderFetch } from "@/timeline/timeline-sync-plan";
 import { getHostRuntimeStore } from "@/runtime/host-runtime";
 
 export interface LoadOlderAgentHistoryClient {
@@ -18,6 +18,7 @@ export interface LoadOlderAgentHistoryClient {
       cursor: { epoch: string; seq: number };
       limit: number;
       projection: "projected";
+      mergeWindow?: true;
     },
   ) => Promise<unknown>;
 }
@@ -47,7 +48,8 @@ export async function loadOlderAgentHistory(
   if (isLoadingOlder) {
     return true;
   }
-  if (!cursor || !hasOlder || (!client && !deps.loadFromDisk)) {
+  const request = cursor ? planTimelineNextOlderFetch(cursor, hasOlder) : null;
+  if (!request || (!client && !deps.loadFromDisk)) {
     return false;
   }
 
@@ -56,10 +58,7 @@ export async function loadOlderAgentHistory(
     // History this device already holds pages in from disk without a round trip.
     if (await deps.loadFromDisk?.()) return true;
     if (!client) return false;
-    await client.fetchAgentTimeline(
-      agentId,
-      planTimelineOlderFetch({ epoch: cursor.epoch, seq: cursor.startSeq }),
-    );
+    await client.fetchAgentTimeline(agentId, request);
   } catch (error) {
     (logger ?? console).warn("[Timeline] failed to load older agent history", agentId, error);
     toast?.show(failedMessage ?? i18n.t("loadOlderHistory.failed"), {
@@ -84,7 +83,8 @@ export function useLoadOlderAgentHistory({
   const { t } = useTranslation();
   const hasOlder = useSessionStore((state) => {
     const timeline = selectAgentTimelineState(state.sessions[serverId], agentId);
-    return timeline.status === "synced" && timeline.older === "available";
+    if (timeline.status !== "synced") return false;
+    return timeline.older === "available" || timeline.range?.retainedRanges !== undefined;
   });
   const isLoadingOlder =
     useSessionStore((state) =>
@@ -93,7 +93,9 @@ export function useLoadOlderAgentHistory({
   const progressKey = useSessionStore((state) => {
     const timeline = selectAgentTimelineState(state.sessions[serverId], agentId);
     const cursor = timeline.status === "synced" ? timeline.range : null;
-    return cursor ? `${cursor.epoch}:${cursor.startSeq}` : null;
+    if (!cursor) return null;
+    const oldest = cursor.retainedRanges?.[0];
+    return `${cursor.epoch}:${cursor.startSeq}${oldest ? `:${oldest.startSeq}` : ""}`;
   });
   const setOlderFetchInFlight = useSessionStore(
     (state) => state.setAgentTimelineOlderFetchInFlight,

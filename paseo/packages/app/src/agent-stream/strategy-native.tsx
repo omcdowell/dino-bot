@@ -34,7 +34,6 @@ import {
   resolveBottomAnchorTransportBehavior,
 } from "./strategy";
 import {
-  abandonHistoryStartPaginationRequest,
   createHistoryStartPaginationState,
   evaluateHistoryStartPagination,
   isHistoryStartLoadingOperation,
@@ -42,6 +41,7 @@ import {
   settleHistoryStartPagination,
   type HistoryStartPaginationInput,
   type HistoryStartPaginationTransition,
+  type HistoryStartRequest,
 } from "./history-start-pagination";
 import {
   createHistoryStartSettleScheduler,
@@ -86,6 +86,7 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     isLoadingOlderHistory,
     hasOlderHistory,
     olderHistoryProgressKey,
+    connectionEpoch,
     scrollEnabled,
     listStyle,
     baseListContentContainerStyle,
@@ -118,6 +119,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
     createHistoryStartPaginationState,
   );
   const historyStartPaginationStateRef = useRef(historyStartPaginationState);
+  const [finishedHistoryStartRequest, setFinishedHistoryStartRequest] =
+    useState<HistoryStartRequest | null>(null);
   const historyStartSettleSchedulerRef = useRef<HistoryStartSettleScheduler | null>(null);
 
   const historyItems = useMemo(() => {
@@ -138,6 +141,8 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       isLoadingOlderHistory,
       isReady: historyStartReadyRef.current && hasMeasuredViewport,
       progressKey: olderHistoryProgressKey,
+      connectionEpoch,
+      finishedRequest: finishedHistoryStartRequest,
     };
   });
   const applyHistoryStartPaginationTransition = useStableEvent(
@@ -147,25 +152,18 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
       if (transition.state !== previousState) {
         setHistoryStartPaginationState(transition.state);
       }
-      if (transition.shouldLoad) {
-        const requestedProgressKey = olderHistoryProgressKey;
-        if (requestedProgressKey === null) {
-          return;
-        }
-        void (async () => {
-          const started = await onNearHistoryStart();
-          if (started === true) {
-            return;
-          }
-          applyHistoryStartPaginationTransition({
-            state: abandonHistoryStartPaginationRequest(
-              historyStartPaginationStateRef.current,
-              requestedProgressKey,
-            ),
-            shouldLoad: false,
-          });
-        })();
+      const request = transition.state;
+      if (!transition.shouldLoad || request.status !== "loading") {
+        return;
       }
+      void (async () => {
+        try {
+          await onNearHistoryStart();
+        } finally {
+          // State, not a ref: it is committed with, or after, whatever the request brought.
+          setFinishedHistoryStartRequest(request);
+        }
+      })();
     },
   );
   const evaluateHistoryStart = useStableEvent(() => {
@@ -516,8 +514,10 @@ function NativeStreamViewport(props: StreamRenderInput & { strategy: StreamStrat
   }, [
     evaluateHistoryStart,
     hasOlderHistory,
+    finishedHistoryStartRequest,
     isLoadingOlderHistory,
     olderHistoryProgressKey,
+    connectionEpoch,
     scheduleHistoryStartSettle,
   ]);
 

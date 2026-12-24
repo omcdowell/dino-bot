@@ -3,8 +3,9 @@
 import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync } from "node:fs";
+import { once } from "node:events";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { nextFire, parseCalendar, parseSpan } from "../server/schedules/calendar";
 import { BotScheduler, Cadence, type Spawned } from "../server/schedules/scheduler";
 import { ScheduleFiles, type Job } from "../server/schedules/store";
@@ -234,13 +235,17 @@ test("every N: slots anchored at createdAt", () => {
 
 // ---- the time limit, with real processes (POSIX process groups: Linux and macOS) ----
 
-test("time limit: a hanging run and its children are stopped and reported once", async () => {
+test("time limit: a hanging run and its children are stopped and reported once", { timeout: 60_000 }, async () => {
   const h = home();
-  const marker = join(h.dir, "child.pid");
+  // The grandchild holds this pipe open; `cat` ends when it has stopped (its pid can outlive it for a moment).
+  const pipe = join(h.dir, "grandchild.pipe");
+  assert.equal(spawnSync("mkfifo", [pipe]).status, 0);
+  const cat = spawn("cat", [pipe], { stdio: "ignore" });
+  const stopped = once(cat, "exit");
   h.files.save(
     job({
       calendar: ["*-*-* *:*:00 UTC"],
-      command: ["/bin/sh", "-c", `sleep 300 & echo $! > ${marker}; wait`],
+      command: ["/bin/sh", "-c", `sleep 3000 > ${pipe} & wait`],
       timeoutSec: 1,
       createdAt: new Date(Date.now() - 120_000).toISOString(),
     }),
@@ -253,9 +258,7 @@ test("time limit: a hanging run and its children are stopped and reported once",
   assert.equal(last.status, "timeout");
   assert.equal(dms.length, 1);
   assert.match(dms[0], /stopped: it ran past its 1 s time limit/);
-  const child = Number(spawnSync("cat", [marker]).stdout.toString().trim());
-  assert.ok(child > 0);
-  assert.throws(() => process.kill(child, 0), "the grandchild was stopped too");
+  assert.deepEqual(await stopped, [0, null], "the grandchild was stopped too");
 });
 
 // ---- migration from systemd timers, and back ----

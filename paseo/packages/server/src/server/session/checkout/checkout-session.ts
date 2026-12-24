@@ -489,6 +489,7 @@ export class CheckoutSession {
         force: true,
         includeForge: true,
         reason: "manual-refresh",
+        afterChange: true,
       });
       this.checkoutDiffManager.scheduleRefreshForCwd(resolvedCwd);
       this.host.emit({

@@ -1,11 +1,20 @@
 export const HISTORY_START_THRESHOLD_PX = 96;
 
+/** One request for older history. The object is the request's identity. */
+export interface HistoryStartRequest {
+  status: "loading";
+  requestedProgressKey: string;
+  /** The connection it was asked on. */
+  connectionEpoch: number | null;
+}
+
 export type HistoryStartPaginationState =
   | { status: "dormant" }
   | { status: "ready" }
-  | { status: "loading"; requestedProgressKey: string; requestObserved: boolean }
+  | HistoryStartRequest
   | { status: "settling"; loadedProgressKey: string }
-  | { status: "latched" };
+  /** Waits for the reader to scroll, or for another connection than the one it was asked on. */
+  | { status: "latched"; connectionEpoch: number | null };
 
 export interface HistoryStartPaginationInput {
   distanceFromHistoryStart: number;
@@ -13,6 +22,13 @@ export interface HistoryStartPaginationInput {
   isLoadingOlderHistory: boolean;
   isReady: boolean;
   progressKey: string | null;
+  /** Goes up each time the host's connection is made, so not while it is down. */
+  connectionEpoch: number | null;
+  /**
+   * The last request that is over, whatever came of it. Must come from the same render as
+   * `progressKey`: what a request brought is committed no later than its end.
+   */
+  finishedRequest: HistoryStartRequest | null;
 }
 
 export interface HistoryStartPaginationTransition {
@@ -34,20 +50,6 @@ export function rearmHistoryStartPagination(
   return state.status === "dormant" || state.status === "latched" ? { status: "ready" } : state;
 }
 
-export function abandonHistoryStartPaginationRequest(
-  state: HistoryStartPaginationState,
-  requestedProgressKey: string,
-): HistoryStartPaginationState {
-  if (
-    state.status !== "loading" ||
-    state.requestObserved ||
-    state.requestedProgressKey !== requestedProgressKey
-  ) {
-    return state;
-  }
-  return { status: "latched" };
-}
-
 export function evaluateHistoryStartPagination(
   state: HistoryStartPaginationState,
   input: HistoryStartPaginationInput,
@@ -62,18 +64,13 @@ export function evaluateHistoryStartPagination(
         shouldLoad: false,
       };
     }
-    if (input.isLoadingOlderHistory && !state.requestObserved) {
-      return { state: { ...state, requestObserved: true }, shouldLoad: false };
-    }
-    if (!input.isLoadingOlderHistory && !input.hasOlderHistory) {
-      return { state: { status: "latched" }, shouldLoad: false };
-    }
-    if (
-      state.requestObserved &&
-      !input.isLoadingOlderHistory &&
-      input.progressKey === state.requestedProgressKey
-    ) {
-      return { state: { status: "latched" }, shouldLoad: false };
+    if (input.finishedRequest === state) {
+      const latched: HistoryStartPaginationState = {
+        status: "latched",
+        connectionEpoch: state.connectionEpoch,
+      };
+      // The connection it was asked on may have been replaced before the request was over.
+      return evaluateHistoryStartPagination(latched, input);
     }
     return { state, shouldLoad: false };
   }
@@ -88,6 +85,11 @@ export function evaluateHistoryStartPagination(
       ? { state, shouldLoad: false }
       : { state: { status: "ready" }, shouldLoad: false };
   }
+  // A cut connection fails the request while the reader waits at the top: a new connection asks
+  // again, without a scroll.
+  if (state.status === "latched" && input.connectionEpoch !== state.connectionEpoch) {
+    return evaluateHistoryStartPagination({ status: "ready" }, input);
+  }
   if (
     state.status === "latched" ||
     !input.isReady ||
@@ -101,7 +103,7 @@ export function evaluateHistoryStartPagination(
     state: {
       status: "loading",
       requestedProgressKey: input.progressKey,
-      requestObserved: false,
+      connectionEpoch: input.connectionEpoch,
     },
     shouldLoad: true,
   };
@@ -123,7 +125,9 @@ export function settleHistoryStartPagination(
     input.progressKey === null
   ) {
     return {
-      state: isAtHistoryStart ? { status: "latched" } : { status: "ready" },
+      state: isAtHistoryStart
+        ? { status: "latched", connectionEpoch: input.connectionEpoch }
+        : { status: "ready" },
       shouldLoad: false,
     };
   }
@@ -131,7 +135,7 @@ export function settleHistoryStartPagination(
     state: {
       status: "loading",
       requestedProgressKey: input.progressKey,
-      requestObserved: false,
+      connectionEpoch: input.connectionEpoch,
     },
     shouldLoad: true,
   };

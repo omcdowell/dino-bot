@@ -3,12 +3,13 @@ export { warmMetro } from "./metro-warmup.mjs";
 import { spawn, type ChildProcess } from "node:child_process";
 import { killProcessTree } from "./helpers/spawn-node";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, stat } from "node:fs/promises";
+import { mkdtemp, rm, stat } from "node:fs/promises";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import net from "node:net";
 import dotenv from "dotenv";
+import { blockNpmRegistry, fetchOldServers } from "./old-servers";
 
 export interface WaitForServerOptions {
   host?: string;
@@ -170,36 +171,24 @@ function startMetro(port: number, buffer: ReturnType<typeof createLineBuffer>): 
 // The suite runs against a production web export by default: Metro's development bundle (about
 // 5 MB, development React) takes about 3 s to load and evaluate on every navigation, and every
 // test starts in a fresh browser context, so a production export roughly halves the suite.
-// The export gets a Metro cache of its own: Metro's transform cache under the shared temp dir
-// does not key on the build flavour (release-flavour.js), so it can hand back another build's
-// inlined app config. React DOM's profiling build keeps <Profiler> reporting (metro.config.cjs).
 async function exportWebApp(): Promise<{ distDir: string; cleanup: () => Promise<void> }> {
   const workDir = await mkdtemp(path.join(os.tmpdir(), "paseo-e2e-web-export-"));
-  const cacheDir = path.join(workDir, "tmp");
   const distDir = path.join(workDir, "dist");
   const cleanup = () => rm(workDir, { recursive: true, force: true });
-  await mkdir(cacheDir, { recursive: true });
   const output = createLineBuffer();
   const started = Date.now();
-  const child = spawn(
-    process.execPath,
-    [require.resolve("expo/bin/cli"), "export", "--platform", "web", "--output-dir", distDir],
-    {
-      cwd: APP_DIR,
-      env: {
-        ...process.env,
-        ...webPlatformEnvironment(),
-        TMPDIR: cacheDir,
-        PASEO_WEB_REACT_PROFILING: "1",
-      },
-      stdio: ["ignore", "pipe", "pipe"],
-    },
-  );
+  // A program, not an import: Playwright compiles what it imports to CommonJS, which a .mjs with
+  // import.meta does not survive.
+  const child = spawn(process.execPath, [path.join(APP_DIR, "e2e/support/export-web.mjs"), distDir], {
+    cwd: APP_DIR,
+    env: { ...process.env, ...webPlatformEnvironment() },
+    stdio: ["ignore", "pipe", "pipe"],
+  });
   pipeChildOutput(child, output, "export");
   try {
     const code = await new Promise<number | null>((resolve, reject) => {
       child.once("error", reject);
-      child.once("exit", (exitCode) => resolve(exitCode));
+      child.once("exit", resolve);
     });
     if (code !== 0) {
       throw new Error(`expo export failed (exit code ${code}).${formatRecentOutput(output.dump)}`);
@@ -227,15 +216,14 @@ const STATIC_CONTENT_TYPES: Record<string, string> = {
   ".wasm": "application/wasm",
 };
 
-// E2E_WEB_DIST serves a prebuilt `expo export --platform web` directory instead of starting
-// Metro. Bundling the app takes ~3 GB cold; serving the export takes almost nothing, so
-// hosts short of memory build once (in its own capped job) and test against the files.
-// bundlePort: a Metro server that answers *.bundle requests, for specs that compile a fixture
-// entry point of their own (root-error-recovery's recovery-app).
+// E2E_WEB_DIST serves an export made before (export-web.mjs) instead of exporting again. Bundling the
+// app takes ~3 GB cold; serving the files takes almost nothing.
+// bundlePort: the port of a Metro server that answers *.bundle requests, for specs that compile a
+// fixture entry point of their own (root-error-recovery's recovery-app).
 async function startStaticWebServer(
   distDir: string,
   port: number,
-  bundlePort?: number,
+  bundlePort: () => Promise<number>,
 ): Promise<http.Server> {
   const root = path.resolve(distDir);
   const indexHtml = path.join(root, "index.html");
@@ -246,8 +234,12 @@ async function startStaticWebServer(
       response.end("packager-status:running");
       return;
     }
-    if (bundlePort && /\.(bundle|map)$/.test(url.pathname)) {
-      proxyToMetro(request, response, bundlePort);
+    if (/\.(bundle|map)$/.test(url.pathname)) {
+      try {
+        proxyToMetro(request, response, await bundlePort());
+      } catch (error) {
+        response.writeHead(502).end(`Metro did not start: ${String(error)}`);
+      }
       return;
     }
     let filePath = path.join(root, decodeURIComponent(url.pathname));
@@ -308,22 +300,16 @@ export default async function globalSetup() {
   }
   const repoRoot = path.resolve(__dirname, "../../../..");
   await loadHarnessEnvironment(repoRoot);
+  // First, before anything runs that would have to be stopped: without them the suite does not start.
+  // The desktop suite has no spec that uses them.
+  if (process.env.E2E_DESKTOP_RUNTIME !== "1") fetchOldServers();
+  blockNpmRegistry();
 
   const metroPort = await getAvailableE2EPort();
-  const webDist = process.env.E2E_WEB_DIST?.trim();
-  if (webDist) {
-    const server = await startStaticWebServer(webDist, metroPort);
-    process.env.E2E_METRO_PORT = String(metroPort);
-    console.log(`[e2e] Serving prebuilt web export ${webDist} on port ${metroPort} (no Metro)`);
-    return async () => {
-      server.closeAllConnections();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    };
-  }
   // E2E_METRO=1 serves the app from Metro's development server (development React, readable
   // stacks) instead of a production export.
   if (process.env.E2E_METRO === "1") return startMetroApp(metroPort);
-  return startExportedApp(metroPort);
+  return startExportedApp(metroPort, process.env.E2E_WEB_DIST?.trim());
 }
 
 async function startMetroServer(port: number, warm: boolean): Promise<ChildProcess> {
@@ -355,27 +341,32 @@ async function startMetroApp(metroPort: number): Promise<() => Promise<void>> {
   };
 }
 
-// The app comes from the export; Metro stays up, unwarmed, for the few *.bundle requests of
-// specs with their own entry point.
-async function startExportedApp(port: number): Promise<() => Promise<void>> {
-  const exported = await exportWebApp();
-  let metroProcess: ChildProcess | null = null;
-  let server: http.Server | null = null;
-  const stop = async () => {
-    server?.closeAllConnections();
-    await new Promise<void>((resolve) => (server ? server.close(() => resolve()) : resolve()));
-    await killProcessTree(metroProcess);
-    await exported.cleanup();
+// The app comes from the export (webDist: one made before). Metro starts, unwarmed, at the first
+// *.bundle request: only specs with their own entry point make one, and they wait for it in setup.
+async function startExportedApp(port: number, webDist?: string): Promise<() => Promise<void>> {
+  const exported = webDist ? null : await exportWebApp();
+  const distDir = exported?.distDir ?? webDist!;
+  let metro: Promise<{ port: number; process: ChildProcess }> | null = null;
+  const bundlePort = async () => {
+    metro ??= getAvailableE2EPort().then(async (metroPort) => ({
+      port: metroPort,
+      process: await startMetroServer(metroPort, false),
+    }));
+    return (await metro).port;
   };
+  let server: http.Server;
   try {
-    const bundlePort = await getAvailableE2EPort();
-    metroProcess = await startMetroServer(bundlePort, false);
-    server = await startStaticWebServer(exported.distDir, port, bundlePort);
+    server = await startStaticWebServer(distDir, port, bundlePort);
   } catch (error) {
-    await stop();
+    await exported?.cleanup();
     throw error;
   }
   process.env.E2E_METRO_PORT = String(port);
-  console.log(`[e2e] Serving the web export on port ${port}`);
-  return stop;
+  console.log(`[e2e] Serving the web export ${distDir} on port ${port}`);
+  return async () => {
+    server.closeAllConnections();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await killProcessTree((await metro?.catch(() => null))?.process ?? null);
+    await exported?.cleanup();
+  };
 }

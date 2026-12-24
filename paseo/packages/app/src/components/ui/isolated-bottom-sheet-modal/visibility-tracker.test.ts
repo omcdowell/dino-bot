@@ -190,6 +190,7 @@ describe("bottom sheet visibility tracker", () => {
     tracker.handleSheetIndexChange(-1);
     tracker.attachController(null);
     tracker.attachController(sheet);
+    tracker.handleSheetDismiss();
     tracker.syncDesired({ visible: false });
     tracker.syncDesired({ visible: true });
 
@@ -243,5 +244,119 @@ describe("bottom sheet visibility tracker", () => {
     context.tracker.attachController(null);
 
     expect(context.backPress.press()).toBe(false);
+  });
+
+  it("stays closing when the sheet still reports the end of its opening", () => {
+    const context = setup();
+    context.tracker.attachController(context.sheet);
+    context.tracker.syncDesired({ visible: true });
+    context.tracker.syncDesired({ visible: false });
+
+    context.tracker.handleSheetIndexChange(0);
+
+    expect(context.backPress.press()).toBe(false);
+    context.tracker.handleSheetIndexChange(-1);
+    context.tracker.handleSheetDismiss();
+    expect(context.closeCount()).toBe(0);
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+  });
+
+  it("opens again after the dismissal when it is reopened while closing", () => {
+    const context = setup();
+    openSheet(context);
+    context.tracker.syncDesired({ visible: false });
+
+    context.tracker.syncDesired({ visible: true });
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+
+    context.tracker.handleSheetIndexChange(-1);
+    context.tracker.handleSheetDismiss();
+
+    expect(context.closeCount()).toBe(0);
+    expect(context.sheet.events).toEqual([
+      { type: "present" },
+      { type: "dismiss" },
+      { type: "present" },
+    ]);
+    context.tracker.handleSheetIndexChange(0);
+    context.tracker.syncDesired({ visible: false });
+    expect(context.sheet.events.at(-1)).toEqual({ type: "dismiss" });
+  });
+
+  it("asks for the dismissal of a sheet that is down, and opens the next one after it", () => {
+    const context = setup();
+    openSheet(context);
+    context.tracker.handleSheetIndexChange(-1);
+
+    context.tracker.syncDesired({ visible: false });
+    context.tracker.syncDesired({ visible: true });
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+
+    context.tracker.handleSheetDismiss();
+    expect(context.closeCount()).toBe(0);
+    expect(context.sheet.events.at(-1)).toEqual({ type: "present" });
+  });
+
+  it("stays closed when a reopen while closing is taken back", () => {
+    const context = setup();
+    openSheet(context);
+    context.tracker.syncDesired({ visible: false });
+    context.tracker.syncDesired({ visible: true });
+    context.tracker.syncDesired({ visible: false });
+
+    context.tracker.handleSheetDismiss();
+
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+  });
+
+  it("does not take a repeated hidden for the end of the closing", () => {
+    const context = setup();
+    openSheet(context);
+    context.tracker.syncDesired({ visible: false });
+    context.tracker.syncDesired({ visible: false });
+    context.tracker.syncDesired({ visible: true });
+
+    expect(context.sheet.events).toEqual([{ type: "present" }, { type: "dismiss" }]);
+    context.tracker.handleSheetDismiss();
+    expect(context.sheet.events.at(-1)).toEqual({ type: "present" });
+  });
+
+  it("closes a sheet whose owner hides and disables it at once", () => {
+    const context = setup();
+    openSheet(context);
+
+    context.tracker.syncDesired({ visible: false, isEnabled: false });
+
+    expect(context.sheet.events.at(-1)).toEqual({ type: "dismiss" });
+  });
+
+  it("tells the owner once when Back closed the sheet", () => {
+    const context = setup();
+    openSheet(context);
+
+    context.backPress.press();
+    expect(context.closeCount()).toBe(0);
+    context.tracker.handleSheetIndexChange(-1);
+    context.tracker.handleSheetDismiss();
+
+    expect(context.closeCount()).toBe(1);
+  });
+
+  it("takes a dismissal that is reported from within the request", () => {
+    const events: string[] = [];
+    const tracker = createBottomSheetVisibilityTracker({ onClose: () => events.push("close") });
+    tracker.attachController({
+      present: () => events.push("present"),
+      dismiss: () => {
+        events.push("dismiss");
+        tracker.handleSheetDismiss();
+      },
+    });
+
+    tracker.syncDesired({ visible: true });
+    tracker.syncDesired({ visible: false });
+    tracker.syncDesired({ visible: true });
+
+    expect(events).toEqual(["present", "dismiss", "present"]);
   });
 });

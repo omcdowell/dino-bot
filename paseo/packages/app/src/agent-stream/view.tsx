@@ -78,7 +78,7 @@ import { resolveStreamRenderStrategy } from "./strategy-resolver";
 import { type StreamSegmentRenderers, type StreamViewportHandle } from "./strategy";
 import { ChatOutlineRail } from "@/agent-stream/chat-outline/rail";
 import { useChatOutline } from "@/agent-stream/chat-outline/use-chat-outline";
-import { getHostRuntimeStore } from "@/runtime/host-runtime";
+import { getHostRuntimeStore, useHostRuntimeConnectionEpoch } from "@/runtime/host-runtime";
 import { planTimelineTailFetch } from "@/timeline/timeline-sync-plan";
 import {
   CompletedTurnFooterRow,
@@ -424,6 +424,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
     const setExpandedPathsForWorkspace = usePanelStore(
       (state) => state.setExpandedPathsForWorkspace,
     );
+    const connectionEpoch = useHostRuntimeConnectionEpoch(resolvedServerId);
     const agentHistoryPagination = useLoadOlderAgentHistory({
       serverId: resolvedServerId,
       agentId,
@@ -1182,6 +1183,7 @@ const AgentStreamViewComponent = forwardRef<AgentStreamViewHandle, AgentStreamVi
                 isLoadingOlderHistory: isLoadingOlder,
                 hasOlderHistory: hasOlder,
                 olderHistoryProgressKey: progressKey,
+                connectionEpoch,
                 scrollEnabled: streamScrollEnabled,
                 listStyle: stylesheet.list,
                 baseListContentContainerStyle: stylesheet.listContentContainer,

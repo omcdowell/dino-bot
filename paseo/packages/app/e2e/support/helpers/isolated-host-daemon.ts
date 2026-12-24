@@ -1,8 +1,9 @@
-import { spawn, execFileSync, type ChildProcess, type SpawnOptions } from "node:child_process";
+import { spawn, type ChildProcess, type SpawnOptions } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { oldServerDir } from "../old-servers";
 import { withDisabledE2ESpeechEnv } from "./speech-env";
 import { killProcessTree, spawnTsx } from "./spawn-node";
 
@@ -23,6 +24,7 @@ export interface IsolatedHostDaemonOptions {
   };
   paseoHome?: string;
   preserveHome?: boolean;
+  /** One of the versions in support/old-servers. */
   publishedVersion?: string;
 }
 
@@ -95,44 +97,6 @@ export async function startIsolatedHostDaemon(
 
   const paseoHome =
     options.paseoHome ?? (await mkdtemp(path.join(tmpdir(), "paseo-e2e-secondary-host-")));
-  let publishedPackageRoot: string | null = null;
-  if (options.publishedVersion) {
-    publishedPackageRoot = await mkdtemp(path.join(tmpdir(), "paseo-e2e-published-server-"));
-    await writeFile(
-      path.join(publishedPackageRoot, "package.json"),
-      `${JSON.stringify({ private: true })}\n`,
-    );
-    try {
-      const npmCli = process.env.npm_execpath;
-      if (!npmCli || path.basename(npmCli).toLowerCase() !== "npm-cli.js") {
-        throw new Error(
-          "Published-version E2E requires npm_execpath from npm. Start it through `npm run test:e2e`.",
-        );
-      }
-      execFileSync(
-        process.execPath,
-        [
-          npmCli,
-          "install",
-          "--no-audit",
-          "--no-fund",
-          "--no-package-lock",
-          // The optional packages are the Claude binary (over 300 MB, a new download after every
-          // Claude release: 63 s of one test's setup) and the speech libraries. These daemons run
-          // the mock provider with speech off, so neither is ever loaded.
-          "--omit=optional",
-          `@getpaseo/server@${options.publishedVersion}`,
-        ],
-        { cwd: publishedPackageRoot, stdio: "ignore" },
-      );
-    } catch (error) {
-      if (!options.preserveHome) {
-        await rm(paseoHome, { recursive: true, force: true });
-      }
-      await rm(publishedPackageRoot, { recursive: true, force: true });
-      throw error;
-    }
-  }
   if (options.mutableRelay) {
     const endpoint =
       options.mutableRelay.endpoint ??
@@ -153,8 +117,8 @@ export async function startIsolatedHostDaemon(
       })}\n`,
     );
   }
-  const serverDir = publishedPackageRoot
-    ? path.join(publishedPackageRoot, "node_modules", "@getpaseo", "server")
+  const serverDir = options.publishedVersion
+    ? oldServerDir(options.publishedVersion)
     : path.resolve(__dirname, "../../../../server");
   const spawnDaemon = async (): Promise<ChildProcess> => {
     const spawnOptions: SpawnOptions = {
@@ -171,7 +135,7 @@ export async function startIsolatedHostDaemon(
         PASEO_RELAY_ENABLED: options.mutableRelay ? undefined : "0",
         // Offers the mock providers without putting the daemon in a development runtime.
         // Published daemons predate PASEO_MOCK_PROVIDERS and only offer mock in development.
-        ...(publishedPackageRoot
+        ...(options.publishedVersion
           ? { PASEO_NODE_ENV: "development" }
           : { PASEO_MOCK_PROVIDERS: "1" }),
       }),
@@ -181,7 +145,7 @@ export async function startIsolatedHostDaemon(
     // E2E_DAEMON_FROM_DIST=1 runs the built server (`npm run build --workspace=@getpaseo/server`)
     // instead of tsx on the sources: about half the memory, but the build must be current.
     const child =
-      publishedPackageRoot || process.env.E2E_DAEMON_FROM_DIST === "1"
+      options.publishedVersion || process.env.E2E_DAEMON_FROM_DIST === "1"
         ? spawn(process.execPath, ["dist/scripts/supervisor-entrypoint.js"], spawnOptions)
         : spawnTsx("scripts/supervisor-entrypoint.ts", ["--dev"], spawnOptions);
 
@@ -210,9 +174,6 @@ export async function startIsolatedHostDaemon(
     if (!options.preserveHome) {
       await rm(paseoHome, { recursive: true, force: true });
     }
-    if (publishedPackageRoot) {
-      await rm(publishedPackageRoot, { recursive: true, force: true });
-    }
     throw error;
   }
   let closed = false;
@@ -233,9 +194,6 @@ export async function startIsolatedHostDaemon(
       await killProcessTree(child);
       if (!options.preserveHome) {
         await rm(paseoHome, { recursive: true, force: true });
-      }
-      if (publishedPackageRoot) {
-        await rm(publishedPackageRoot, { recursive: true, force: true });
       }
     },
   };

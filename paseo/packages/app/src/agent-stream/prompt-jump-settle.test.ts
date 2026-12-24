@@ -102,11 +102,16 @@ function createFakeViewport(input?: {
   };
 }
 
-function createController(viewport: FakeViewport, frames: FakeFrameScheduler) {
+function createController(
+  viewport: FakeViewport,
+  frames: FakeFrameScheduler,
+  onSettled: () => void = () => {},
+) {
   return createPromptJumpSettleController({
     viewport,
     requestFrame: frames.requestFrame,
     cancelFrame: frames.cancelFrame,
+    onSettled,
   });
 }
 
@@ -189,5 +194,57 @@ describe("prompt jump settle", () => {
     frames.runNextFrame();
 
     expect(viewport.requestedTargets()).toEqual(["new"]);
+  });
+
+  describe("tells once that the jump is over", () => {
+    function jump(targetTop: number | null) {
+      const frames = createFakeFrameScheduler();
+      const viewport = createFakeViewport();
+      const settled: boolean[] = [];
+      const controller = createController(viewport, frames, () =>
+        settled.push(controller.isActive()),
+      );
+      viewport.setTargetTop("target", targetTop);
+      controller.start("target");
+      const run = () => {
+        while (frames.pendingFrames() > 0) frames.runNextFrame();
+      };
+      return { controller, run, settled, viewport };
+    }
+
+    it("when it landed", () => {
+      const { run, settled } = jump(8);
+      run();
+      expect(settled).toEqual([false]);
+    });
+
+    it("when the reader took over", () => {
+      const { run, settled, viewport } = jump(8);
+      viewport.emitUserIntent();
+      viewport.emitUserIntent();
+      run();
+      expect(settled).toEqual([false]);
+    });
+
+    it("not when the target never mounted", () => {
+      const { run, settled } = jump(null);
+      run();
+      expect(settled).toEqual([]);
+    });
+
+    it("not when it is cancelled", () => {
+      const { controller, run, settled } = jump(8);
+      controller.cancel();
+      run();
+      expect(settled).toEqual([]);
+    });
+
+    it("only for the newer of two jumps", () => {
+      const { controller, run, settled } = jump(8);
+      controller.start("target");
+      expect(settled).toEqual([]);
+      run();
+      expect(settled).toEqual([false]);
+    });
   });
 });

@@ -427,6 +427,12 @@
     "OPTCHAT_TREE": {
       "kind": "dev"
     },
+    "OTA_PREVIEW_DEPS_CMD": {
+      "kind": "test"
+    },
+    "OTA_PREVIEW_WORK": {
+      "kind": "test"
+    },
     "PASEO_ACTIVITY_TOKEN": {
       "kind": "internal",
       "note": "Set by the daemon in agent and terminal processes."

@@ -3,6 +3,7 @@ import {
   runningOtaUpdateLabel,
   usePendingOtaUpdateLabel,
 } from "@/ota/ota-entry";
+import { runningOtaPreview } from "@/ota/preview-entry";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComponentType, ReactNode } from "react";
 import {
@@ -408,6 +409,7 @@ function AboutSection({ appVersion, appVersionText, isDesktopApp }: AboutSection
             </View>
             <Text style={styles.aboutValue}>{appVersionText}</Text>
           </View>
+          <RunningPreviewRow />
           <OtaPendingUpdateRow />
           <LicencesRow />
           {isDesktopApp && RELEASE_POLICY.desktopAppUpdates ? <DesktopAppUpdateRow /> : null}
@@ -418,6 +420,19 @@ function AboutSection({ appVersion, appVersionText, isDesktopApp }: AboutSection
         <CommunityLinks />
       </View>
     </>
+  );
+}
+
+/** Phone only: names the unmerged preview that is running. A row of its own: branch names are long. */
+function RunningPreviewRow() {
+  if (!runningOtaPreview) return null;
+  return (
+    <View style={[settingsStyles.row, settingsStyles.rowBorder]} testID="settings-about-preview">
+      <View style={settingsStyles.rowContent}>
+        <Text style={settingsStyles.rowTitle}>Preview</Text>
+        <Text style={settingsStyles.rowHint}>{runningOtaPreview.name}</Text>
+      </View>
+    </View>
   );
 }
 

@@ -2465,6 +2465,7 @@ describe("session checkout merge handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/base-worktree", {
       force: true,
       reason: "merge-to-base",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledTimes(1);
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/base-worktree" });
@@ -2550,6 +2551,7 @@ describe("session checkout merge handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "merge-from-base",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -2664,6 +2666,7 @@ diff --git a/file.txt b/file.txt
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "commit-changes",
+      afterChange: true,
     });
     expect(checkoutDiffManager.scheduleRefreshForCwd).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(messages).toContainEqual({
@@ -3166,6 +3169,7 @@ diff --git a/file.txt b/file.txt
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "create-pr",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3258,6 +3262,7 @@ describe("session checkout pull request merge", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
       reason: "merge-pr",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3394,6 +3399,7 @@ describe("session checkout pull request merge", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
       reason: "merge-pr",
+      afterChange: true,
     });
     expect(messages).toContainEqual({
       type: "checkout_pr_merge_response",
@@ -3534,6 +3540,7 @@ describe("session checkout pull request auto-merge", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
       reason: "enable-pr-auto-merge",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3608,6 +3615,7 @@ describe("session checkout pull request auto-merge", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenNthCalledWith(2, "/tmp/request-worktree", {
       force: true,
       reason: "disable-pr-auto-merge",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3857,6 +3865,7 @@ describe("session checkout pull and push handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "pull",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3887,6 +3896,7 @@ describe("session checkout pull and push handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/request-worktree", {
       force: true,
       reason: "push",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/request-worktree" });
     expect(messages).toContainEqual({
@@ -3925,6 +3935,7 @@ describe("session checkout refresh handling", () => {
       force: true,
       includeForge: true,
       reason: "manual-refresh",
+      afterChange: true,
     });
     expect(checkoutDiffManager.scheduleRefreshForCwd).toHaveBeenCalledWith("/tmp/request-worktree");
     expect(messages).toContainEqual({
@@ -4380,6 +4391,7 @@ describe("session checkout switch branch handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
       reason: "switch-branch",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/repo" });
     expect(messages).toContainEqual({
@@ -4505,6 +4517,7 @@ describe("session checkout rename branch handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
       reason: "rename-branch",
+      afterChange: true,
     });
     expect(github.invalidate).toHaveBeenCalledWith({ cwd: "/tmp/repo" });
     expect(messages).toContainEqual({
@@ -4700,6 +4713,7 @@ describe("session stash mutation handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
       reason: "stash-push",
+      afterChange: true,
     });
     expect(messages).toContainEqual({
       type: "stash_save_response",
@@ -4738,6 +4752,7 @@ describe("session stash mutation handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
       reason: "stash-pop",
+      afterChange: true,
     });
     expect(messages).toContainEqual({
       type: "stash_pop_response",
@@ -4780,12 +4795,14 @@ describe("session paseo worktree creation handling", () => {
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith("/tmp/repo", {
       force: true,
       reason: "create-worktree",
+      afterChange: true,
     });
     expect(workspaceGitService.getSnapshot).toHaveBeenCalledWith(
       "/tmp/paseo/worktrees/new-worktree",
       {
         force: true,
         reason: "create-worktree",
+        afterChange: true,
       },
     );
   });

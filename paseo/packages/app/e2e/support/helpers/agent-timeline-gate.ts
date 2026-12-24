@@ -337,6 +337,49 @@ export async function holdAgentOlderTimelinePages(
 }
 
 /**
+ * Keeps back the first page of older history the daemon answers with, and cuts that connection when
+ * told to. The app's next connection is left alone.
+ */
+export async function cutConnectionDuringOlderPage(
+  page: Page,
+  agentId: string,
+): Promise<{ waitForOlderPage(): Promise<void>; cut(): Promise<void> }> {
+  let held: ((cut: () => Promise<void>) => void) | null = null;
+  const heldPage = new Promise<() => Promise<void>>((resolve) => {
+    held = resolve;
+  });
+  await page.routeWebSocket(daemonWsRoutePattern(), (ws) => {
+    const server = connectPlainJson(ws);
+    let cutting = false;
+    ws.onMessage((message) => server.send(message));
+    server.onMessage((message) => {
+      if (cutting) return;
+      const sessionMessage = getSessionMessage(message);
+      const payload = sessionMessage ? getPayload(sessionMessage) : null;
+      if (
+        held &&
+        sessionMessage?.type === "fetch_agent_timeline_response" &&
+        payload?.agentId === agentId &&
+        payload.direction === "before"
+      ) {
+        cutting = true;
+        held(async () => {
+          await server.close();
+          await ws.close({ code: 3001, reason: "cut by the test" });
+        });
+        held = null;
+        return;
+      }
+      ws.send(message);
+    });
+  });
+  return {
+    waitForOlderPage: async () => void (await heldPage),
+    cut: async () => (await heldPage)(),
+  };
+}
+
+/**
  * Holds the agent's bootstrap page and, separately, the catch-up pages after it. The bootstrap is
  * the first forward page the app asks for: `tail` with no persisted coverage, or `after` the
  * persisted head's endSeq when it resumes a certified head (timeline-persistence.ts). Later `after`

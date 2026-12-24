@@ -1,9 +1,10 @@
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Page } from "@playwright/test";
+import type { DaemonClient } from "@getpaseo/client/internal/daemon-client";
+import { expect, type Page } from "@playwright/test";
 
 /**
  * A bot with a long OptChat log, on the real bots plugin, whose chat a browser test reads back.
@@ -109,10 +110,9 @@ export interface BotHistoryLab {
 
 /** A bots root with one bot per name, each with the same long log; the daemon config and env for it. */
 export async function createBotHistoryLab(bots: string[]): Promise<BotHistoryLab> {
-  // In the repository, not the system's temp folder, and short: a profile's socket path has a limit.
-  const parent = path.join(REPO, ".test-tmp-bot-history");
-  await mkdir(parent, { recursive: true });
-  const dir = await mkdtemp(path.join(parent, "l-"));
+  // Short, wherever the repository or TMPDIR is: a profile's socket (<dir>/o/profiles/<bot>/lock.sock) may
+  // have a path of 103 bytes on macOS and 107 on Linux. Resolved, because /tmp is a link on macOS.
+  const dir = await mkdtemp(path.join(await realpath("/tmp"), "bot-history-"));
   const models = await startModelServer();
   const botsRoot = path.join(dir, "bots");
   const optchatHome = path.join(dir, "o");
@@ -298,6 +298,17 @@ async function startModelServer(): Promise<{ url: string; close(): Promise<void>
   };
 }
 
+/** Restarts the daemon's worker and returns once the new one answers. */
+export async function restartDaemon(daemon: DaemonClient): Promise<void> {
+  const before = (await daemon.getDaemonStatus()).pid;
+  await daemon.restartServer("bot history test");
+  await expect
+    .poll(async () => (await daemon.getDaemonStatus().catch(() => null))?.pid ?? before, {
+      timeout: 90_000,
+    })
+    .not.toBe(before);
+}
+
 export interface ShownHistory {
   /** Messages on screen or loaded when the chat first showed its newest one. */
   onOpen: number;
@@ -311,6 +322,10 @@ export interface ShownHistory {
   duplicates: string[];
   /** Whether they were always in the order they were said. */
   ordered: boolean;
+  /** Whether the chat still says that it is loading older messages when nothing more comes. */
+  loading: boolean;
+  /** The longest that a scroll at the top waited for the next messages that did come. */
+  longestWaitMs: number;
 }
 
 /** The messages in the transcript now, from top to bottom, as the browser laid them out. */
@@ -335,11 +350,16 @@ function visibleMessages(page: Page): Promise<string[]> {
   });
 }
 
-/** One wheel step at the top, then whatever the app loads because of it. */
+const SCROLL_STEP = 350;
+/** How long the top of the chat is given to load older messages, scrolling on meanwhile. */
+const OLDER_WAIT_MS = 20_000;
+
+/** One wheel step up, and the frames it takes to show. */
 async function scrollUp(page: Page): Promise<void> {
   const chat = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
   await chat.hover();
-  await page.mouse.wheel(0, -2_000);
+  // Less than the chat is high, so that every message passes through the window.
+  await page.mouse.wheel(0, -SCROLL_STEP);
   await page.evaluate(
     () =>
       new Promise<void>((resolve) => {
@@ -381,19 +401,22 @@ export async function readHistory(page: Page, expected: string[]): Promise<Shown
     return seen.has(expected.at(-1)!);
   }, 15_000);
   const onOpen = seen.size;
-  const atTop = () =>
-    page.evaluate(
-      () =>
-        [...document.querySelectorAll('[data-testid="agent-chat-scroll"]')].find(
-          (element) => element.getClientRects().length > 0,
-        )?.scrollTop ?? 0,
-    );
+  const chat = page.locator('[data-testid="agent-chat-scroll"]:visible').first();
+  let longestWaitMs = 0;
   while (seen.size > 0 && !seen.has(expected[0]!)) {
-    await scrollUp(page);
-    if (await look()) continue;
-    if ((await atTop()) > 0) continue;
-    if (!(await until(look, 5_000))) break;
+    const from = Date.now();
+    let moving = true;
+    // A screen of tool calls or a page on its way adds nothing at once: only the top, tried for the
+    // whole wait, is the end.
+    while (moving && !(await look())) {
+      await scrollUp(page);
+      const top = await chat.evaluate((element) => element.scrollTop);
+      moving = top > 0 || Date.now() - from < OLDER_WAIT_MS;
+    }
+    if (!moving) break;
+    longestWaitMs = Math.max(longestWaitMs, Date.now() - from);
   }
+  const loading = await page.getByTestId("load-older-history-spinner").first().isVisible();
   const indexes = [...seen].map((id) => place.get(id) ?? -1).sort((a, b) => a - b);
   const first = indexes[0] ?? 0;
   const last = indexes.at(-1) ?? -1;
@@ -405,5 +428,7 @@ export async function readHistory(page: Page, expected: string[]): Promise<Shown
     gaps: expected.slice(first, last + 1).filter((id) => !seen.has(id)),
     duplicates: [...duplicates],
     ordered,
+    loading,
+    longestWaitMs,
   };
 }

@@ -31,6 +31,11 @@ export function createPromptJumpSettleController(input: {
   viewport: PromptJumpSettleViewport;
   requestFrame: (callback: () => void) => number;
   cancelFrame: (frameId: number) => void;
+  /**
+   * The jump is over and the viewport stays where it is: it landed, or the reader took over. Not
+   * told when another jump replaces it, when it is cancelled, or when its target never mounted.
+   */
+  onSettled: () => void;
 }): PromptJumpSettleController {
   let activeMessageId: string | null = null;
   let frameId: number | null = null;
@@ -46,6 +51,11 @@ export function createPromptJumpSettleController(input: {
     sampledFrames = 0;
     stableFrames = 0;
     unsubscribeFromUserIntent = null;
+  }
+
+  function settle(): void {
+    finish();
+    input.onSettled();
   }
 
   function scheduleNextFrame(): void {
@@ -64,7 +74,7 @@ export function createPromptJumpSettleController(input: {
       if (Math.abs(delta) <= POSITION_TOLERANCE_PX) {
         stableFrames += 1;
         if (stableFrames >= REQUIRED_STABLE_FRAMES) {
-          finish();
+          settle();
           return;
         }
       } else {
@@ -83,14 +93,15 @@ export function createPromptJumpSettleController(input: {
         const maxScrollTop = Math.max(0, after.scrollHeight - after.clientHeight);
         const isClampedAtBottom = after.scrollTop >= maxScrollTop - POSITION_TOLERANCE_PX;
         if (remainingDelta > POSITION_TOLERANCE_PX && isClampedAtBottom) {
-          finish();
+          settle();
           return;
         }
       }
     }
 
     if (sampledFrames >= FRAME_BUDGET) {
-      finish();
+      if (targetTop === null) finish();
+      else settle();
       return;
     }
     scheduleNextFrame();
@@ -100,7 +111,7 @@ export function createPromptJumpSettleController(input: {
     start(messageId) {
       finish();
       activeMessageId = messageId;
-      unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent(finish);
+      unsubscribeFromUserIntent = input.viewport.subscribeToUserIntent(settle);
       scheduleNextFrame();
     },
     cancel: finish,
